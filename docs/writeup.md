@@ -1,0 +1,172 @@
+# bloodchess — Project Writeup
+
+> **Status:** Draft v0.2 (Milestone 0 — Scaffolded)  
+> **Repository:** `Faltiy/bloodchess` (private)  
+> **Target Language:** [Blood](https://github.com/anomalyco/blood) (`v0.0.27`, pre-alpha)  
+> **Primary Target:** Native Windows `x86_64-pc-windows-msvc` (with WSL2 Linux as fallback)  
+> **License:** MIT  
+> **Last Updated:** 2026-12-30
+
+---
+
+## 1. Overview & Motivation
+
+Build a fast, correct, **club-level** UCI chess engine **from scratch** in **Blood** — Anomaly's memory-safe, GC-free systems programming language (`v0.0.27`, released December 30, 2026).
+
+Why Blood makes an interesting host for a chess engine:
+- **Zero-GC, lifetime-free ownership** with native LLVM compilation (`x86_64-pc-windows-msvc`, Linux, macOS, and WebAssembly).
+- **Hardware bit-manipulation intrinsics** in `std/bits.blood` (`std.u64.trailing_zeros`, `leading_zeros`, `popcount`, `swap_bytes`, `reverse_bits`, `mul_hi`, `mul_wide`).
+- **Built-in verification & profiling primitives** directly suited to engine correctness and NPS tuning:
+  - `@overflow(wrap)` per function for Zobrist hashing, magic bitboards, and `bb & (bb - 1)`.
+  - `@budget(max_heap_allocs: 0)` to enforce **zero heap allocations** inside hot search/movegen paths via tests.
+  - Typed effects (`needs { ... }`, `provide { ... }`) to test the UCI loop deterministically with fake stdin/stdout/clock.
+  - Built-in property-based testing (with automatic shrinking) and `blood bench` / `blood profile` (`--asm`, `--alloc`, `--compare`).
+- **Bonus target:** Blood compiles to compact WebAssembly, leaving the door open for a browser-playable version later.
+
+> **Pre-alpha reality check:** Blood is early `0.x` pre-alpha with **no backward compatibility before 1.0**, and Windows `x86_64` is explicitly marked **experimental**. We pin `v0.0.27`, keep modules flat and small, and avoid relying on unstable third-party packages.
+
+---
+
+## 2. Goals & Non-Goals
+
+### Goals
+1. **100% legal, verified move generator** passing standard `perft` suites (starting position, Kiwipete, endgame/promotion/en-passant/castling edge cases).
+2. **UCI protocol support** (`uci`, `isready`, `ucinewgame`, `position`, `go`, `stop`, `quit`, plus `perft` debug command) compatible with standard GUIs/harnesses (CuteChess, FastChess, Arena, Banksia).
+3. **Club-level classical search & evaluation** implemented purely in Blood:
+   - Bitboards + plain magic bitboards for sliding pieces (avoiding `pdep`/`pext`, which Blood's perf guide flags as slow on AMD Zen 1/2).
+   - Incremental Zobrist hashing.
+   - Iterative deepening Negamax with Alpha-Beta/PVS pruning, Quiescence search, Transposition Table, MVV-LVA / Killer / History move ordering, Null Move Pruning, and Late Move Reductions (LMR).
+   - Tapered PeSTO-style Piece-Square Table evaluation (opening/endgame interpolation) with pawn/king basics.
+4. **Zero-allocation inner loop** verified with `@budget(max_heap_allocs: 0)` and tracked with `blood bench --compare`.
+5. **Living engineering notes & reproducible benchmarks** (NPS, perft times, self-play/SPRT Elo progression across milestones).
+
+### Non-Goals (for v1)
+- NNUE / machine-learned evaluation (possible future milestone once classical search hits target strength).
+- Multi-threaded Lazy SMP search (keep v1 single-threaded and rock-solid; Blood's structured concurrency / `CachePadded<T>` makes SMP a clean v2 stretch goal).
+- Endgame tablebases (Syzygy) or opening books in v1.
+- Custom GUI (use standard UCI clients first; native `pkg/ui` or WebAssembly UI is an optional stretch goal).
+
+---
+
+## 3. High-Level Architecture
+
+```mermaid
+flowchart LR
+    UCI["uci.blood\n(UCI Protocol & CLI)"] --> Search["search.blood\n(ID, PVS/AB, QS, TM)"]
+    UCI --> Board["board.blood\n(Bitboards, FEN, State)"]
+    Search --> Eval["eval.blood\n(Tapered PST & Terms)"]
+    Search --> TT["tt.blood\n(Transposition Table)"]
+    Search --> MoveGen["movegen.blood\n(Magic Bitboards, Legal)"]
+    MoveGen --> Board
+    MoveGen --> Attacks["attacks.blood\n(Leaper & Magic Tables)"]
+    Board --> Types["types.blood\n(Square, Piece, Move, Undo)"]
+    Board --> Zobrist["zobrist.blood\n(Incremental Hashing)"]
+```
+
+### Planned Module Layout
+
+| File | Responsibility | Key Blood Features Used |
+|---|---|---|
+| `package.blood` | Package manifest, entry point, capabilities (`.Stdio`, `.Clock`) | Data-in-Blood config |
+| `src/types.blood` | `Square`, `Color`, `Piece`, packed `Move` (`u16`), `CastlingRights`, `UndoInfo` | `@derive(Copy, Eq)` value types |
+| `src/attacks.blood` | Precomputed knight/king/pawn tables + plain magic bitboards for rook/bishop/queen | `@overflow(wrap)`, fixed arrays `[u64; 64]` |
+| `src/zobrist.blood` | Deterministic PRNG (SplitMix64/xoshiro) keys for pieces, side, castling, ep | `@overflow(wrap)`, startup init |
+| `src/board.blood` | 12 piece bitboards + 3 occupancy bitboards, mailbox `[u8; 64]`, FEN parse/format, `make_move` / `unmake_move` | `std.u64.trailing_zeros`, `popcount`, `swap_bytes` |
+| `src/movegen.blood` | Pseudo-legal & legal move generation, attack detection, `is_in_check`, `perft` | Fixed stack buffers (zero heap alloc) |
+| `src/tt.blood` | Power-of-two Transposition Table (exact/lower/upper flags, depth, score, best move) | `std.u64.mul_hi` indexing (no `%`) |
+| `src/eval.blood` | Tapered evaluation (midgame/endgame phase), PSTs, material, optional pawn/mobility terms | Pure `Copy` arithmetic |
+| `src/search.blood` | Iterative deepening, Alpha-Beta/PVS, Quiescence, move ordering, time management | `needs { std.sys.Clock }` for mockable time |
+| `src/uci.blood` | Stdin/stdout UCI parser & emitter, `go wtime/btime/depth/nodes/movetime`, `perft` | `needs { std.sys.Stdio, std.sys.Clock }` |
+| `src/main.blood` | Entry point providing `std.sys.Host` (or granular `Stdio` + `Clock`) | `pub fn main() -> u8` |
+| `tests/` | Perft suite, FEN round-trip tests, property tests, zero-alloc `@budget` tests, mocked UCI tests | `provide { ... }`, property shrinking |
+
+---
+
+## 4. Technical Design Choices
+
+### 4.1 Board & Move Representation
+- **Bitboards:** `12` piece-type bitboards (`u64` × 2 colors × 6 pieces) + `3` occupancy bitboards (White, Black, All).
+- **Mailbox:** `[u8; 64]` piece array alongside bitboards for O(1) "what piece is on square `sq`?" lookups during captures and `make_move`.
+- **Move encoding (`u16`):**
+  - Bits `0..=5`: `from` square (0–63)
+  - Bits `6..=11`: `to` square (0–63)
+  - Bits `12..=15`: flags (quiet, double pawn push, king/queen castle, capture, en passant, 4 promotion types, 4 capture-promotion types)
+- **Undo stack:** Fixed-size history array storing `captured_piece`, `castling`, `ep_square`, `halfmove_clock`, and `zobrist_hash` — zero allocation, instant `unmake_move`.
+- **Bitboard helpers (`@overflow(wrap)`):**
+  - `pop_lsb`: `sq = bb.trailing_zeros()`, `bb = bb & (bb - 1)`
+  - Vertical flip (for Black PST indexing): `sq ^ 56` (or `bb.swap_bytes()` for whole bitboards)
+
+### 4.2 Sliding Piece Attacks
+- Start with **plain magic bitboards** (generated deterministically at startup or embedded as constants) using `@overflow(wrap)` multiplication and shift.
+- Avoid `pdep`/`pext` initially per Blood's performance guide so binaries stay fast on AMD Zen 1/2 as well as Intel/newer AMD CPUs.
+- Keep magic table sizing compact (~800 KB rook + ~40 KB bishop ≈ < 1 MB, fitting comfortably in L3 cache).
+
+### 4.3 Arithmetic & Safety Nuances in Blood
+- **Checked arithmetic by default:** Blood traps integer overflow unless a function is annotated `@overflow(wrap)`.
+  - Annotate Zobrist hashing, PRNG, magic indexing, and `bb & (bb - 1)` explicitly with `@overflow(wrap)`.
+  - Keep evaluation/search math checked during debug/tests to catch accidental score overflows early (e.g., mate score ± ply edge cases).
+- **No implicit integer casts (`as`):** Use explicit `.to_u64()`, `.to_u32()`, `.to_i32()`, etc.
+- **No trailing semicolons; `let` is mutable by default** (use `let x: T = ...`, not `let mut`).
+- **Explicit `pub` / `priv`** visibility on all items and struct fields.
+
+### 4.4 Testing & Verification Strategy
+
+| Engine Bug Class | How We Catch It in Blood |
+|---|---|
+| Subtle `make_move` / `unmake_move` corruption | **Property test:** generate random legal move sequences; assert FEN + Zobrist + occupancies match byte-for-byte after unmake |
+| Illegal castling, pins, en passant discovery checks | Standard **Perft** suite (`startpos` d1–d6, Kiwipete d1–d5, Pos 3–6) |
+| Zobrist incremental update drift | Debug invariant comparing incremental hash vs. full recompute after every move |
+| Hidden heap allocations slowing down search | `@budget(max_heap_allocs: 0)` wrapper test around `perft` and `search` |
+| Brittle UCI parsing / clock timeout bugs | Effect-mocked unit tests using `provide { ... }` for fake `Stdio` and deterministic `Clock` |
+| Performance regressions | `blood bench --save baseline` → `blood bench --compare baseline` + `blood profile --asm` |
+
+---
+
+## 5. Development Environment & Toolchain
+
+Primary target is **native Windows 10/11 x86-64** (`x86_64-pc-windows-msvc`, experimental in Blood `0.x`):
+- Prebuilt Windows archive: **`blood-0.0.27-windows-x86_64.zip`** (via `install.ps1` into `%LOCALAPPDATA%\Programs\Blood\bin`).
+- **Native build prerequisites:**
+  - Clang 16+ and `lld-link.exe`
+  - Visual Studio C++ Build Tools (desktop C++ workload)
+  - Windows 10 or 11 SDK
+  - CPU: `x86-64-v3` (AVX2) default; set `BLOOD_CPU=generic` or `x86-64` on older CPUs
+- **Fallback:** WSL2 Linux x86-64 if experimental Windows quirks block progress (WSL2 also supports `blood rewrite`).
+
+---
+
+## 6. Phased Roadmap
+
+- [ ] **Milestone 0 — Setup & Skeleton**
+  - Rename `Faltiy/Chess_Engine` → `Faltiy/bloodchess` (private, MIT) — done.
+  - Install Blood `v0.0.27` + LLVM/Clang/lld-link + MSVC Build Tools / Windows SDK.
+  - Verify `blood --version`, `blood test`, `blood check`, `blood build`.
+- [ ] **Milestone 1 — Board, FEN & Move Generator**
+  - `types.blood`, `attacks.blood`, `zobrist.blood`, `board.blood`, `movegen.blood`.
+  - Pass full `perft` suite (`startpos`, Kiwipete, Pos 3–6).
+  - Verify Zobrist consistency and zero heap allocations via `@budget`.
+  - Record baseline `perft` NPS.
+- [ ] **Milestone 2 — Basic Playable Engine & UCI**
+  - `uci.blood` + `eval.blood` (material + PST) + basic Alpha-Beta + Quiescence search.
+  - Mocked UCI tests via Blood effects.
+  - Play first complete games inside a UCI GUI (e.g., CuteChess).
+- [ ] **Milestone 3 — Search & Strength Upgrades**
+  - Transposition Table (Zobrist-keyed, `mul_hi` indexing).
+  - Move ordering (TT move, MVV-LVA, killers, history heuristic).
+  - Iterative deepening, aspiration windows, PVS, Null Move Pruning, LMR, check extensions.
+  - Proper time management + `stop` handling.
+  - Tapered PeSTO-style evaluation.
+  - Measure changes via SPRT self-play / gauntlet against previous version.
+- [ ] **Milestone 4 — Polish & Stretch Goals**
+  - Document final architecture, Blood DX lessons, pre-alpha friction, and NPS benchmarks.
+  - Stretch ideas: Lazy SMP (Blood structured concurrency), WASM build playable in browser, or native `pkg/ui` board viewer.
+
+---
+
+## 7. Benchmark & Progress Log
+
+*To be filled in as milestones land.*
+
+| Milestone | Date | Commit | `startpos` perft(6) | Search NPS | Notes |
+|---|---|---|---|---|---|
+| Baseline | — | — | — | — | — |

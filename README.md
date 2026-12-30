@@ -1,0 +1,35 @@
+# bloodchess
+
+A club-level UCI chess engine built from scratch in [Blood](https://github.com/anomalyco/blood) (`v0.0.27`).
+
+> **Status:** Early scaffold / Milestone 0 (planning & toolchain setup).
+
+## Overview
+
+`bloodchess` explores building a fast, correct, zero-allocation classical chess engine using Blood's compile-time ownership (no GC, no lifetimes), hardware bit-manipulation intrinsics (`std/bits.blood`), typed effects (`needs` / `provide`), and built-in profiling/budget tools.
+
+See [`docs/writeup.md`](docs/writeup.md) for the full design document, architecture diagram, Blood-specific tradeoffs, testing strategy, and roadmap.
+
+## Planned Features
+
+- Bitboards + plain magic bitboards (avoiding `pdep`/`pext` for broad AMD/Intel performance)
+- Incremental Zobrist hashing with `@overflow(wrap)`
+- Verified move generator passing standard `perft` suites
+- Zero-allocation hot paths enforced with `@budget(max_heap_allocs: 0)`
+- UCI protocol with effect-mocked unit tests (`needs { std.sys.Stdio, std.sys.Clock }`)
+- Iterative deepening, Alpha-Beta/PVS, Quiescence search, Transposition Table, move ordering, NMP, LMR, and tapered PeSTO-style evaluation
+
+## Development
+
+Requires Blood `v0.0.27` (Windows `x86_64-pc-windows-msvc` requires Clang 16+, `lld-link`, Visual Studio C++ Build Tools, and a Windows 10/11 SDK):
+
+```powershell
+blood test
+blood check
+blood lint
+blood build bloodchess.main -o bloodchess.exe
+```
+
+## License
+
+MIT — see [`LICENSE`](LICENSE).

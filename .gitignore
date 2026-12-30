@@ -1,0 +1,16 @@
+# Blood build artifacts & caches
+target/
+*.exe
+*.obj
+*.pdb
+*.lib
+*.dll
+*.profraw
+*.profdata
+.blood-cache/
+
+# OS & editor files
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

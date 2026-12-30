@@ -1,0 +1,8 @@
+/// `bloodchess`: club-level UCI chess engine built from scratch in Blood.
+Package {
+    name: "bloodchess"
+    src: "src"
+    entry: "bloodchess.main"
+    caps: [.Stdio, .Clock]
+    test_caps: [.Stdio, .Clock]
+}
