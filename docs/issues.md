@@ -1,9 +1,9 @@
 # bloodchess — Comprehensive Issues & Engineering Backlog
 
-> **Status:** Living backlog v0.3 (repo state `daa84e7` + Blood `v0.0.27` + Stockfish/Torch + multi-engine specialty study)  
+> **Status:** Living backlog v0.4 (full overlap audit + missed gaps added)  
 > **Repository:** `Faltiy/bloodchess` (private)  
 > **Language:** Blood `v0.0.27` (pre-alpha; Windows `x86_64-pc-windows-msvc` is experimental)  
-> **Total Tracked Issues:** 119 (`BC-001` through `BC-119`)  
+> **Total Tracked Issues:** 141 (`BC-001` through `BC-141`)  
 > **Last Updated:** 2026-12-30
 
 This document captures every engineering issue required to take `bloodchess` from its current Milestone 0 scaffold (`src/main.blood` stub) to a verified, rock-solid, club-level UCI chess engine — plus polish and v2 stretch goals. It is structured so each issue can be promoted directly into a GitHub Issue on `Faltiy/bloodchess` once reviewed.
@@ -55,6 +55,7 @@ flowchart LR
 | **M4 — Polish & Stretch Goals** | `BC-061` – `BC-068` | 8 | Retrospective, packaging, Texel, Lazy SMP, Wasm, NNUE, Syzygy/book/ponder/MultiPV |
 | **Stockfish & Torch Study Additions** | `BC-069` – `BC-095` | 27 | `StateInfo`, pin-aware gen, fancy magics, `bench` signature, `MovePicker`, clustered TT, cuckoo, singular/ProbCut, continuation/capture/correction histories, datagen/SPSA, cache/oracle tooling |
 | **Top-Engine Specialty Study** | `BC-096` – `BC-119` | 24 | `Reckless`/`PlentyChess`/`Viridithas`/`Caissa`, `lc0`, `Komodo Dragon`, `Fruit`/`Texel`/`Crafty`, `Shredder`/`HIARCS`/`Fritz` — fail-soft, fractional depth, threat history, WDL contempt, Kaufman imbalances, eval trace, Texel holdout, endgame rules, low-node bench, search stats, UCI fuzz |
+| **Missed-Gap Audit Additions** | `BC-120` – `BC-141` | 22 | Legal EP Zobrist, Windows 1 MB stack guard, `searchmoves`, `setoption` compliance, abort safety, `qsearch` TT, PV safety/bounds, halfmove/castling, mate stop, delta pruning, history aging, EPD/SAN, `i16` clamping, signals, versioning, outposts/trapped pieces, TC rollover, bench hygiene, `excluded_move` TT guard, Blood upgrade policy, licensing |
 
 ---
 
@@ -708,13 +709,11 @@ Inspecting the repository against the locally installed Blood `v0.0.27` toolchai
 - **Priority:** `P2` | **Labels:** `eval` | **Depends on:** `BC-054`
 - **Scope:**
   - Implement and **individually SPRT-test** each term (keep only winners!):
-    - Bishop pair bonus (MG/EG)
     - Pawn structure (bitboard masks): passed pawns (rank-scaled, free/blocked), isolated pawns, doubled pawns, connected/phalanx pawns
     - Optional small Pawn Hash Table (`pawn_hash` incremental in `board.blood`)
     - Piece mobility (N/B/R/Q safe squares excluding friendly pieces & enemy pawn attacks)
     - Rooks on open / semi-open files & 7th rank
-    - King safety (pawn shield, open files near king, simple enemy attack count)
-    - Endgame mop-up / drawish scaling (opposite-colored bishops dampening).
+    - *(Canonical owners for overlapping terms: bishop pair → `BC-106`, king safety → `BC-107`, opposite-colored bishops → `BC-088`.)*
 - **Acceptance Criteria:**
   - Every retained term has a recorded positive SPRT result; symmetry test still passes.
 
@@ -749,7 +748,7 @@ Inspecting the repository against the locally installed Blood `v0.0.27` toolchai
     - `blood build --opt 3 --lto thin`
     - PGO (`--pgo generate` → `llvm-profdata` → `--pgo use=merged.profdata`)
     - `BLOOD_CPU=native` vs `x86-64-v3` vs `generic`
-    - **Staged move generation** (try TT move before generating captures; try captures before generating quiets!)
+    - Staged move generation (canonical owner: **`BC-074`**)
     - Incremental MG/EG/phase evaluation updates inside `make_move` if `eval` dominates profile.
   - Guard every change with `blood bench --compare baseline` and verify Elo/NPS gain.
 - **Acceptance Criteria:**
@@ -832,12 +831,12 @@ Inspecting the repository against the locally installed Blood `v0.0.27` toolchai
 - **Acceptance Criteria:**
   - Controlled via standard UCI options (`BookFile`, `SyzygyPath`), zero regressions when disabled.
 
-### BC-068 — Stretch: Pondering, `MultiPV`, and `UCI_ShowWDL`
+### BC-068 — Stretch: Pondering & root-exclusion `MultiPV`
 - **Priority:** `P4` | **Labels:** `uci`, `search`, `enhancement` | **Depends on:** `BC-035`, `BC-060`
 - **Scope:**
-  - `go ponder` + `ponderhit` state transitions (never emit `bestmove` before `stop`/`ponderhit`!).
-  - `MultiPV` (`1..=N`) excluding previously found best moves in root search.
-  - `UCI_ShowWDL` reporting win/draw/loss permille calibrated from self-play games.
+  - `go ponder` + `ponderhit` state transitions (never emit `bestmove` before `stop`/`ponderhit`!; validate `ponder` move legality!).
+  - Root-exclusion `MultiPV` (`1..=N`) excluding previously found best moves in root search (single-pass alternative researched in `BC-089`).
+  - *(Note: `UCI_ShowWDL` canonical owner is `BC-103`.)*
 - **Acceptance Criteria:**
   - Verified in CuteChess/FastChess with ponder enabled and MultiPV GUI analysis.
 
@@ -955,7 +954,7 @@ Inspecting the repository against the locally installed Blood `v0.0.27` toolchai
   - Define two strict commit/PR classes:
     - **Non-functional (speed/cleanup):** MUST print identical `bench` signature + show NPS gain (or cleaner code with zero regression).
     - **Functional (strength/search/eval):** MUST pass STC SPRT (e.g., `8+0.08` or `10+0.1`, `elo0=0, elo1=5`) and, for large changes, LTC SPRT (`40+0.4` or `60+0.6`).
-  - Record every tested patch (accepted **and** rejected) in a concise log so failed ideas aren't re-tried blindly.
+  - Record every tested patch (accepted **and** rejected) in a concise log so failed ideas aren't re-tried blindly (single shared log with `BC-057`).
 - **Acceptance Criteria:**
   - Documented in `AGENTS.md` / `docs/writeup.md` with copy-pasteable `bench` + `sprt` commands.
 
@@ -1396,9 +1395,9 @@ Beyond Stockfish and Torch, each top engine lineage excels at a distinct discipl
   - Add compact, exact/near-exact internal recognizers (no external tablebase files required!):
     - **KR vs KP:** recognize Philidor/basic drawn setups and cutting-off-king wins
     - **KQ vs KP:** recognize stalemate-trap draws with `a`/`c`/`f`/`h` pawns on rank 7!
-    - **KBP vs K:** wrong-colored bishop with rook pawn draw detection
     - **KR vs KB / KR vs KN:** drawish scaling when defending king occupies safe corner/zone
     - **K + 2N vs K (+ P):** recognize dead-draw vs mateable edge cases.
+    - *(Note: wrong-colored bishop `KBP vs K` canonical owner is `BC-088`.)*
 - **Acceptance Criteria:**
   - Unit tests cover canonical study FENs for every listed endgame class; SPRT-verified.
 
@@ -1450,6 +1449,253 @@ Beyond Stockfish and Torch, each top engine lineage excels at a distinct discipl
   - Assert **0 crashes, 0 `blood trap:` exits, 0 illegal moves, 0 hangs (>2s timeout)**.
 - **Acceptance Criteria:**
   - Completes 1,000+ randomized UCI interaction scenarios cleanly on Windows.
+
+---
+
+## Overlap & Consolidation Audit (`BC-001`–`BC-119`)
+
+Existing IDs are kept stable so links/references never break. Use this matrix to avoid duplicating work or splitting PRs inconsistently:
+
+| # | Overlapping Cluster | Issues Involved | Relationship | Canonical Owner / Recommended Resolution |
+|---|---|---|---|---|
+| 1 | **TT layout & `static_eval` caching** | `BC-041`, `BC-077`, `BC-079` | Partial overlap | `BC-041` = M3 single-slot baseline; `BC-077` = 3×10-byte 32-byte cluster upgrade (supersedes layout); `BC-079` = search-side `static_eval` reuse + `tt_pv`. |
+| 2 | **Move ordering, history & staged `MovePicker`** | `BC-043`, `BC-058`, `BC-074`, `BC-082`, `BC-098` | Phased overlap | `BC-058` duplicate removed (ref `BC-074`). Order: `BC-043` → `BC-074` → `BC-082` → `BC-098`. |
+| 3 | **Eval terms (bishop pair, OCB, wrong bishop, king safety)** | `BC-029`, `BC-054`, `BC-055`, `BC-088`, `BC-106`, `BC-107`, `BC-110`, `BC-115` | **High overlap** | `BC-110` is a design policy (not separate code). Canonical owners: **bishop pair** → `BC-106` (drop duplicate in `BC-055`); **opposite-colored bishops** → `BC-088` (drop duplicate in `BC-055`); **wrong-bishop `KBP vs K`** → `BC-088` (keep `BC-115` for KRvKP, KQvKP, KRvKB/KN, K+2N); **king safety** → `BC-107` (replaces simple count in `BC-055`). |
+| 4 | **Texel tuning** | `BC-063`, `BC-112` | **Direct overlap** | Implement as one unit: `BC-063` (optimizer) using `BC-112`'s `K`-solver, by-game holdout split, and L2 regularization contract. |
+| 5 | **WDL, `UCI_ShowWDL` & Contempt** | `BC-068`, `BC-093`, `BC-103` | **Triple overlap** | Canonical split: `BC-103` owns WDL model + `ContemptElo` + `UCI_ShowWDL`; `BC-093` owns `UCI_LimitStrength`/`UCI_Elo` + normalized cp; `BC-068` narrowed to **pondering** only. |
+| 6 | **`MultiPV`** | `BC-068`, `BC-089` | Partial overlap | `BC-068` = standard root-exclusion `MultiPV`; `BC-089` = single-pass extraction optimization study. |
+| 7 | **Time management** | `BC-037`, `BC-056`, `BC-086`, `BC-113` | Layered overlap | `BC-037` (basic `movetime`/nodes) → `BC-056` (soft/hard + `Move Overhead`) → `BC-086` (`RootMove`, node-fraction, stability, single-reply) → `BC-113` (aspiration fail-low emergency panic recovery only). |
+| 8 | **NNUE design & SIMD** | `BC-066`, `BC-092`, `BC-099`, `BC-102` | Spec + impl | `BC-092` (core spec) + `BC-099` (threat-input amendment) + `BC-102` (SIMD micro-bench) all feed `BC-066` (implementation). |
+| 9 | **Profiling, layout & prefetch** | `BC-058`, `BC-094`, `BC-102` | Complementary | `BC-058` = compiler/profile pass; `BC-094` = struct sizes/alignment/TT prefetch; `BC-102` = SIMD dot-product kernel. |
+| 10 | **Board state & legal movegen** | `BC-011`, `BC-018`, `BC-024`, `BC-025`, `BC-069`, `BC-070` | Phased upgrade | `BC-069` upgrades `UndoInfo` (`BC-011`) → `StateInfo`; `BC-070` replaces trial filter (`BC-025`) with pin-aware generation, keeping `BC-025` as a **differential test oracle**. |
+| 11 | **`eval` debug command** | `BC-034`, `BC-111` | Phased upgrade | `BC-034` = 1-line score output; `BC-111` = full tabular MG/EG trace breakdown. |
+| 12 | **UCI tests & chaos fuzzing** | `BC-036`, `BC-060`, `BC-119` | Complementary | `BC-036` = deterministic in-process mocked effects; `BC-060` = option surface audit; `BC-119` = hostile live subprocess chaos fuzzing. |
+| 13 | **`bench`, SPRT & patch logs** | `BC-008`, `BC-026`, `BC-057`, `BC-072`, `BC-076` | Naming & log overlap | Keep distinct: `BC-026` = Blood `blood bench` perft micro-bench; `BC-072` = UCI `bench` exact node-count signature. Share **one** patch log across `BC-057` & `BC-076` (and template in `BC-008`). |
+| 14 | **LMR & `SearchStack`** | `BC-051`, `BC-053`, `BC-073`, `BC-087`, `BC-097` | Subsumed/layered | `BC-073` (`SearchStack`) subsumes `BC-053`'s standalone `eval_stack`; LMR progresses `BC-051` → `BC-087` → `BC-097`. |
+| 15 | **Self-play `datagen` & provenance** | `BC-091`, `BC-101` | Companion | `BC-101` adds the manifest JSON + clean-room provenance policy directly onto `BC-091` (no second generator!). |
+| 16 | **Repetition detection** | `BC-027`, `BC-078` | Complementary | `BC-027` detects actual repeats; `BC-078` (cuckoo) detects 1-move-away cycles early. |
+
+---
+
+## Missed-Gap Audit Additions (`BC-120`–`BC-141`)
+
+Critical correctness, Windows/Blood runtime, UCI compliance, and tooling gaps surfaced by auditing `BC-001`–`BC-119`:
+
+### BC-120 — Lock canonical Legal En-Passant Zobrist hashing rule (`src/zobrist.blood` + `src/board.blood`)
+- **Priority:** `P0` | **Labels:** `bug`, `tt`, `movegen` | **Depends on:** `BC-017`, `BC-021`
+- **Scope:**
+  - `BC-017`/`BC-021` left EP Zobrist hashing policy open ("always vs capturable"). Under FIDE repetition rules & Polyglot compatibility, an EP square only distinguishes two positions if an enemy pawn can **actually legally capture en passant** (including horizontal-pin check — a pinned pawn doesn't count!).
+  - Lock **one canonical rule** across `compute_full_hash`, `make_move`, `make_null_move`, and repetition detection.
+  - Note: still store raw `ep_sq` for FEN round-trip (`BC-020`) or document the exact distinction clearly!
+- **Acceptance Criteria:**
+  - Tests cover: double push with no adjacent enemy pawn, adjacent enemy pawn pinned horizontally, and unpinned legal EP pawn — asserting identical repetition/Zobrist semantics.
+
+### BC-121 — Windows 1 MB default stack limit & recursive frame-size audit (`src/search.blood`)
+- **Priority:** `P0` | **Labels:** `bug`, `perf`, `blood-dx` | **Depends on:** `BC-011`, `BC-031`, `BC-032`
+- **Scope:**
+  - Windows defaults thread stacks to **1 MB**! Putting `MoveList` (`[Move; 256]` + `[i32; 256]` ≈ 1.5 KB+), `ScoredMove`, and large `StateInfo`/`SearchStack` structs directly on recursion frames — especially in debug (`-O0`) builds — can hit `STATUS_STACK_OVERFLOW` (`0xC00000FD`) before `MAX_PLY = 128`!
+  - Store `move_lists[MAX_PLY]`, `StateInfo`, and `SearchStack` inside the reusable `Searcher` / `Board` arena (allocated once) instead of copying them onto each recursive stack frame; check exact per-frame byte budget with `blood profile --static` / linker stack flags.
+- **Acceptance Criteria:**
+  - Deep forced-depth test driving search + `qsearch` all the way to `MAX_PLY` passes in **both** `--dev` and `--release` builds on Windows with zero stack overflow.
+
+### BC-122 — Implement `go searchmoves <m1> <m2> ...` root filtering (`src/uci.blood` + `src/search.blood`)
+- **Priority:** `P0` | **Labels:** `uci`, `search` | **Depends on:** `BC-028`, `BC-034`
+- **Scope:**
+  - Parse `searchmoves` token list (stops at next UCI `go` keyword like `depth`/`wtime`/`movetime`/`infinite`!).
+  - Filter root move generation strictly to the intersection of requested moves and legal moves; deduplicate repeated moves; ignore illegal/malformed entries cleanly without crashing.
+  - Return `bestmove 0000` only if the valid intersection is empty.
+- **Acceptance Criteria:**
+  - Unit tests verify single restricted move, subset of moves, duplicate move, unknown keyword boundary, and illegal-only list.
+
+### BC-123 — Full UCI `setoption` spec compliance & Windows UTF-8 BOM handling (`src/uci.blood`)
+- **Priority:** `P0` | **Labels:** `uci`, `bug` | **Depends on:** `BC-033`, `BC-034`
+- **Scope:**
+  - Per UCI protocol specification:
+    - Option names are **case-insensitive** (`hash` == `Hash`, `clear hash` == `Clear Hash`).
+    - `button` options (`Clear Hash`) have **no `value` token**.
+    - Collapse arbitrary runs of spaces/tabs between tokens (multi-word names like `Move Overhead`).
+    - Strip leading UTF-8 BOM (`0xEF 0xBB 0xBF`) on first stdin line (common on Windows PowerShell/GUI pipes!).
+    - Handle `value <empty>` gracefully without trapping.
+- **Acceptance Criteria:**
+  - Mocked UCI tests in `tests/uci_tests.blood` cover every case above with zero errors.
+
+### BC-124 — Root abort & fail-low `bestmove` safety guarantees (`src/search.blood`)
+- **Priority:** `P0` | **Labels:** `search`, `bug` | **Depends on:** `BC-035`, `BC-037`, `BC-045`
+- **Scope:**
+  - Explicitly guard every stop/abort path so the engine **never** returns `MOVE_NONE` or throws away a good move:
+    - Before starting depth 1, initialize `best_move` to the first legal root move (if any).
+    - If aborted mid-depth-`N`, emit the `best_move` from the **last completed** depth `N - 1` (unless a strictly better move was already completed at root during depth `N`).
+    - If root aspiration **fails low** and aborts before resolving, do not overwrite the prior completed move with a partially searched blunder.
+    - When 0 legal moves exist, immediately return `0000` cleanly.
+- **Acceptance Criteria:**
+  - Deterministic abort tests injected mid-depth-1, mid-depth-N, and mid-fail-low verify legal, safe `bestmove` every time.
+
+### BC-125 — Add Quiescence Search TT probing & storing with sentinel depths (`src/search.blood` + `src/tt.blood`)
+- **Priority:** `P1` | **Labels:** `search`, `tt` | **Depends on:** `BC-032`, `BC-041`
+- **Scope:**
+  - Add TT probe and store inside `qsearch`:
+    - Use explicit sentinel depths (e.g., `DEPTH_QS_CHECKS = 0`, `DEPTH_QS_NO_CHECKS = -1`, ensuring TT `depth` field is signed `i8` or mapped safely!).
+    - Never use a non-PV TT cutoff incorrectly on a PV node; cache `raw_eval` (stand-pat) to avoid re-evaluating transposed capture trees.
+    - Watch `i8`/unsigned depth encoding mismatch if `BC-077` uses `depth: u8`! (Store `depth + OFFSET` or reserve `0` for QS/unsearched!)
+- **Acceptance Criteria:**
+  - Unit tests confirm zero depth-underflow/overwrite bugs between depth `1`, QS-checks, and QS-no-checks entries; SPRT-verified.
+
+### BC-126 — Safe PV extraction (no TT cycles) & UCI aspiration `lowerbound`/`upperbound` info (`src/search.blood` + `src/uci.blood`)
+- **Priority:** `P1` | **Labels:** `search`, `uci`, `bug` | **Depends on:** `BC-031`, `BC-045`
+- **Scope:**
+  - Keep triangular PV table as the authoritative PV source (do **not** rely blindly on TT walks, which hit overwritten entries or infinite cycles in repetition positions!). If ever extending a truncated PV via TT, track visited Zobrist hashes, cap length at `MAX_PLY`, and validate legality on a cloned board!
+  - Emit accurate UCI `lowerbound` / `upperbound` tokens inside `info` on aspiration fail-high / fail-low instead of reporting bounded scores as exact.
+- **Acceptance Criteria:**
+  - Repetition-heavy test positions never hang or print illegal moves in `pv`; GUIs receive correct bound tokens during wide score swings.
+
+### BC-127 — Game-rule clock & malformed `position` edge-case tests (`src/board.blood` + `src/uci.blood`)
+- **Priority:** `P1` | **Labels:** `bug`, `movegen`, `uci`, `testing` | **Depends on:** `BC-021`, `BC-034`
+- **Scope:**
+  - Explicit regression tests for classic overlooked rules:
+    - **Castling does NOT reset `halfmove_clock`!**
+    - En passant capture DOES reset `halfmove_clock`.
+    - Promotion giving discovered checkmate and promotion causing stalemate.
+    - `position startpos moves e2e4 BADMOVE e7e5`: stop applying cleanly, log warning to stderr, do **not** corrupt board with partial/illegal state (explicitly choose reject-whole-command vs stop-at-invalid policy and document it!).
+- **Acceptance Criteria:**
+  - All 4 edge cases covered by automated tests.
+
+### BC-128 — Root proven-mate early stop optimization (`src/search.blood`)
+- **Priority:** `P1` | **Labels:** `search`, `uci` | **Depends on:** `BC-037`, `BC-047`
+- **Scope:**
+  - In non-`infinite` mode, if a proven mate score is found (`|score| >= MATE_BOUND`) and search depth exceeds the mate ply distance (or `go mate N` target is proven!), stop iterating instead of wasting clock verifying depth 30 on a forced mate-in-2.
+  - Ensure `score_to_uci_mate(score)` always reports exact full-move distance.
+- **Acceptance Criteria:**
+  - Mate-in-2 position under `go wtime 60000` returns promptly with exact `score mate 2` instead of burning time budget.
+
+### BC-129 — Proper `qsearch` Delta Pruning & endgame/promotion guardrails (`src/search.blood`)
+- **Priority:** `P1` | **Labels:** `search` | **Depends on:** `BC-032`, `BC-044`
+- **Scope:**
+  - Properly scope delta pruning (only briefly noted in `BC-032`):
+    - Skip captures when `stand_pat + captured_piece_val + DELTA_MARGIN < alpha`.
+    - **Strictly disable** when: (a) `is_in_check`, (b) move is a **promotion**, (c) remaining non-pawn material is low (late endgame tactics/zugzwang!).
+  - Also test ordering/pruning `qsearch` promotions cleanly (queen promo vs underpromotion).
+- **Acceptance Criteria:**
+  - SPRT-verified; promotion-tactic and endgame-tactic regression FENs still solve accurately.
+
+### BC-130 — Inter-turn History Aging & Killer Reset Policy across `go` calls (`src/search.blood`)
+- **Priority:** `P1` | **Labels:** `search`, `bug` | **Depends on:** `BC-043`, `BC-082`
+- **Scope:**
+  - `BC-043` only resets history/killers on `ucinewgame`. Define explicit behavior at the start of **every** `go`:
+    - **Killers:** clear (or shift down by 2 plies — clearing is cleaner and avoids stale ply alignment!).
+    - **History tables:** decay/age (e.g., `h /= 2` or `h /= 4`) or keep bounded with gravity — verify via SPRT!
+    - **Countermove / continuation history:** test decay vs preserve across turns via SPRT.
+- **Acceptance Criteria:**
+  - Consistent policy documented and tested for multi-move games (and preserves determinism when `ucinewgame` is sent).
+
+### BC-131 — EPD test-suite parser (`bm`, `am`, `id`, `ce` opcodes) (`tests/` or `scripts/`)
+- **Priority:** `P1` | **Labels:** `testing`, `search` | **Depends on:** `BC-059`, `BC-132`
+- **Scope:**
+  - `BC-059` references WAC 300 and STS without scoping the file parser! Implement an EPD parser supporting:
+    - 4-field FEN prefix (defaulting `halfmove=0, fullmove=1`)
+    - `bm` (one or more best moves — space-separated!), `am` (avoid moves), `id`, `ce`, `c0` (STS score maps!)
+    - Semicolon termination and trailing comments.
+- **Acceptance Criteria:**
+  - Parses standard WAC 300 and STS EPD files cleanly with zero parse errors.
+
+### BC-132 — SAN (Standard Algebraic Notation) formatter & parser (`src/san.blood` or test helper)
+- **Priority:** `P1` | **Labels:** `testing`, `uci`, `movegen` | **Depends on:** `BC-025`
+- **Scope:**
+  - Needed natively for WAC/STS EPD suites (`bm Nxf7+`, `bm O-O-O`), PGN blunder annotation (`BC-117`), and readable debug traces!
+  - Handle: piece letter, file/rank disambiguation (only when ambiguous among **legal** moves!), capture `x`, ep, castling `O-O`/`O-O-O` (also accept `0-0`/`0-0-0` on parse!), promotions `=Q`, check `+`, checkmate `#`.
+- **Acceptance Criteria:**
+  - Round-trip test `move -> to_san -> parse_san == move` passes for every legal move across all 6 perft positions!
+
+### BC-133 — Saturating `i16` TT & Correction-History clamping helpers (`src/tt.blood` + `src/search.blood`)
+- **Priority:** `P1` | **Labels:** `bug`, `tt`, `blood-dx` | **Depends on:** `BC-030`, `BC-077`, `BC-083`
+- **Scope:**
+  - Blood traps integer overflow in release builds too! Explicitly add checked/saturating helpers:
+    - `to_tt_score(score: i32, ply: i32) -> i16` (clamped strictly to `[-32767, 32767]` — avoid `-32768` so unary `-` never traps!)
+    - `from_tt_score(score: i16, ply: i32) -> i32`
+    - `to_tt_eval(eval: i32) -> i16` with dedicated `EVAL_NONE: i16 = -32768` sentinel!
+    - Saturating clamp before every `PawnCorrHist`/`NonPawnCorrHist` update and lookup.
+- **Acceptance Criteria:**
+  - Boundary unit tests feed `i32::MAX`, `i32::MIN`, `MATE_SCORE`, `-MATE_SCORE`, and `EVAL_NONE` with zero traps.
+
+### BC-134 — Windows signal handling (`CTRL_C_EVENT`), stdin EOF & zombie-thread shutdown (`src/uci.blood`)
+- **Priority:** `P1` | **Labels:** `uci`, `bug`, `blood-dx` | **Depends on:** `BC-035`
+- **Scope:**
+  - Verify clean termination on Windows when: (a) stdin hits EOF while a search is running, (b) stdout pipe breaks mid-`info` stream, (c) user sends `Ctrl+C` in console, (d) GUI terminates child process gracefully via `quit`.
+  - Ensure the background stdin reader thread (`BC-035`) joins/exits cleanly without hanging process exit or triggering runtime panics!
+- **Acceptance Criteria:**
+  - All 4 shutdown paths exit cleanly within <100 ms with no zombie processes.
+
+### BC-135 — Single source of truth for engine version & build metadata (`package.blood` + `src/main.blood`)
+- **Priority:** `P1` | **Labels:** `architecture`, `toolchain` | **Depends on:** `BC-002`, `BC-062`
+- **Scope:**
+  - Currently `ENGINE_VERSION = "0.0.1"` is hardcoded in `src/main.blood`, while `package.blood` has no version field.
+  - Centralize version string (and optional build tag / git commit SHA / CPU target) so UCI `id name`, CLI `--version`, `bench` header, and git release tags never drift!
+- **Acceptance Criteria:**
+  - Updating version in one place reflects in `uci` output, `--version`, and release packaging.
+
+### BC-136 — Additional classical eval terms: Knight Outposts, Bad Bishop & Trapped Pieces (`src/eval.blood`)
+- **Priority:** `P2` | **Labels:** `eval` | **Depends on:** `BC-055`
+- **Scope:**
+  - Three high-value classical heuristics omitted from `BC-055`:
+    - **Knight outposts:** knight on ranks 4–6 (mirrored for Black) unsupported by enemy pawn attacks and supported by a friendly pawn.
+    - **Bad bishop / pawn-color harmony:** slight penalty scaled by own pawns sitting on the bishop's square color (especially central blocked pawns).
+    - **Basic trapped pieces:** bishop trapped on `a7`/`h7`/`a2`/`h2` by `b6`/`g6`/`b3`/`g3` pawn; rook trapped behind own uncastled king on `f1`/`g1`/`h1` (`a1`/`b1`/`c1`).
+  - Gate each term individually via SPRT!
+- **Acceptance Criteria:**
+  - Symmetry tests pass; each retained term demonstrates positive SPRT.
+
+### BC-137 — Time-control rollover, `btime`/`wtime` polarity & extreme clock tests (`src/search.blood`)
+- **Priority:** `P2` | **Labels:** `search`, `testing`, `bug` | **Depends on:** `BC-056`, `BC-086`
+- **Scope:**
+  - Dedicated deterministic unit tests (under `std.sys.Clock.Test`) checking:
+    - **Side-to-move polarity:** Black to move reads `btime`/`binc`, NOT `wtime`/`winc`!
+    - `movestogo = 1` leaves `Move Overhead` safety buffer (never spends 100.0%!).
+    - `movestogo = 0` or omitted (sudden death) doesn't trap `division_by_zero`!
+    - Low clock with large increment (e.g., `wtime 50 winc 2000`) clamps safely to `< wtime - overhead`!
+    - Huge clock values (`wtime 1000000000`) do not overflow ms↔ns multiplications!
+- **Acceptance Criteria:**
+  - All extreme clock tests pass with zero traps and zero time forfeits.
+
+### BC-138 — Repeatable benchmarking hygiene (warmup, median-of-N, RSS, throttling guard) (`scripts/` + `docs/`)
+- **Priority:** `P2` | **Labels:** `perf`, `testing` | **Depends on:** `BC-026`, `BC-072`
+- **Scope:**
+  - Standardize local NPS/latency comparisons to avoid laptop turbo-boost/background noise:
+    - Run 1 discarded warmup + median of 5 interleaved runs (`blood profile --against` when comparing two binaries!).
+    - Record `std.perf.peak_rss_bytes()` alongside NPS and node signature.
+    - Document CPU pinning (`start /affinity`) option on Windows for tight micro-benchmarks.
+- **Acceptance Criteria:**
+  - Variance across repeated baseline runs drops cleanly and methodology is noted in `docs/writeup.md`.
+
+### BC-139 — `excluded_move` isolation & TT safety in Singular Extensions (`src/search.blood`)
+- **Priority:** `P2` | **Labels:** `search`, `bug` | **Depends on:** `BC-080`
+- **Scope:**
+  - Subtle singular-extension bugs to explicitly prevent & unit-test:
+    - **Never store to TT** when `ss.excluded_move != MOVE_NONE` (partial search corrupts the real node's entry!).
+    - If `excluded_move` is the **only** legal move, return `alpha` / non-mate sentinel cleanly — do **not** falsely score the node as checkmate (`-MATE_SCORE + ply`)!
+    - Disable/guard NMP and ProbCut cleanly during excluded-move verification searches.
+- **Acceptance Criteria:**
+  - Dedicated regression test on a forced-single-move position at depth >= 8 passes with exact score and clean TT.
+
+### BC-140 — Blood pre-alpha compiler pinning & upgrade playbook (`docs/`)
+- **Priority:** `P2` | **Labels:** `toolchain`, `blood-dx`, `documentation` | **Depends on:** `BC-005`, `BC-072`
+- **Scope:**
+  - Blood is `0.x` pre-alpha with **no backward compatibility before 1.0**. Document a disciplined upgrade workflow:
+    - Keep `bloodchess` pinned to `v0.0.27` during active milestones.
+    - Run `blood update --check` / test new releases on a dedicated branch.
+    - Use `blood rewrite --to X.Y.Z` (WSL2/Linux) for migrations, then verify full `blood test`, `blood check`, `blood lint`, and **exact `bench` signature parity** (`BC-072`) before bumping!
+- **Acceptance Criteria:**
+  - Upgrade checklist documented in `AGENTS.md` or `docs/writeup.md`.
+
+### BC-141 — Third-party data, table & code license attribution audit (`THIRD_PARTY_NOTICES.md`)
+- **Priority:** `P3` | **Labels:** `documentation` | **Depends on:** `BC-062`
+- **Scope:**
+  - Audit and credit all external assets/tables/references included or referenced by MIT-licensed `bloodchess`:
+    - PeSTO evaluation tables (if adopted)
+    - Magic constants (if pre-computed externally vs generated in-repo)
+    - Perft suites, WAC 300, STS, UHO/8moves opening books
+    - Syzygy / Fathom license compatibility (`MIT` vs `GPL` if ever linked in `BC-067`!)
+    - NNUE training datasets (`Lc0` ODbL vs clean-room self-play `BC-101`).
+- **Acceptance Criteria:**
+  - `THIRD_PARTY_NOTICES.md` accurately lists every external asset and license with zero unattributed imports.
 
 ---
 

@@ -137,7 +137,7 @@ Primary target is **native Windows 10/11 x86-64** (`x86_64-pc-windows-msvc`, exp
 
 ## 6. Phased Roadmap
 
-See [`docs/issues.md`](issues.md) for the full 119-issue engineering backlog (`BC-001`–`BC-119`), including Stockfish (Glaurung), Torch, `lc0`, Komodo Dragon, `Reckless`/`PlentyChess`/`Viridithas`, Fruit, Texel, Crafty, Shredder, HIARCS, and Fritz design study additions, dependencies, Blood `v0.0.27` pitfalls, acceptance criteria, and classic bug watchlist.
+See [`docs/issues.md`](issues.md) for the full 141-issue engineering backlog (`BC-001`–`BC-141`), including the overlap/consolidation audit matrix, Stockfish/Torch and top-engine specialty additions, missed-gap hardening items, dependencies, Blood `v0.0.27` pitfalls, acceptance criteria, and classic bug watchlist.
 
 - [ ] **Milestone 0 — Setup & Skeleton**
   - Rename `Faltiy/Chess_Engine` → `Faltiy/bloodchess` (private, MIT) — done.
