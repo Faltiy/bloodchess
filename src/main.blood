@@ -1,5 +1,5 @@
-/// Entry point stub for `bloodchess`.
-/// Will be wired to the full UCI loop in Milestone 2.
+// Entry point stub for `bloodchess`.
+// Will be wired to the full UCI loop in Milestone 2.
 
 pub const ENGINE_NAME: str = "bloodchess"
 pub const ENGINE_AUTHOR: str = "Faltiy"
