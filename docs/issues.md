@@ -1,9 +1,9 @@
 # bloodchess — Comprehensive Issues & Engineering Backlog
 
-> **Status:** Living backlog v0.2 (generated from repo state at `daa84e7` + Blood `v0.0.27` stdlib/guides + Stockfish/Glaurung & Torch design study)  
+> **Status:** Living backlog v0.3 (repo state `daa84e7` + Blood `v0.0.27` + Stockfish/Torch + multi-engine specialty study)  
 > **Repository:** `Faltiy/bloodchess` (private)  
 > **Language:** Blood `v0.0.27` (pre-alpha; Windows `x86_64-pc-windows-msvc` is experimental)  
-> **Total Tracked Issues:** 95 (`BC-001` through `BC-095`)  
+> **Total Tracked Issues:** 119 (`BC-001` through `BC-119`)  
 > **Last Updated:** 2026-12-30
 
 This document captures every engineering issue required to take `bloodchess` from its current Milestone 0 scaffold (`src/main.blood` stub) to a verified, rock-solid, club-level UCI chess engine — plus polish and v2 stretch goals. It is structured so each issue can be promoted directly into a GitHub Issue on `Faltiy/bloodchess` once reviewed.
@@ -54,6 +54,7 @@ flowchart LR
 | **M3 — Strength, TT, Eval & Tuning** | `BC-041` – `BC-060` | 20 | TT, move ordering, SEE, PVS, NMP, LMR, PeSTO, positional terms, TM, SPRT, profiling |
 | **M4 — Polish & Stretch Goals** | `BC-061` – `BC-068` | 8 | Retrospective, packaging, Texel, Lazy SMP, Wasm, NNUE, Syzygy/book/ponder/MultiPV |
 | **Stockfish & Torch Study Additions** | `BC-069` – `BC-095` | 27 | `StateInfo`, pin-aware gen, fancy magics, `bench` signature, `MovePicker`, clustered TT, cuckoo, singular/ProbCut, continuation/capture/correction histories, datagen/SPSA, cache/oracle tooling |
+| **Top-Engine Specialty Study** | `BC-096` – `BC-119` | 24 | `Reckless`/`PlentyChess`/`Viridithas`/`Caissa`, `lc0`, `Komodo Dragon`, `Fruit`/`Texel`/`Crafty`, `Shredder`/`HIARCS`/`Fritz` — fail-soft, fractional depth, threat history, WDL contempt, Kaufman imbalances, eval trace, Texel holdout, endgame rules, low-node bench, search stats, UCI fuzz |
 
 ---
 
@@ -1178,6 +1179,277 @@ Inspecting the repository against the locally installed Blood `v0.0.27` toolchai
   - Print minimal reproducing FEN + move sequence immediately on any mismatch!
 - **Acceptance Criteria:**
   - Passes 10,000+ randomized/edge-case positions with zero discrepancies vs reference Stockfish.
+
+---
+
+## Top-Engine Specialty Study Additions (`BC-096`–`BC-119`)
+
+Beyond Stockfish and Torch, each top engine lineage excels at a distinct discipline. This section captures the highest-leverage, Blood-appropriate ideas from each:
+
+| Engine Lineage | What It Does Best / Signature Innovation | Issues |
+|---|---|---|
+| **Reckless, PlentyChess, Viridithas, Obsidian, Caissa** | Modern 2024–2026 open-source leaders (incl. Rust engines!): fail-soft AB, fractional depth, threat-indexed history & threat-input NNUE, shared SMP correction history, clean-room self-play data, SIMD sparsity | `BC-096`–`BC-102` |
+| **Leela Chess Zero (`lc0`)** | True WDL evaluation & Elo-parameterized WDL contempt, strategic/odds-chess risk calibration, DAG transposition-aware graph search | `BC-103`–`BC-105` |
+| **Komodo Dragon** (Larry Kaufman & Mark Lefler) | Quadratic material-imbalance tables, pawn-count exchange-sac scaling, king-attack danger curves, personalities, hybrid AB/MCTS mode | `BC-106`–`BC-109` |
+| **Fruit, Texel, Crafty** | Clean orthogonal classical eval + `eval` trace (Letouzey), Texel tuning `K`/holdout discipline (Österlund), fail-low panic TM & persistent learning (Hyatt) | `BC-110`–`BC-114` |
+| **Shredder, HIARCS, Fritz** + Cross-Engine Tooling | Internal 5-piece endgame heuristics (Shredder), strong low-node/small-RAM play (HIARCS), PGN blunder-analysis UX (Fritz), search-tree stats & UCI chaos fuzzing | `BC-115`–`BC-119` |
+
+---
+
+### A. Modern Open-Source Leaders (`Reckless`, `PlentyChess`, `Viridithas`, `Obsidian`, `Caissa`)
+
+#### BC-096 — Standardize Fail-Soft Alpha-Beta across search & `qsearch` (`src/search.blood`)
+- **Priority:** `P1` | **Labels:** `search`, `architecture` | **Depends on:** `BC-031`, `BC-032`
+- **Inspired by:** `Reckless`, `PlentyChess`, `Viridithas`, and `Stockfish`.
+- **Scope:**
+  - Always initialize `best_score = -INF` and return `best_score` instead of hard-clamping returns to `alpha` / `beta`.
+  - Ensure TT store uses `best_score` vs **original** `alpha`/`beta` (`UPPER` if `<= orig_alpha`, `LOWER` if `>= beta`, else `EXACT`), and aspiration windows widen using returned exact fail-low/fail-high scores!
+  - In `qsearch`, return `stand_pat` / `best_score` fail-soft (never accidentally return uninitialized `-INF` when all captures are pruned!).
+- **Acceptance Criteria:**
+  - Explicit tests verifying fail-soft bounds, TT bound classification, and zero `-INF` leakage when in check or under delta/SEE pruning.
+
+#### BC-097 — Fixed-point Fractional Depth for LMR & extensions (`src/search.blood`)
+- **Priority:** `P2` | **Labels:** `search`, `perf` | **Depends on:** `BC-051`, `BC-075`
+- **Inspired by:** `PlentyChess` & `Viridithas` pushing fractional depth deeper into search heuristics.
+- **Scope:**
+  - Evaluate representing LMR reduction/extension adjustments in fixed-point units (e.g., `1024 = 1 ply` or `16 = 1 ply`, converting to integer ply at recursion boundary) so fine-grained factors (`improving`, `cut_node`, `tt_pv`, history, `cutoff_cnt`) accumulate smoothly instead of suffering repeated integer truncation!
+  - Keep `TuneParams` compatible with SPSA (`BC-090`) and avoid `f64` in the hot loop.
+- **Acceptance Criteria:**
+  - SPRT-tested against integer-only LMR; zero float ops in hot search path.
+
+#### BC-098 — Threat-Indexed Quiet History & Attack-Aware Move Ordering (`src/search.blood`)
+- **Priority:** `P2` | **Labels:** `search`, `perf` | **Depends on:** `BC-069`, `BC-082`
+- **Inspired by:** `PlentyChess`, `Reckless`, and modern `Stockfish`.
+- **Scope:**
+  - Maintain bitboard(s) of squares attacked by enemy pieces (especially lesser-piece threats: pawn attacks against minors/majors, minor attacks against rooks/queens!).
+  - Index quiet history (or add a dedicated `threat_history` term) by whether `from` and `to` are currently threatened (`[color][from_threatened][to_threatened][from][to]`), rewarding moves that escape threats safely and penalizing moves stepping into enemy attacks!
+- **Acceptance Criteria:**
+  - Measurable node reduction / higher cutoff rate; SPRT-verified.
+
+#### BC-099 — Extend NNUE Spec with Threat-Input & Pawn-Pair Features (`docs/` + `src/eval.blood`)
+- **Priority:** `P2` | **Labels:** `eval`, `documentation`, `enhancement` | **Depends on:** `BC-092`
+- **Inspired by:** `PlentyChess` (#3 world), `Reckless` (#2 world, TCEC S29 Superfinalist), and `Viridithas` (v20+ threat inputs).
+- **Scope:**
+  - Update the `BC-092` NNUE design spec to evaluate **threat-input features** (attack/defense pairs between pieces — punishes loose/hanging pieces directly in the accumulator!) and **pawn-pair features** alongside king-bucketed PSQT inputs.
+  - Document accumulator update cost (piece move triggers incremental add/sub of changed attack pairs!) vs Elo gain tradeoffs before implementing.
+- **Acceptance Criteria:**
+  - Clear written cost/benefit spec comparing classic `768`/`HalfKA` vs threat-input NNUE.
+
+#### BC-100 — Shared Correction History & NUMA-Aware Layout for Lazy SMP (`src/search.blood`)
+- **Priority:** `P2` | **Labels:** `search`, `perf`, `enhancement` | **Depends on:** `BC-064`, `BC-083`
+- **Inspired by:** `PlentyChess` & `Reckless` SMP scaling.
+- **Scope:**
+  - When Lazy SMP (`BC-064`) is built, allow worker threads to share `PawnCorrHist` / `NonPawnCorrHist` (carefully padded with `@align(128)` / `CachePadded<T>` or racy-safe atomic i16 reads/writes) instead of duplicating isolated tables per thread.
+  - Note NUMA / first-touch TT zeroing strategy (each worker touches its slice of TT/local buffers when multi-socket matters).
+- **Acceptance Criteria:**
+  - Measured 4-thread / 8-thread SPRT improvement over unshared per-thread correction tables.
+
+#### BC-101 — Clean-Room Self-Play Data & Original-Weights Policy (`docs/` + `src/datagen.blood`)
+- **Priority:** `P2` | **Labels:** `eval`, `documentation`, `testing` | **Depends on:** `BC-091`
+- **Inspired by:** `Viridithas` (famous for training its ~3600+ Elo networks strictly on **original self-play data**, zero Stockfish labels!).
+- **Scope:**
+  - Document and support an optional pure self-play bootstrap loop: classical PeSTO → `datagen` v1 → NNUE v1 → `datagen` v2 → NNUE v2.
+  - Record data provenance, seed, commit SHA, and position filter criteria for every dataset generated so weights remain 100% reproducible and legally clean!
+- **Acceptance Criteria:**
+  - Metadata manifest JSON emitted alongside every `datagen` batch.
+
+#### BC-102 — Sparse Accumulator & `std.simd` (`x86-64-v3` AVX2) Readiness Audit (`src/` + `docs/`)
+- **Priority:** `P2` | **Labels:** `perf`, `blood-dx` | **Depends on:** `BC-058`, `BC-094`
+- **Inspired by:** `Caissa`, `Reckless`, and `Torch` SIMD engineering.
+- **Scope:**
+  - Prototype a standalone micro-benchmark in Blood using `std.simd` (`i16x16`/`u8x32` per Blood's `perf.md` guidance) for quantized dot-product + SCReLU activation with sparse zero-skipping (skip 4-byte/8-byte chunks that are all zero after ReLU/SCReLU!).
+  - Maintain a clean portable scalar fallback for `BLOOD_CPU=generic` and Wasm!
+- **Acceptance Criteria:**
+  - Scalar vs `std.simd` output matches bit-for-bit; `blood bench` records exact speedup factor and `blood profile --asm` confirms AVX2 emission.
+
+---
+
+### B. Neural / MCTS / WDL & Risk Calibration (`Leela Chess Zero — lc0`)
+
+#### BC-103 — WDL Probability Model & Elo-Parameterized WDL Contempt (`src/eval.blood` + `src/uci.blood`)
+- **Priority:** `P2` | **Labels:** `eval`, `uci`, `enhancement` | **Depends on:** `BC-093`
+- **Inspired by:** `lc0`'s WDL head and WDL rescale/contempt system.
+- **Scope:**
+  - Replace crude flat centipawn contempt with a **WDL-based contempt** transformation parameterized by expected Elo gap (`ContemptElo`, default `0`):
+    - Given `(W, D, L)` implied by `(eval, material_phase)`, skew draw risk toward sharp unbalanced lines when facing weaker opponents and toward solid draw lines when facing much stronger opponents!
+  - Expose `UCI_ShowWDL` emitting `wdl <w> <d> <l>` (permille summing to `1000`) inside UCI `info`.
+- **Acceptance Criteria:**
+  - `wdl` values always sum to `1000` and stay monotonic with centipawn score; `ContemptElo = 0` preserves exact objective play.
+
+#### BC-104 — Odds-Chess / Unorthodox Material Robustness & Sharpness Notes (`tests/` + `src/eval.blood`)
+- **Priority:** `P2` | **Labels:** `eval`, `testing` | **Depends on:** `BC-029`, `BC-054`
+- **Inspired by:** `lc0`'s excellence at odds chess (knight/pawn odds) & dynamic compensation.
+- **Scope:**
+  - Add test positions with asymmetric/odds material (e.g., down a knight for 3 pawns, Q vs R+B+P, exchange sac, pawn-odds startpos) verifying `bloodchess` doesn't produce pathological eval spikes, false draw pruning, or broken phase calculations (e.g., `phase > MAX_PHASE` when extra promoted queens exist!).
+  - **CRITICAL CHECK:** clamp `game_phase` to `<= 24` when multiple promoted queens exist so tapered eval `(mg * phase + eg * (24 - phase)) / 24` NEVER multiplies `eg` by a negative number!
+- **Acceptance Criteria:**
+  - Multi-queen/odds FENs evaluate smoothly with zero overflow or negative-phase bugs.
+
+#### BC-105 — Stretch: DAG Transposition-Aware Graph Search Exploration (`docs/`)
+- **Priority:** `P4` | **Labels:** `search`, `architecture`, `enhancement` | **Depends on:** `BC-109`
+- **Inspired by:** `lc0`'s evolution from tree search to a **Directed Acyclic Graph (DAG)** eliminating duplicate transposition subtrees.
+- **Scope:**
+  - Research note exploring how an optional MCTS mode (`BC-109`) can merge transposed nodes safely (handling rule-50 counter, repetition path dependence, and backprop updates across multiple parents!).
+- **Acceptance Criteria:**
+  - Design doc outlining cycle-safety & rule-50 edge cases before any code is written.
+
+---
+
+### C. Material Imbalances, King Danger & Practical Play (`Komodo Dragon`)
+
+#### BC-106 — Kaufman Quadratic Material Imbalance Table & Exchange-Sacrifice Scaling (`src/eval.blood`)
+- **Priority:** `P2` | **Labels:** `eval` | **Depends on:** `BC-054`, `BC-069`
+- **Inspired by:** GM Larry Kaufman's landmark material imbalance research powering `Komodo Dragon` (and adopted in classic `Stockfish`!).
+- **Scope:**
+  - Add a compact cached `MaterialEntry` hash table (keyed by `material_key`, e.g., 4–8 KB) computing **polynomial/quadratic** adjustments from piece counts:
+    - Bishop pair bonus scaled by total pawn count / remaining minors
+    - Knights penalized slightly as pawns disappear; bishops & rooks appreciate in open endgames
+    - **Exchange sacrifice** (`R vs N/B`) & **Queen vs R+R / R+2 minors** calibration conditioned on pawn count (avoid blind overvaluing of raw rook material in closed middlegames!).
+  - Keep all math integer-only and symmetry-tested (`eval(pos) == eval(mirror(pos))`).
+- **Acceptance Criteria:**
+  - Symmetry test passes; imbalance table hit rate high; SPRT-verified against flat PeSTO piece values.
+
+#### BC-107 — Non-Linear Quadratic King-Safety Attack-Weight Curve (`src/eval.blood`)
+- **Priority:** `P2` | **Labels:** `eval` | **Depends on:** `BC-055`
+- **Inspired by:** `Komodo Dragon` & classical `Stockfish` king danger modeling.
+- **Scope:**
+  - Score king-zone attacks (squares adjacent to + 1 rank in front of enemy king) with per-piece attacker weights (`N=2, B=2, R=3, Q=5`), **attacker count multiplier**, safe-check bonuses, pawn-shield quality, and open/semi-open files near the king — then map through a **quadratic danger curve** (1 lone attacker ≈ tiny penalty; 3+ coordinated attackers with queen ≈ huge penalty!).
+  - Gate strictly on king zone attacks and taper to `0` in endgames (avoid chasing non-existent mating nets without queens!).
+- **Acceptance Criteria:**
+  - Tactical king-attack test FENs scored sensibly; SPRT-verified Elo gain.
+
+#### BC-108 — Optional Playstyle Personalities UCI Option (`src/uci.blood` + `src/search.blood`)
+- **Priority:** `P3` | **Labels:** `uci`, `enhancement` | **Depends on:** `BC-075`, `BC-103`
+- **Inspired by:** `Komodo Dragon`'s sparring personalities.
+- **Scope:**
+  - Expose optional `Personality` UCI combo option (`Standard`, `Aggressive`, `Positional`, `Solid`) applying documented overlays onto `TuneParams` (e.g., king-attack weight, pawn-structure weight, mobility, WDL contempt).
+  - Keep `Standard` strictly untouched as the default competitive profile!
+- **Acceptance Criteria:**
+  - Selecting each personality demonstrably shifts style stats (draws, avg game length, sac rate) while keeping 0 illegal moves.
+
+#### BC-109 — Stretch: Experimental Hybrid Alpha-Beta / MCTS Mode (`src/search.blood`)
+- **Priority:** `P4` | **Labels:** `search`, `enhancement` | **Depends on:** `BC-060`, `BC-089`
+- **Inspired by:** `Komodo Dragon`'s dual Alpha-Beta + MCTS architecture.
+- **Scope:**
+  - Prototype an optional `Use MCTS` mode using PUCT selection + shallow alpha-beta value backups (no GPU required!) to study practical human-sparring difficulty and wide MultiPV stability.
+- **Acceptance Criteria:**
+  - Plays complete legal games cleanly; comparative MultiPV & tactical benchmark logged.
+
+---
+
+### D. Simplicity, Automated Tuning & Classical Foundations (`Fruit`, `Texel`, `Crafty`)
+
+#### BC-110 — Keep Early Classical Eval Clean, Orthogonal & Fruit-Simple (`src/eval.blood`)
+- **Priority:** `P1` | **Labels:** `eval`, `architecture` | **Depends on:** `BC-029`, `BC-054`
+- **Inspired by:** Fabien Letouzey's `Fruit` (2004–2005), which beat sprawling legacy engines through minimal, orthogonal, impeccably tuned code.
+- **Scope:**
+  - Enforce an architectural rule during M2–M3: **do not** add speculative overlapping eval terms before PeSTO + mobility + pawn basics are solid and measured.
+  - Require every new eval term to be: (1) orthogonal to existing terms, (2) zero-allocation, (3) symmetry-tested, and (4) individually SPRT-positive.
+- **Acceptance Criteria:**
+  - Every term in `eval.blood` has a documented justification and SPRT record in `docs/writeup.md`.
+
+#### BC-111 — Add Detailed `eval` Trace Breakdown Command (`src/eval.blood` + `src/uci.blood`)
+- **Priority:** `P2` | **Labels:** `eval`, `uci`, `testing` | **Depends on:** `BC-054`, `BC-055`
+- **Inspired by:** `Fruit` & `Stockfish`'s `eval` trace printout.
+- **Scope:**
+  - Upgrade the `eval` debug command to print a clean tabular breakdown (White / Black / Total for both MG and EG): Material, Imbalance, PST, Pawns, Mobility, King Safety, Passed Pawns, Phase, Scale Factor, Correction History, 50-move Damping, and Final Side-to-Move Score!
+  - Zero cost in normal search (separate trace path or compile-time/generic flag so hot `evaluate()` stays branch-free!).
+- **Acceptance Criteria:**
+  - Sum of traced terms matches `evaluate()` **exactly** on every tested FEN!
+
+#### BC-112 — Texel Tuning Discipline: `K`-Solver, Holdout Split & Regularization (`scripts/` or `src/tuner.blood`)
+- **Priority:** `P2` | **Labels:** `eval`, `testing` | **Depends on:** `BC-063`, `BC-091`
+- **Inspired by:** Peter Österlund's `Texel` (origin of automated chess evaluation tuning!).
+- **Scope:**
+  - Before optimizing eval weights, implement:
+    - Optimal sigmoid scaling constant `K` solver (minimize validation MSE over `sigmoid(eval * K / 400)`).
+    - Strict **train / validation holdout split** (e.g., 80/20 **by game**, NOT by position, to prevent leaking near-duplicate positions across sets!).
+    - Mild L2 regularization and sanity bounds so rare terms (e.g., corner PSTs, 7th-rank pawn edge cases) don't overfit to wild numbers!
+- **Acceptance Criteria:**
+  - Tuner logs both train and validation MSE per epoch and stops/warns on validation divergence.
+
+#### BC-113 — Crafty-Style Fail-Low Panic Time Recovery (`src/search.blood`)
+- **Priority:** `P2` | **Labels:** `search`, `uci` | **Depends on:** `BC-056`, `BC-086`
+- **Inspired by:** Bob Hyatt's `Crafty` panic time control.
+- **Scope:**
+  - When a root aspiration re-search fails low by more than a threshold (e.g., `>= 30–50 cp` drop vs previous completed iteration!), enter **panic mode**: grant additional time allowance (clamped strictly under `hard_limit` minus `Move Overhead`!) so the engine resolves the sudden tactic instead of rushing a blunder move!
+  - Test deterministically under `std.sys.Clock.Test`!
+- **Acceptance Criteria:**
+  - Zero time forfeits under panic mode; synthetic tactic-reveal test confirms engine finishes resolving fail-low instead of aborting early.
+
+#### BC-114 — Spec Optional Persistent Position Learning File (Off by Default) (`docs/`)
+- **Priority:** `P2` | **Labels:** `enhancement`, `documentation` | **Depends on:** `BC-060`
+- **Inspired by:** `Crafty`'s persistent book/position learning.
+- **Scope:**
+  - Write a short design note for an optional persistent learning/cache file (explicitly **disabled by default** in UCI/tests so benchmarks, `bench`, and SPRT stay 100% deterministic and reproducible!).
+- **Acceptance Criteria:**
+  - Design covers file format, Zobrist keying, max size cap, corruption recovery, and `LearnFile` UCI option.
+
+---
+
+### E. Endgame Precision, Low-Node Quality, UX & Reliability (`Shredder`, `HIARCS`, `Fritz` + Tooling)
+
+#### BC-115 — Shredder-Style Internal 5-Piece Endgame Heuristics (`src/eval.blood`)
+- **Priority:** `P2` | **Labels:** `eval` | **Depends on:** `BC-088`
+- **Inspired by:** Stefan Meyer-Kahlen's `Shredder` (`Shredderbases` endgame mastery).
+- **Scope:**
+  - Add compact, exact/near-exact internal recognizers (no external tablebase files required!):
+    - **KR vs KP:** recognize Philidor/basic drawn setups and cutting-off-king wins
+    - **KQ vs KP:** recognize stalemate-trap draws with `a`/`c`/`f`/`h` pawns on rank 7!
+    - **KBP vs K:** wrong-colored bishop with rook pawn draw detection
+    - **KR vs KB / KR vs KN:** drawish scaling when defending king occupies safe corner/zone
+    - **K + 2N vs K (+ P):** recognize dead-draw vs mateable edge cases.
+- **Acceptance Criteria:**
+  - Unit tests cover canonical study FENs for every listed endgame class; SPRT-verified.
+
+#### BC-116 — HIARCS-Style Low-Node & Small-Memory Efficiency Benchmark (`tests/` + `scripts/`)
+- **Priority:** `P2` | **Labels:** `testing`, `perf`, `eval` | **Depends on:** `BC-057`, `BC-059`
+- **Inspired by:** Mark Uniacke's `HIARCS` (legendary strength on constrained PDA/mobile hardware via pure search/eval efficiency!).
+- **Scope:**
+  - Add a fixed-node / small-hash benchmark profile (`nodes = 10k`, `50k`, `Hash = 1..4 MB`) evaluating WAC tactical accuracy and self-play Elo **independently of raw NPS**!
+  - Directly validates search/eval intelligence and informs the Wasm browser build (`BC-065`).
+- **Acceptance Criteria:**
+  - Low-node WAC & Elo baselines tracked alongside normal TC benchmarks in `docs/writeup.md`.
+
+#### BC-117 — Offline PGN Blunder-Analysis Script (Fritz / Game-Review Style) (`scripts/analyze_pgn.py`)
+- **Priority:** `P2` | **Labels:** `uci`, `testing`, `enhancement` | **Depends on:** `BC-060`, `BC-103`
+- **Inspired by:** `Fritz` & Chess.com/`Torch` Game Review UX.
+- **Scope:**
+  - Build a lightweight script feeding a PGN file into `bloodchess.exe` via UCI (`MultiPV`, `WDL`, `position`, `go movetime`) and outputting an annotated summary: average centipawn loss (ACPL), WDL swings, and flagged inaccuracies/mistakes/blunders with engine's preferred lines!
+  - Doubles as an awesome end-to-end real-world UCI protocol stress test!
+- **Acceptance Criteria:**
+  - Cleanly analyzes a multi-game PGN end-to-end with zero UCI parse errors or hangs.
+
+#### BC-118 — Compile-Time Debug Search Statistics (`--stats`) (`src/search.blood`)
+- **Priority:** `P2` | **Labels:** `search`, `testing`, `perf` | **Depends on:** `BC-074`, `BC-080`, `BC-081`
+- **Inspired by:** Engineering instrumentation habits across `Stockfish`, `Ethereal`, and `Crafty`.
+- **Scope:**
+  - Behind a zero-overhead debug/feature flag (disabled in release builds!), collect and print per-`bench` diagnostics:
+    - First-move beta-cutoff rate (%)
+    - TT hit rate (exact / lower / upper / miss)
+    - Quiet-moves-generated skip rate (%)
+    - Qsearch node share (%)
+    - NMP / RFP / FP / LMP / ProbCut cutoff counts
+    - LMR reduced searches vs re-search %
+    - Singular / double / negative extension counts & Multi-Cut count.
+- **Acceptance Criteria:**
+  - Debug build emits clean stats table after `bench`; release build has **identical** `bench` signature and zero stat-counter overhead.
+
+#### BC-119 — Automated UCI Protocol Chaos & Edge-Case Fuzz Harness (`scripts/uci_fuzz.py`)
+- **Priority:** `P2` | **Labels:** `uci`, `testing`, `bug` | **Depends on:** `BC-035`, `BC-060`
+- **Inspired by:** Hardening standards across `OpenBench` / `CuteChess` / `FastChess` tournament engines.
+- **Scope:**
+  - Hammer the compiled `bloodchess.exe` subprocess with hostile & chaotic UCI streams:
+    - Rapid `go infinite` → `stop` bursts (1–20 ms delays)
+    - `position` / `setoption` sent right after `stop`
+    - `Hash=0`, `Hash=1`, `Hash=1024`, `Hash=1`, invalid `setoption` names/values
+    - Negative/zero/huge `wtime`, `btime`, `movetime`, `movestogo=0`
+    - Duplicate `uci` / `isready`, unknown garbage commands, non-UTF-8 bytes
+    - 1,000-ply legal games (stress history buffer bounds!)
+    - Abrupt stdin/stdout pipe closure mid-search.
+  - Assert **0 crashes, 0 `blood trap:` exits, 0 illegal moves, 0 hangs (>2s timeout)**.
+- **Acceptance Criteria:**
+  - Completes 1,000+ randomized UCI interaction scenarios cleanly on Windows.
 
 ---
 
