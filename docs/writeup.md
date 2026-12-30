@@ -137,6 +137,8 @@ Primary target is **native Windows 10/11 x86-64** (`x86_64-pc-windows-msvc`, exp
 
 ## 6. Phased Roadmap
 
+See [`docs/issues.md`](issues.md) for the full 95-issue engineering backlog (`BC-001`–`BC-095`), including Stockfish (Glaurung) and Torch design study additions, dependencies, Blood `v0.0.27` pitfalls, acceptance criteria, and classic bug watchlist.
+
 - [ ] **Milestone 0 — Setup & Skeleton**
   - Rename `Faltiy/Chess_Engine` → `Faltiy/bloodchess` (private, MIT) — done.
   - Install Blood `v0.0.27` + LLVM/Clang/lld-link + MSVC Build Tools / Windows SDK.

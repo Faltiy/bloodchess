@@ -1,0 +1,1201 @@
+# bloodchess — Comprehensive Issues & Engineering Backlog
+
+> **Status:** Living backlog v0.2 (generated from repo state at `daa84e7` + Blood `v0.0.27` stdlib/guides + Stockfish/Glaurung & Torch design study)  
+> **Repository:** `Faltiy/bloodchess` (private)  
+> **Language:** Blood `v0.0.27` (pre-alpha; Windows `x86_64-pc-windows-msvc` is experimental)  
+> **Total Tracked Issues:** 95 (`BC-001` through `BC-095`)  
+> **Last Updated:** 2026-12-30
+
+This document captures every engineering issue required to take `bloodchess` from its current Milestone 0 scaffold (`src/main.blood` stub) to a verified, rock-solid, club-level UCI chess engine — plus polish and v2 stretch goals. It is structured so each issue can be promoted directly into a GitHub Issue on `Faltiy/bloodchess` once reviewed.
+
+---
+
+## Legend
+
+### Priorities
+| Priority | Meaning |
+|---|---|
+| `P0` | **Blocker / Core Correctness** — required for a working, legal, crash-free milestone |
+| `P1` | **Essential** — required for club-level play, clean UCI behavior, or reliable verification |
+| `P2` | **Strength & Optimization** — measurable Elo, NPS, or DX improvements |
+| `P3` | **Polish & Docs** — retrospective, packaging, release readiness |
+| `P4` | **Stretch / v2** — optional post-v1 ambitions |
+
+### Suggested Labels (maps to GitHub labels)
+`toolchain`, `bug`, `enhancement`, `documentation`, `testing`, `perf`, `architecture`, `uci`, `movegen`, `search`, `eval`, `tt`, `blood-dx`, `good first issue`
+
+---
+
+## Critical Path
+
+```mermaid
+flowchart LR
+    M0["M0: Toolchain & Scaffold\n(BC-001..BC-008)"] --> Types["Types, Bitboards & Attacks\n(BC-009..BC-016)"]
+    Types --> Board["Zobrist, Board & FEN\n(BC-017..BC-022)"]
+    Board --> Movegen["MoveGen & Perft Suite\n(BC-023..BC-026)"]
+    Movegen --> Rules["Draw Rules & UCI Move Parse\n(BC-027..BC-028)"]
+    Rules --> BasicSearch["Basic Eval, AB, QS\n(BC-029..BC-032)"]
+    BasicSearch --> UCI["UCI Loop, Async Stop & Tests\n(BC-033..BC-040)"]
+    UCI --> TT["TT, Ordering & SEE\n(BC-041..BC-044)"]
+    TT --> AdvSearch["PVS, NMP, LMR & TM\n(BC-045..BC-056)"]
+    AdvSearch --> Tuning["SPRT, Profiling & Polish\n(BC-057..BC-062)"]
+    Tuning --> Stretch["v2 Stretch\n(BC-063..BC-068)"]
+```
+
+---
+
+## At-a-Glance Summary
+
+| Milestone | ID Range | Count | Focus |
+|---|---|---|---|
+| **M0 — Toolchain, Scaffold & Docs** | `BC-001` – `BC-008` | 8 | Native build gate, stub fixes, doc/stdlib drift, CI & bench scaffold |
+| **M1 — Board, Attacks & Move Generator** | `BC-009` – `BC-026` | 18 | Core types, plain magics, Zobrist, FEN, make/unmake, legal movegen, perft |
+| **M2 — Playable Engine & UCI Protocol** | `BC-027` – `BC-040` | 14 | Draws, eval stub, AB/QS, byte-safe UCI loop, async `stop`, mocked tests, GUI check |
+| **M3 — Strength, TT, Eval & Tuning** | `BC-041` – `BC-060` | 20 | TT, move ordering, SEE, PVS, NMP, LMR, PeSTO, positional terms, TM, SPRT, profiling |
+| **M4 — Polish & Stretch Goals** | `BC-061` – `BC-068` | 8 | Retrospective, packaging, Texel, Lazy SMP, Wasm, NNUE, Syzygy/book/ponder/MultiPV |
+| **Stockfish & Torch Study Additions** | `BC-069` – `BC-095` | 27 | `StateInfo`, pin-aware gen, fancy magics, `bench` signature, `MovePicker`, clustered TT, cuckoo, singular/ProbCut, continuation/capture/correction histories, datagen/SPSA, cache/oracle tooling |
+
+---
+
+## Findings Already Observed in Current Repo (`daa84e7`)
+
+Inspecting the repository against the locally installed Blood `v0.0.27` toolchain (`%LOCALAPPDATA%\Programs\Blood\bin\blood.exe` and `share\blood\`) turned up concrete discrepancies immediately:
+
+1. **Doc/stdlib drift:** `AGENTS.md` and `docs/writeup.md` do not mention that `std.u64.clear_lowest` already exists in `std.sig`, that `blood bench` rejects functions with `needs`/`fails`/`requires`, that **release builds keep overflow checks** by default, or that `str.push_byte` is ASCII-only (trapping with `requires_violation` on non-ASCII bytes).
+2. **`src/main.blood` stub issues:**
+   - Prints `uci_banner()` unconditionally on startup and exits `0` instead of reading `uci` from stdin.
+   - `pub fn main() -> u8 fails { std.sys.IoError }` leaves I/O errors uncaught (exiting `1` with `blood failure:` instead of handling broken pipes cleanly).
+3. **No non-blocking stdin poll in `std.sys.Stdio`:** `std.sys.Stdio.read_in(mut into: std.bytes.Bytes)` is byte-buffer based and blocking, with no built-in non-blocking poll/peek API. Async `stop` / `quit` during search must be designed explicitly (`BC-035`).
+4. **No `tests/` directory, CI workflow, or `bench_*` functions yet.**
+
+---
+
+## Milestone 0 — Toolchain, Scaffold & Repo Health
+
+### BC-001 — Verify Blood `v0.0.27` native Windows build & prerequisite toolchain
+- **Priority:** `P0` | **Labels:** `toolchain`, `blood-dx` | **Depends on:** None
+- **Scope:**
+  - Verify `blood --version` reports `0.0.27` on PATH (currently installed at `%LOCALAPPDATA%\Programs\Blood\bin\blood.exe`, not yet verified on PATH in all shells).
+  - Verify Clang 16+, `lld-link.exe`, Visual Studio C++ Build Tools (desktop C++ workload), and Windows 10/11 SDK are installed and discoverable.
+  - Record exact tool versions and CPU target (`BLOOD_CPU`: `x86-64-v3` default vs `native` vs `generic`).
+  - Run the full verification gate inside the repo: `blood test`, `blood check`, `blood lint`, `blood build bloodchess.main -o bloodchess.exe`.
+  - Document any Blood `v0.0.27` cache/lock path issues (e.g., `%LOCALAPPDATA%\blood\cache\v1\locks` permissions in restricted shells).
+- **Acceptance Criteria:**
+  - All 4 commands exit `0` and produce a runnable `bloodchess.exe`.
+  - Tool versions and setup notes recorded in `README.md` or `docs/writeup.md`.
+
+### BC-002 — Fix `src/main.blood` unconditional banner output
+- **Priority:** `P0` | **Labels:** `bug`, `uci` | **Depends on:** `BC-001`
+- **Scope:**
+  - Currently `src/main.blood` immediately prints `id name bloodchess 0.0.1\nid author Faltiy\nuciok\n` and exits `0` without reading stdin.
+  - UCI engines must stay silent until receiving `uci` (or a debug command) on stdin; GUIs choke or desync on unsolicited startup output.
+  - Temporarily move the banner behind `uci` parsing (or clearly mark the stub until `BC-034` wires the real loop).
+- **Acceptance Criteria:**
+  - Launching `bloodchess.exe` with no input does not emit `uciok` prematurely; sending `uci\n` yields the banner.
+
+### BC-003 — Handle `IoError` and broken pipe cleanly in `main()`
+- **Priority:** `P1` | **Labels:** `bug`, `uci`, `blood-dx` | **Depends on:** `BC-001`
+- **Scope:**
+  - `src/main.blood` declares `pub fn main() -> u8 fails { std.sys.IoError }`. Per Blood's `effects.md`, uncaught failures print `blood failure:` and exit `1`.
+  - Wrap root execution in `try { ... } catch { e => ... }` using `std.sys.Stdio.eprintln(...)` for unexpected errors, and handle stdout broken pipe via `std.sys.Stdio.write_out_or_broken_pipe(bytes)` so GUI disconnects exit cleanly (`0`).
+- **Acceptance Criteria:**
+  - Closing stdout pipe while engine writes output exits cleanly without printing a `blood failure:` stack message.
+  - `main()` signature no longer leaks raw `fails { std.sys.IoError }`.
+
+### BC-004 — Reconcile `AGENTS.md` and `docs/writeup.md` with actual Blood `v0.0.27` contracts
+- **Priority:** `P1` | **Labels:** `documentation`, `blood-dx` | **Depends on:** None
+- **Scope:**
+  - Fix/clarify the following verified details from Blood `v0.0.27` (`std.sig` and `guide/*.md`):
+    - `std.u64.clear_lowest`, `mask_below`, `bit`, `prefix_xor`, `clmul`, `swap_bytes`, `mul_hi`, `mul_wide` already exist in `std.sig`.
+    - `blood bench` requires `pub fn bench_*(mut b: std.perf.Bencher) -> u64` and **forbids** `needs`, `fails`, `requires`, and type params (`unsupported_service_needs`).
+    - Release builds **keep overflow checks** by default unless a function has `@overflow(wrap)`.
+    - `@budget(...)` stops inlining; always place `@budget(max_heap_allocs: 0)` on a private test wrapper, never on a hot leaf.
+    - `std.sys.Stdio.read_in(mut into: std.bytes.Bytes)` reads raw byte chunks (not lines); `str.push_byte` is ASCII-only (traps `requires_violation` on bytes ≥ 128), so collect external input in `std.bytes.Bytes` and convert with `to_str()?`.
+    - Exact mock layer names: `std.sys.Stdio.Capture` / `CaptureControl` and `std.sys.Clock.Test` / `TestControl` (plus stateless `Clock.Fixed`, `Stdio.Null`, `Stdio.BrokenPipe`).
+    - Signature ordering: `fn f(x: T) -> U needs { S } fails { E }` (return type before `needs`/`fails`).
+    - Point `AGENTS.md` to the local offline guide path (`%LOCALAPPDATA%\Programs\Blood\share\blood\`) in addition to GitHub.
+    - Fix `src/main.blood` line in `docs/writeup.md` noting `provide { std.sys.Host }` is roots-only/lazy.
+- **Acceptance Criteria:**
+  - Every API name and rule in `AGENTS.md` and `docs/writeup.md` matches Blood `v0.0.27`'s shipped `std.sig` and guides.
+
+### BC-005 — Validate WSL2 Linux fallback build & compiler optimization flags
+- **Priority:** `P1` | **Labels:** `toolchain`, `perf` | **Depends on:** `BC-001`
+- **Scope:**
+  - Blood's Windows `x86_64-pc-windows-msvc` target is explicitly marked experimental (and `blood rewrite` is Linux/WSL2-oriented).
+  - Verify whether `blood build --opt 3`, `--lto thin`, and `--pgo generate` work on Windows or require WSL2 Linux (`ld.lld`, `llvm-profdata`).
+  - Document the exact fallback workflow if a Windows compiler/linker bug hits later.
+- **Acceptance Criteria:**
+  - Known working release build flags documented for Windows (and WSL2 if tested).
+
+### BC-006 — Add automated verification / CI pipeline
+- **Priority:** `P1` | **Labels:** `toolchain`, `testing` | **Depends on:** `BC-001`
+- **Scope:**
+  - Create a local verification script (e.g., `scripts/verify.ps1`) and/or GitHub Actions workflow running `blood check`, `blood lint`, `blood test --skip-tag slow`, and `blood build bloodchess.main`.
+  - Pin Blood version `v0.0.27` explicitly so upstream pre-alpha breaking changes never silently break CI.
+  - Ensure slow perft/tactical tests run on demand or nightly via `--tag slow`.
+- **Acceptance Criteria:**
+  - Single command runs the full check/lint/test/build gate and fails on any regression.
+
+### BC-007 — Set up `tests/` layout, `bench_*` scaffold, and `verify` test dependency decision
+- **Priority:** `P2` | **Labels:** `testing`, `architecture` | **Depends on:** `BC-001`
+- **Scope:**
+  - Confirm Blood `v0.0.27` test discovery rules for `tests/` vs sibling `*_tests.blood` files (`testing.md` notes sibling `*_tests.blood` allows `provide` and `?`).
+  - Decide whether to add `pkg/verify` (`blood pkg add verify --test`) for property shrinking (`verify.property`, `verify.compare`, `verify.ReachTracker`) or use built-in `(seed: u64, mut t: std.Tape)` + `--fuzz`.
+  - Add `@tag("slow")` convention and a baseline `bench_smoke` function compatible with `blood bench`.
+- **Acceptance Criteria:**
+  - `blood test`, `blood test --skip-tag slow`, and `blood bench` execute cleanly with discovered items.
+
+### BC-008 — Establish GitHub labels, milestones, and benchmark tracking template
+- **Priority:** `P2` | **Labels:** `documentation`, `good first issue` | **Depends on:** None
+- **Scope:**
+  - Create missing repository labels (`toolchain`, `testing`, `perf`, `architecture`, `uci`, `movegen`, `search`, `eval`, `tt`, `blood-dx`) and milestones (`M0`–`M4`) on `Faltiy/bloodchess` once approved.
+  - Standardize the benchmark table in `docs/writeup.md` to record commit, compiler flags, CPU, `startpos` perft(6) NPS, Kiwipete perft(5) NPS, search NPS, and SPRT Elo delta.
+- **Acceptance Criteria:**
+  - Issue tracker mirrors this backlog cleanly (if user chooses to promote issues to GitHub).
+
+---
+
+## Milestone 1 — Core Types, Attacks, Zobrist, Board & Verified Move Generator
+
+### BC-009 — Implement core value types and square/piece indexing (`src/types.blood`)
+- **Priority:** `P0` | **Labels:** `architecture`, `movegen` | **Depends on:** `BC-001`
+- **Scope:**
+  - Define `@derive(Copy, Eq)` value types: `Color` (`White = 0`, `Black = 1`), `PieceType` (`Pawn..King` + `None`), `Piece` (0..11 encoding `color * 6 + piece_type` + `NO_PIECE`), `Square` (0..63), `CastlingRights` (4-bit mask: `WK=1`, `WQ=2`, `BK=4`, `BQ=8`).
+  - Lock and explicitly document square mapping: **little-endian rank-file** (`A1=0, H1=7, A8=56, H8=63`).
+  - Helpers: `sq_file`, `sq_rank`, `make_sq(file, rank)`, `flip_rank(sq)` (`sq ^ 56`), `flip_color`, `sq_from_str`/`sq_to_str`, `piece_from_char`/`piece_to_char`.
+  - No `as` casts; use explicit `.to_u64()` / `.to_u8()` / `.to_i32()`.
+  - Decide `repr`/width (e.g., `u8` wrappers vs enums) so arrays stay compact and bounds checks are minimal.
+- **Acceptance Criteria:**
+  - Unit tests cover all 64 squares, all 12 piece types, file/rank round-trips, `flip_rank`, and invalid algebraic square strings.
+
+### BC-010 — Implement packed `u16` `Move` encoding and flags (`src/types.blood`)
+- **Priority:** `P0` | **Labels:** `architecture`, `movegen` | **Depends on:** `BC-009`
+- **Scope:**
+  - Pack moves into `u16`: bits `0..=5` `from`, bits `6..=11` `to`, bits `12..=15` `flags` (quiet `0`, double pawn push `1`, king castle `2`, queen castle `3`, capture `4`, en passant `5`, 4 quiet promotions `8..=11`, 4 capture-promotions `12..=15`).
+  - Define `MOVE_NONE: u16 = 0` (since `a1->a1` quiet is never legal).
+  - Accessors: `move_from`, `move_to`, `move_flags`, `is_capture`, `is_promotion`, `is_ep`, `is_castle`, `is_double_push`, `promotion_piece`, `is_quiet_non_promo`, `move_to_uci`.
+  - Note: careful with `Move` equality (`MOVE_NONE` vs `0`) and promoting piece mapping (`N, B, R, Q`).
+- **Acceptance Criteria:**
+  - Exhaustive unit test round-trips every flag value across corner squares (`a1`, `h1`, `a8`, `h8`) and formats UCI strings (`e2e4`, `e7e8q`, `a2a1n`, `e1g1`).
+
+### BC-011 — Implement `UndoInfo` and zero-allocation fixed `MoveList` (`src/types.blood`)
+- **Priority:** `P0` | **Labels:** `architecture`, `movegen`, `perf` | **Depends on:** `BC-010`
+- **Scope:**
+  - Define `@derive(Copy)` `UndoInfo`: `captured_piece`, `castling_rights`, `ep_square`, `halfmove_clock`, `zobrist_hash`, (reserve slot for `pawn_hash` if added in M3).
+  - Define fixed-size `MoveList` backed by `[Move; 256]` + `len: u64` (highest known legal move count in chess is 218; 256 prevents overflow and avoids heap allocation).
+  - Also prepare `ScoredMove` (`mv: Move`, `score: i32`) list `[ScoredMove; 256]` or parallel `[i32; 256]` array for M3 move ordering.
+  - Check whether passing/returning a `[Move; 256]` (512 bytes) by value causes copies in Blood; prefer `mut out: MoveList` out-params and verify with `blood profile --static` / `buffer_copies()`.
+- **Acceptance Criteria:**
+  - `MoveList` push/clear/len/swap/index operations tested; zero heap allocations verified under `@budget(max_heap_allocs: 0)`.
+
+### BC-012 — Implement bitboard primitives and shift/mask helpers (`src/types.blood` or `src/bitboard.blood`)
+- **Priority:** `P0` | **Labels:** `movegen`, `perf` | **Depends on:** `BC-009`
+- **Scope:**
+  - Wrap `std.u64.trailing_zeros`, `leading_zeros`, `popcount`, `clear_lowest`, `swap_bytes`, `bit` with clean chess-domain helpers.
+  - Annotate any custom `bb & (bb - 1)` or wrap arithmetic with `@overflow(wrap)` (prefer `std.u64.clear_lowest` where optimal).
+  - Define file/rank masks (`FILE_A..FILE_H`, `RANK_1..RANK_8`, `NOT_FILE_A`, `NOT_FILE_H`, `NOT_FILE_AB`, `NOT_FILE_GH`, `DARK_SQUARES`, `LIGHT_SQUARES`).
+  - Directional shift helpers (`north`, `south`, `east`, `west`, `ne`, `nw`, `se`, `sw`) masking wrap-around files explicitly so pawns/knights/kings never bleed across A↔H!
+  - Debug pretty-printer `bb_to_str(bb)` for inspecting boards and masks in failed tests.
+- **Acceptance Criteria:**
+  - Tests verify zero wrap-around bleed for all 8 shift directions on edges/corners, `pop_lsb` draining order, and `bb == 0` edge cases (do NOT call `pop_lsb` on empty bitboard without guarding or defining semantics).
+
+### BC-013 — Precompute leaper, pawn, and ray-geometry attack tables (`src/attacks.blood`)
+- **Priority:** `P0` | **Labels:** `movegen` | **Depends on:** `BC-012`
+- **Scope:**
+  - Compute knight attacks `[u64; 64]`, king attacks `[u64; 64]`, white pawn attacks `[u64; 64]`, black pawn attacks `[u64; 64]`.
+  - Compute `between_bb[64][64]` (squares strictly between aligned `sq1` and `sq2`) and `line_bb[64][64]` (full rank/file/diagonal through aligned `sq1` and `sq2`) for pin detection, check evasion, and passed/battery logic.
+  - Verify knight jumps near A/B/G/H files (`NOT_FILE_AB`, `NOT_FILE_GH`) and rank-1/8 pawns (even if unreachable legally).
+- **Acceptance Criteria:**
+  - Exhaustive tests verify attack counts for center/edge/corner squares (e.g., knight: 8/6/4/3/2; king: 8/5/3) and symmetry (`sq2 in atk[sq1] <=> sq1 in atk[sq2]`) for knights/kings.
+
+### BC-014 — Implement sliding occupancy masks and blocker enumeration (`src/attacks.blood`)
+- **Priority:** `P0` | **Labels:** `movegen` | **Depends on:** `BC-012`
+- **Scope:**
+  - Implement `rook_mask(sq)` and `bishop_mask(sq)` excluding outer edge squares (except squares along the same edge as `sq` — classic subtle bug: only exclude endpoints NOT occupied by `sq`'s own rank/file!).
+  - Implement slow, provably-correct ray-casting reference functions `rook_attacks_slow(sq, occ)` and `bishop_attacks_slow(sq, occ)`.
+  - Implement blocker subset enumeration using carry-rippler (`subset = (subset - mask) & mask` with `@overflow(wrap)`) or index-to-occupancy helper.
+- **Acceptance Criteria:**
+  - Mask popcounts match known totals (rook: corners=12, non-corner edges=11, interior=10; bishop: corners=6, edges and b/g/2/7 ring=5, c/f/3/6 ring=7, center `d4/e4/d5/e5`=9; total rook table entries=`102,400`, bishop=`5,248`). Verify exact counts in unit tests!
+
+### BC-015 — Implement plain magic bitboards (no `pdep`/`pext`) and verify against slow rays (`src/attacks.blood`)
+- **Priority:** `P0` | **Labels:** `movegen`, `perf` | **Depends on:** `BC-014`
+- **Scope:**
+  - Implement plain magic bitboards using `@overflow(wrap)` multiplication + right shift: `((occ & mask) * magic) >> shift`.
+  - Explicitly avoid `pdep`/`pext` (Blood's `perf.md` warns they are slow on AMD Zen 1/2).
+  - Compact flat storage: rook table (`102,400 * 8 ≈ 800 KB`) + bishop table (`5,248 * 8 ≈ 41 KB`) with per-square offset + mask + magic + shift.
+  - Decide between embedding pre-found deterministic magic constants (instant startup!) vs searching at startup (with deterministic SplitMix64 seed). Embedding pre-verified constants is strongly preferred for instant UCI `isready`!
+  - Guard all shift counts (`shift` in `0..=63`) so Blood never traps `shift_out_of_bounds`.
+- **Acceptance Criteria:**
+  - Test iterates **every square `0..64` and every blocker subset** (all 102,400 rook + 5,248 bishop entries) asserting `magic_attack == slow_attack` with zero collisions/mismatches.
+
+### BC-016 — Solve Blood `v0.0.27` table initialization & ownership architecture (no mutable globals)
+- **Priority:** `P0` | **Labels:** `architecture`, `blood-dx` | **Depends on:** `BC-013`, `BC-015`
+- **Scope:**
+  - Verify whether Blood `v0.0.27` allows large `const` arrays (`[u64; 102400]`) or requires heap-allocated `Vec<u64>` / `Box<AttackTables>` constructed once in `main()` / test setup and passed by read-only view (`view AttackTables`).
+  - Ensure passing `AttackTables` by view compiles cleanly with zero copying and zero heap allocations during `movegen`/`perft`/`search`.
+  - Measure compile time impact if huge array literals are placed in source (pre-alpha compilers can blow up compile time or LLVM IR size on 100k-element literals!).
+- **Acceptance Criteria:**
+  - Startup time under 10 ms (or 1 ms if `const`), compile time reasonable, and `blood profile --alloc` confirms zero allocations per lookup.
+
+### BC-017 — Implement deterministic PRNG and Zobrist hash keys (`src/zobrist.blood`)
+- **Priority:** `P0` | **Labels:** `architecture`, `tt` | **Depends on:** `BC-009`
+- **Scope:**
+  - Implement SplitMix64 PRNG with `@overflow(wrap)` and a fixed documented seed.
+  - Generate keys for: `pieces[12][64]`, `side_to_move`, `castling[16]`, `ep_file[8]` (or `ep_square[65]` with index 64 = none — indexing by file 0..7 is cleaner and handles invalid-ep hashing edge cases carefully; clarify whether hash only XORs ep key when an ep square is set vs when an enemy pawn can actually capture!).
+  - Reserve `pawn_keys` / `compute_pawn_hash` hook for M3 pawn hash table.
+  - Implement `compute_full_hash(board, keys) -> u64` as the ground-truth oracle for incremental drift tests.
+- **Acceptance Criteria:**
+  - All generated keys are non-zero, pairwise distinct across the entire key set, and 100% deterministic across runs.
+
+### BC-018 — Design and implement `Board` state representation (`src/board.blood`)
+- **Priority:** `P0` | **Labels:** `architecture`, `movegen` | **Depends on:** `BC-009`, `BC-011`, `BC-017`
+- **Scope:**
+  - Fields:
+    - `pieces: [u64; 12]` (6 White + 6 Black piece bitboards)
+    - `occ: [u64; 3]` (`White`, `Black`, `All`)
+    - `mailbox: [u8; 64]` (`Piece` per square for O(1) lookup)
+    - `side: Color`, `castling: u8`, `ep_sq: u8` (`NO_SQ = 64`), `halfmove: u16`, `fullmove: u16`, `ply: u16`
+    - `king_sq: [u8; 2]` (cached king squares — check if faster than `trailing_zeros`)
+    - `hash: u64` (incremental Zobrist)
+    - Fixed-size undo/repetition history stack — **size generously (e.g., 1024 entries)** so long `position startpos moves ...` games (400+ plies) plus `MAX_PLY` (128) search NEVER trap `bounds_check`! Define explicit policy if history approaches capacity.
+- **Acceptance Criteria:**
+  - Initializer produces a clean empty board; `reset_startpos` loads standard starting position passing `check_invariants`.
+
+### BC-019 — Implement strict FEN parser with typed errors (`src/board.blood`)
+- **Priority:** `P0` | **Labels:** `movegen`, `bug` | **Depends on:** `BC-018`
+- **Scope:**
+  - Parse all 6 FEN fields (`placement`, `side`, `castling`, `ep`, `halfmove`, `fullmove`); optionally tolerate omitted `halfmove`/`fullmove` (common in EPD/perft test strings like Position 3!).
+  - Validate strictly and return a typed `FenError` enum (never trap/panic on untrusted GUI strings!):
+    - Exactly 8 ranks separated by `/`, each summing to 8 squares
+    - No invalid characters or consecutive digits
+    - Exactly 1 White king and 1 Black king
+    - No pawns on rank 1 or rank 8
+    - Valid side (`w`/`b`)
+    - Valid castling string (`-` or subset of `KQkq`, reject duplicates; decide whether to reject or silently strip impossible castling flags when king/rook is absent from home square — rejecting or flagging is safer for tests)
+    - Valid ep square (`-`, or rank 3 when Black to move / rank 6 when White to move; verify destination square empty)
+    - Valid non-negative integer `halfmove` and `fullmove >= 1` (reject overflow!).
+  - Compute initial `zobrist_hash` and seed history entry 0.
+- **Acceptance Criteria:**
+  - Tests cover valid standard/Kiwipete/EPD FENs and ≥15 malformed FENs confirming clean typed `FenError` returns with zero traps.
+
+### BC-020 — Implement FEN serializer and round-trip tests (`src/board.blood`)
+- **Priority:** `P0` | **Labels:** `movegen`, `testing` | **Depends on:** `BC-019`
+- **Scope:**
+  - Serialize `Board` back to canonical 6-field FEN using `std.bytes.Bytes` (reusable buffer or owned `str`).
+  - Test round-trip `parse_fen(s) -> to_fen() == s` on startpos, Kiwipete, Pos 3–6, promotions, ep squares, zero/partial castling rights, and large move clocks.
+- **Acceptance Criteria:**
+  - Byte-for-byte round-trip equality holds across all fixture FENs.
+
+### BC-021 — Implement `make_move`, `unmake_move`, `make_null_move`, and `unmake_null_move` (`src/board.blood`)
+- **Priority:** `P0` | **Labels:** `movegen`, `bug`, `perf` | **Depends on:** `BC-018`, `BC-010`, `BC-017`
+- **Scope:**
+  - Save `UndoInfo` into history stack before mutating state.
+  - Handle every move type cleanly:
+    - Quiet & double pawn push (set `ep_sq` to skipped square — decide whether always or only when enemy pawn can capture; keep **consistent** with Zobrist!)
+    - Normal capture (remove captured piece from `to` mailbox & bitboards)
+    - **En passant capture:** remove enemy pawn on `to - 8` (White) or `to + 8` (Black), **NOT** `to`!
+    - **Castling:** move both king and rook (`h1->f1`, `a1->d1`, `h8->f8`, `a8->d8`) and update `king_sq` + Zobrist for both!
+    - **Promotions & capture-promotions:** remove pawn at `from`, (remove captured piece at `to`), place promoted piece at `to`!
+  - **Castling rights update:** apply `castling &= CASTLING_MASK[from] & CASTLING_MASK[to]` so **capturing an opponent's unmoved rook** clears their castling right!
+  - Update `halfmove` (reset on pawn move or capture; else `+ 1`), `fullmove` (increment after Black moves), `side`, `ply`, and incremental `zobrist_hash`.
+  - Implement `make_null_move` / `unmake_null_move` (clears `ep_sq`, flips side + ep Zobrist, increments `halfmove` or resets policy, saves `UndoInfo`).
+- **Acceptance Criteria:**
+  - `unmake_move` restores **every single field** (bitboards, occupancies, mailbox, king_sq, castling, ep_sq, halfmove, fullmove, ply, Zobrist hash) identically!
+
+### BC-022 — Implement `check_invariants(board, keys)` debug oracle (`src/board.blood`)
+- **Priority:** `P0` | **Labels:** `testing`, `movegen` | **Depends on:** `BC-021`
+- **Scope:**
+  - Assert all structural invariants:
+    - All 12 piece bitboards are pairwise disjoint.
+    - `occ[White]`, `occ[Black]`, `occ[All]` equal exact unions of piece bitboards.
+    - `mailbox[sq]` matches bitboards for every `sq in 0..64`.
+    - `popcount(White King) == 1` and `popcount(Black King) == 1`, matching `king_sq[0/1]`.
+    - Zero pawns on ranks 1 and 8.
+    - `board.hash == compute_full_hash(board, keys)`.
+    - Castling flags consistent with king/rook positions.
+    - `ep_sq` is `NO_SQ` or valid target rank for side to move.
+- **Acceptance Criteria:**
+  - Used across unit tests, property tests, and low-depth perft verification without running in release hot paths.
+
+### BC-023 — Implement `is_square_attacked` and `is_in_check` (`src/movegen.blood`)
+- **Priority:** `P0` | **Labels:** `movegen` | **Depends on:** `BC-013`, `BC-015`, `BC-018`
+- **Scope:**
+  - Reverse lookup from `sq`:
+    - Check pawn attack table for **opposite** color (`pawn_attacks[by_color ^ 1][sq] & enemy_pawns`). (Classic easy-to-invert bug!)
+    - Knight, king, bishop/queen magic, rook/queen magic intersections.
+  - Implement `is_in_check(board, color, attacks)` using `king_sq[color]`.
+  - Add helper `attackers_to(board, sq, occ, attacks) -> u64` (reused later by SEE in `BC-044`!).
+- **Acceptance Criteria:**
+  - Tests cover all piece types, pinned/blocked rays, edge squares, and pawn attack polarity for both White and Black.
+
+### BC-024 — Implement pseudo-legal move generator with `captures_only` mode (`src/movegen.blood`)
+- **Priority:** `P0` | **Labels:** `movegen`, `perf` | **Depends on:** `BC-023`, `BC-011`
+- **Scope:**
+  - Generate moves for pawns (single push, double push from rank 2/7 checking BOTH intermediate & destination squares empty, captures, en passant, 4-piece promotions, 4-piece capture-promotions), knights, bishops, rooks, queens, king, and castling.
+  - Castling preconditions: castling bit set, path squares empty (`f1/g1`, `b1/c1/d1`, `f8/g8`, `b8/c8/d8`), king NOT in check, king does NOT pass through attacked square (`e1/f1/g1`, `e1/d1/c1`, etc.). Note: `b1`/`b8` MUST be empty, **MAY be attacked**!
+  - Support `captures_only` flag (or separate `generate_captures`) for Quiescence Search: include captures, en passant, and **promotions** (at minimum queen promotions; document whether underpromotions are included in QS).
+  - Double-check White vs Black promotion ranks (`rank 7 -> 8` vs `rank 2 -> 1`) and double-push ranks (`rank 2 -> 4` vs `rank 7 -> 5`).
+- **Acceptance Criteria:**
+  - Zero heap allocation; all edge cases covered by targeted position unit tests.
+
+### BC-025 — Implement legal move filtering and edge-case verification (`src/movegen.blood`)
+- **Priority:** `P0` | **Labels:** `movegen`, `bug` | **Depends on:** `BC-024`, `BC-021`
+- **Scope:**
+  - Milestone 1: clean pseudo-legal → `make_move` → `!is_in_check(us)` → `unmake_move` (rock-solid reference; also easy to compare against later staged/pin-optimized generator!).
+  - Explicitly unit-test every notorious chess legality trap:
+    - Horizontal **en passant discovered check** (king, own pawn, enemy pawn, enemy rook/queen all on rank 4/5!)
+    - Vertical/diagonal pin along file/rank/diagonal
+    - Double check (only king moves legal; blocking/capturing one checker is illegal!)
+    - Castling out of check, through check, into check, queenside castle when `b1`/`b8` attacked (must be **LEGAL**!)
+    - Promotion capturing a rook that held castling rights
+    - King capturing a defended piece / defended by a pinned enemy piece (still illegal — pinned pieces still give check!)
+    - Pinned pawn capturing en passant along the pin ray (legal) vs off the ray (illegal).
+- **Acceptance Criteria:**
+  - 100% pass on all targeted legality unit tests.
+
+### BC-026 — Implement `perft`, `perft_divide`, property tests, `@budget` guard & `bench_perft_*` (`src/movegen.blood` + `tests/`)
+- **Priority:** `P0` | **Labels:** `movegen`, `testing`, `perf` | **Depends on:** `BC-025`, `BC-022`
+- **Scope:**
+  - Implement recursive `perft` (with bulk-counting optimization at depth 1 option) and `perft_divide` (prints node counts per root move for debugging).
+  - Verify standard suite (tag deep depths `@tag("slow")`):
+    - **Pos 1 (`startpos`):** d1=`20`, d2=`400`, d3=`8,902`, d4=`197,281`, d5=`4,865,609`, d6=`119,060,324`
+    - **Pos 2 (Kiwipete):** d1=`48`, d2=`2,039`, d3=`97,862`, d4=`4,085,603`, d5=`193,690,690`
+    - **Pos 3 (`8/2p5/3p4/KP5r/1R3p1k/8/4P1P1/8 w - -`):** d1=`14`, d2=`191`, d3=`2,812`, d4=`43,238`, d5=`674,624`, d6=`11,030,083`
+    - **Pos 4 (`r3k2r/Pppp1ppp/1b3nbN/nP6/BBP1P3/q4N2/Pp1P2PP/R2Q1RK1 w kq - 0 1`):** d1=`6`, d2=`264`, d3=`9,467`, d4=`422,333`, d5=`15,833,292` (plus **color-mirrored** Black version!)
+    - **Pos 5 (`rnbq1k1r/pp1Pbppp/2p5/8/2B5/8/PPP1NnPP/RNBQK2R w KQ - 1 8`):** d1=`44`, d2=`1,486`, d3=`62,379`, d4=`2,103,487`, d5=`89,941,194`
+    - **Pos 6 (`r4rk1/1pp1qppp/p1np1n2/2b1p1B1/2B1P1b1/P1NP1N2/1PP1QPPP/R4RK1 w - - 0 10`):** d1=`46`, d2=`2,079`, d3=`89,890`, d4=`3,894,594`, d5=`164,075,551`
+  - Add randomized `make_move`/`unmake_move` property test using Blood's `(seed: u64, mut t: std.Tape)` (or `pkg/verify`) verifying `check_invariants` after every move and exact FEN + Zobrist restoration after every unmake.
+  - Add `@budget(max_heap_allocs: 0)` **wrapper test** around `perft(startpos, 4)` (not on the hot leaf!).
+  - Add `pub fn bench_perft_startpos(mut b: std.perf.Bencher) -> u64` (pure, no `needs`/`fails`/`requires`!) and record baseline NPS in `docs/writeup.md`.
+- **Acceptance Criteria:**
+  - All 6 positions (+ mirrored Pos 4) match canonical perft counts exactly; zero heap allocations; baseline NPS recorded.
+
+---
+
+## Milestone 2 — Rules, Basic Eval, Search, UCI Protocol & First Playable Engine
+
+### BC-027 — Implement checkmate, stalemate, 50-move, repetition & insufficient material draws (`src/board.blood`)
+- **Priority:** `P0` | **Labels:** `search`, `bug` | **Depends on:** `BC-025`
+- **Scope:**
+  - Checkmate vs stalemate when legal move count is 0.
+  - **50-move rule:** draw when `halfmove >= 100` — **except** checkmate on halfmove 100 takes precedence over the draw!
+  - **Repetition detection:**
+    - Walk history backwards by 2 plies (`ply - 2, ply - 4, ...`) stopping strictly at `ply - halfmove` (never cross an irreversible pawn move/capture!).
+    - Inside search tree: **twofold repetition** counts as draw (prevents infinite loops and saves nodes); guard against drawing at root when only one prior occurrence exists (`ply > root_ply`).
+    - Be careful of `ep_sq` mismatch in repetition (handled automatically if Zobrist includes ep correctly!).
+  - **Insufficient material:** K vs K, K+B vs K, K+N vs K, and optionally K+B vs K+B same-color squares (note: K+N+N vs K is technically mateable, don't auto-draw!).
+- **Acceptance Criteria:**
+  - Unit tests verify halfmove-99 vs halfmove-100 vs mate-on-100, twofold-vs-threefold, irreversible-move cutoff, and every insufficient material case.
+
+### BC-028 — Implement UCI move string parser (`src/board.blood`)
+- **Priority:** `P0` | **Labels:** `uci`, `bug` | **Depends on:** `BC-025`
+- **Scope:**
+  - Parse 4- or 5-char UCI move strings (`e2e4`, `e7e8q`, `e1g1`).
+  - Match against generated legal moves on the current position (rejects illegal moves, wrong promotion pieces, or ambiguous missing promotion chars cleanly!).
+  - Handle uppercase promotion chars defensively (`Q`/`q`).
+  - Explicitly return typed error instead of trapping on short/malformed strings.
+- **Acceptance Criteria:**
+  - Unit tests cover quiet, capture, castling, en passant, all 4 promotions, illegal moves, missing promotion char, and garbage strings.
+
+### BC-029 — Implement baseline material + PST evaluation (`src/eval.blood`)
+- **Priority:** `P0` | **Labels:** `eval` | **Depends on:** `BC-018`
+- **Scope:**
+  - Classic centipawn material values (P=100, N=320, B=330, R=500, Q=900) + opening Piece-Square Tables.
+  - Mirror Black squares vertically with `sq ^ 56` (verify table orientation matches `A1=0` vs `A8=0`! Double-check rank 7/8 pawn PSTs!).
+  - **Sign convention:** return score **relative to side to move** (positive = good for side to move) so Negamax requires no side flip. (Classic bug #2!)
+  - Keep evaluation pure, branch-minimal, and zero-allocation.
+- **Acceptance Criteria:**
+  - Symmetry test: any position mirrored (colors swapped, ranks flipped, side flipped) evaluates to the **exact same score**!
+
+### BC-030 — Audit score constants & mate-distance arithmetic against Blood overflow checks (`src/search.blood`)
+- **Priority:** `P0` | **Labels:** `search`, `bug`, `blood-dx` | **Depends on:** `BC-029`
+- **Scope:**
+  - Remember: Blood **keeps overflow checks in release builds**!
+  - Define safe `i32` bounds: e.g., `INF = 30_000`, `MATE_SCORE = 29_000`, `MATE_BOUND = 28_000`, `DRAW_SCORE = 0` (leaves massive headroom so `-INF`, `alpha - 1`, `beta + 1`, `MATE_SCORE + MAX_PLY`, or `score + margin` can NEVER overflow `i32` or collide with `i32::MIN`!).
+  - Verify score fits in `i16` if stored directly in TT (`-32767..=32767` — `30_000` fits cleanly!).
+  - Helper functions: `is_mate_score(s)`, `score_to_uci_mate(s)` (distinguish positive `mate +N` vs negative `mate -N` in **full moves**, rounded up: `(MATE - |s| + 1) / 2`!).
+- **Acceptance Criteria:**
+  - Unit tests cover mate-in-1 (even/odd plies), `-INF` negation, and `score_to_uci_mate` sign/rounding.
+
+### BC-031 — Implement baseline Negamax Alpha-Beta search & PV table (`src/search.blood`)
+- **Priority:** `P0` | **Labels:** `search` | **Depends on:** `BC-027`, `BC-029`, `BC-030`
+- **Scope:**
+  - Fixed-depth Negamax with `alpha`/`beta` pruning, `nodes` counter, `seldepth` tracking (reset per `go`!), and triangular PV table (`pv_table[MAX_PLY][MAX_PLY]`, `pv_len[MAX_PLY]`).
+  - Enforce `MAX_PLY = 128` safety cap (return static eval if exceeded, never trap array bounds!).
+  - Terminal scoring: `if in_check { -MATE_SCORE + ply } else { DRAW_SCORE }` (prefers shorter mates and delays getting mated!).
+  - Track `best_move` safely at root even when searching depth 1.
+- **Acceptance Criteria:**
+  - Finds forced mates in 1–3 plies; PV contains only legal moves from root; zero panics at `MAX_PLY`.
+
+### BC-032 — Implement Quiescence Search (`qsearch`) (`src/search.blood`)
+- **Priority:** `P0` | **Labels:** `search`, `bug` | **Depends on:** `BC-031`, `BC-024`
+- **Scope:**
+  - At `depth <= 0`, enter `qsearch(alpha, beta, ply)`.
+  - **CRITICAL IN-CHECK RULE:** if `is_in_check`, do **NOT** stand pat — generate ALL legal moves (evasions); if 0 legal moves, return `-MATE_SCORE + ply`!
+  - When not in check: compute stand-pat `eval`; return `beta` on `>= beta`, raise `alpha` on `> alpha`.
+  - Generate captures + promotions (order by MVV-LVA even in M2 to cut explosions!).
+  - Add max qsearch ply cap (bounded by `MAX_PLY`) and optional simple delta pruning later (guard when promoting/in check!).
+  - Also check draw/repetition inside qsearch? (50-move and `MAX_PLY` guard at minimum.)
+- **Acceptance Criteria:**
+  - Eliminates horizon-effect queen blunders on tactical test FENs; handles mate while in check at depth 0 without returning bogus stand-pat score.
+
+### BC-033 — Implement byte-safe streaming UCI line reader & unbuffered writer (`src/uci.blood`)
+- **Priority:** `P0` | **Labels:** `uci`, `blood-dx` | **Depends on:** `BC-003`, `BC-004`
+- **Scope:**
+  - Build buffered reader around `std.sys.Stdio.read_in(mut buf: std.bytes.Bytes)` because `Stdio` has no `read_line()`.
+  - Handle:
+    - Partial reads split across chunks
+    - Multiple commands delivered in one `read_in` chunk
+    - Both `\r\n` (Windows GUIs!) and `\n` line endings
+    - EOF returning `0` bytes (terminate cleanly!)
+    - Very long lines (`position startpos moves ...` with 500+ moves = 3 KB+) without fixed small buffer truncation!
+    - Non-ASCII / malformed bytes via `std.bytes.Bytes` (`into_str_lossy` or `to_str()?`) — never `str.push_byte`!
+  - Reusable output `std.bytes.Bytes` writer emitting via `std.sys.Stdio.write_out_or_broken_pipe(...)`. Verify output is immediately visible when piped (no stdio buffering hang inside GUIs!).
+- **Acceptance Criteria:**
+  - Unit tests feed fragmented 1-byte chunks, CRLF lines, multi-line chunks, 600-move `position` lines, non-ASCII garbage bytes, and EOF.
+
+### BC-034 — Implement UCI command parser, state machine & debug commands (`src/uci.blood`)
+- **Priority:** `P0` | **Labels:** `uci` | **Depends on:** `BC-033`, `BC-028`, `BC-032`
+- **Scope:**
+  - Required commands:
+    - `uci` → `id name bloodchess <ver>`, `id author Faltiy`, declared `option` lines, `uciok`
+    - `isready` → `readyok`
+    - `ucinewgame` → clear state, reset board to startpos
+    - `position [startpos | fen <6 fields>] [moves <m1> <m2> ...]` (handle extra whitespace, stop on unrecognized token or report cleanly without crashing; guard against >undo capacity!)
+    - `setoption name <N> value <V>` (parse multi-word names, clamp out-of-range values, ignore unknown options cleanly)
+    - `go` tokens: `depth`, `nodes`, `movetime`, `wtime`, `btime`, `winc`, `binc`, `movestogo`, `infinite`, `mate`, `ponder`, `searchmoves` (safe defaults if bare `go` is sent!)
+    - `stop`, `quit`, `ponderhit`
+  - Non-UCI helper commands (for human & script debugging):
+    - `d` (print ASCII board, FEN, Zobrist, side, castling, ep, halfmove)
+    - `perft <depth>` (print divide counts, total nodes, elapsed ms, NPS)
+    - `eval` (print static eval score from side-to-move perspective)
+  - Output formatting:
+    - `info depth <d> seldepth <sd> score [cp <c> | mate <m>] nodes <n> nps <nps> time <ms> [hashfull <h>] pv <moves...>`
+    - `bestmove <m>` — **invariant: MUST be a legal move** on the current position (`0000` ONLY when 0 legal moves exist!).
+- **Acceptance Criteria:**
+  - Handles full UCI transcript including unknown commands (per UCI spec: ignore gracefully), out-of-order commands, and checkmate/stalemate positions.
+
+### BC-035 — Design & implement async `stop` / `quit` handling during search (`src/uci.blood` + `src/search.blood`)
+- **Priority:** `P0` | **Labels:** `uci`, `architecture`, `blood-dx` | **Depends on:** `BC-033`, `BC-034`
+- **Scope:**
+  - **Architectural problem:** `std.sys.Stdio.read_in` is blocking with no built-in non-blocking poll API in `std.sys.Stdio`. Without async handling, `stop` and `quit` freeze during `go infinite` or long searches!
+  - Evaluate and choose between:
+    - **Option A (preferred, portable):** Dedicated stdin reader thread using Blood concurrency primitives + shared command queue + `AtomicBool` `stop_flag` polled inside search every `1024`/`2048` nodes.
+    - **Option B (minimal):** OS-specific non-blocking stdin check via FFI (`PeekNamedPipe` on Windows / `poll` on POSIX) every `1024`/`2048` nodes.
+  - Ensure clean unwind on `stop`: never corrupt board/TT/PV state, and always emit `bestmove` from the **last completed iterative deepening depth** (or first legal move if stopped before depth 1 completes).
+  - Verify `quit` stops an active search promptly and exits cleanly without dangling threads or hanging pipes.
+- **Acceptance Criteria:**
+  - Sending `go infinite`, waiting 200 ms, then sending `stop` returns a legal `bestmove` within <50 ms. Sending `quit` exits within <50 ms.
+
+### BC-036 — Build deterministic effect-mocked UCI test suite (`tests/uci_tests.blood`)
+- **Priority:** `P1` | **Labels:** `uci`, `testing`, `blood-dx` | **Depends on:** `BC-034`
+- **Scope:**
+  - Use Blood's `provide { std.sys.Stdio.Capture, std.sys.Clock.Test }` (`CaptureControl` / `TestControl`) — zero real subprocesses needed!
+  - Test scenarios:
+    - Handshake (`uci` → `isready` → `quit`)
+    - Malformed/unknown commands ignored without crash
+    - Windows `\r\n` and split-chunk lines
+    - `position startpos moves ...` (including castling, ep, promotions, and 300+ move game)
+    - `position fen ...` invalid FEN handling
+    - `go depth 1..4` emits legal `bestmove` and valid `info` format
+    - `go movetime` stops cleanly under deterministic fake clock
+    - `ucinewgame` resets state
+    - EOF without `quit` exits cleanly
+    - Checkmate / stalemate position emits `bestmove 0000`
+- **Acceptance Criteria:**
+  - Entire UCI test suite runs deterministically in <1 second via `blood test`.
+
+### BC-037 — Implement iterative deepening, clock/node limits & NPS telemetry (`src/search.blood`)
+- **Priority:** `P1` | **Labels:** `search`, `uci` | **Depends on:** `BC-031`, `BC-034`
+- **Scope:**
+  - Verify exact unit & monotonicity of `std.sys.Clock.now()` vs `std.perf.now_ns()` in Blood `v0.0.27` (do NOT confuse wall clock jumps with monotonic time!). Keep `needs { std.sys.Clock }` so tests remain mockable.
+  - Check `nodes` limit inside both main search and `qsearch` (checked cleanly without returning garbage on abort).
+  - Avoid division-by-zero when computing `nps = nodes * 1000 / elapsed_ms` when `elapsed_ms == 0`!
+  - Handle `go movetime 0` or `go wtime 1` safely (still complete depth 1 or return immediate legal move without hanging or forfeiting).
+  - Reset `seldepth`, `nodes`, `pv`, `stop_flag` at the start of every `go`.
+- **Acceptance Criteria:**
+  - `go nodes N` stops near `N` nodes; `go movetime M` finishes promptly; `nps` never traps `division_by_zero`.
+
+### BC-038 — Build tactical & game-rule sanity test suite (`tests/search_tests.blood`)
+- **Priority:** `P1` | **Labels:** `search`, `testing` | **Depends on:** `BC-032`, `BC-037`
+- **Scope:**
+  - Curated positions asserting engine finds exact tactical/rule-correct moves:
+    - Mate in 1, 2, 3 (white & black to move)
+    - Avoid stalemate trap when winning by a queen
+    - Capture hanging queen / avoid blundering queen into fork
+    - Forced underpromotion (e.g., knight mate instead of queen stalemate)
+    - Repetition draw when losing / avoid repetition when winning
+    - 50-move rule checkmate precedence
+    - Back-rank mate defense.
+- **Acceptance Criteria:**
+  - All tactical assertions pass at reasonable depth (`<= 6` for M2 engine).
+
+### BC-039 — First live UCI GUI & CuteChess/FastChess integration test
+- **Priority:** `P1` | **Labels:** `uci`, `testing` | **Depends on:** `BC-035`, `BC-037`
+- **Scope:**
+  - Load `bloodchess.exe` in a real UCI client (FastChess / CuteChess / Banksia / Arena).
+  - Play at least 20 complete games (self-play and vs a weak opponent) at `10+0.1` and `1+0.01`.
+  - Confirm: **0 illegal moves, 0 crashes, 0 hangs, 0 stdout buffering stalls, 0 time forfeits**.
+- **Acceptance Criteria:**
+  - Games complete cleanly and PGN/log notes saved to milestone log in `docs/writeup.md`.
+
+### BC-040 — Verify zero heap allocations in hot loops via `@budget`
+- **Priority:** `P1` | **Labels:** `perf`, `testing`, `blood-dx` | **Depends on:** `BC-037`
+- **Scope:**
+  - Write private test wrapper functions annotated `@budget(max_heap_allocs: 0)` covering:
+    - `movegen` / `perft`
+    - `eval`
+    - `qsearch`
+    - `search` inner recursion (with `info` callback/printing excluded or pre-allocated buffer)
+  - Also assert `std.perf.buffer_copies()` stays flat inside inner loops after warmup (`perf.md`).
+- **Acceptance Criteria:**
+  - All `@budget` tests pass under `blood test`; any hidden clone/alloc is eliminated and noted.
+
+---
+
+## Milestone 3 — Transposition Table, Search Upgrades, Evaluation & Strength Tuning
+
+### BC-041 — Implement Transposition Table with `mul_hi` indexing & UCI `Hash` (`src/tt.blood`)
+- **Priority:** `P1` | **Labels:** `tt`, `perf` | **Depends on:** `BC-037`
+- **Scope:**
+  - Size table by MB (default 16 or 64 MB, UCI option `Hash` range `1..=1024`, clamp safely on invalid values) with **Lemire indexing** `std.u64.mul_hi(hash, len)` (no `%`!).
+  - Compact entry layout (verify exact byte size & alignment in Blood!): `key: u64` (or truncated/XOR lockless verification), `best_move: u16`, `score: i16`, `depth: i8`, `flag: u8` (`NONE`, `EXACT`, `LOWER`, `UPPER`), `age: u8` (plus optional `static_eval: i16`).
+  - Replacement policy: replace if empty, different generation/age, exact flag, or `new_depth >= old_depth - k` (document choice; consider 2- or 4-slot buckets in a follow-up).
+  - **CRITICAL MATE SCORE NORMALIZATION:** adjust mate scores by `+/- ply` on store and inverse on probe so mate-in-3 discovered at ply 4 isn't misread as mate-in-3 at ply 1!
+  - Implement `new_search()` (increment `age` wrap-safely), `clear()` (`ucinewgame` & `Clear Hash`), `resize(mb)` (verify zero leaks / no `use_after_free` on resize!), and `hashfull()` (permille of first 1,000 entries).
+  - **Note:** Never use a TT cutoff on a PV node if doing so suppresses PV/repetition safety unless carefully guarded!
+- **Acceptance Criteria:**
+  - Noticeable node reduction on benchmark positions vs TT-disabled; `info` emits accurate `hashfull`.
+
+### BC-042 — TT correctness, collision safety & mate-normalization tests (`tests/tt_tests.blood`)
+- **Priority:** `P1` | **Labels:** `tt`, `testing`, `bug` | **Depends on:** `BC-041`
+- **Scope:**
+  - **Validate TT `best_move` legality/pseudo-legality** on the current position before playing (guards against 64-bit or truncated-key hash collisions causing illegal moves or crashes!).
+  - Unit tests for:
+    - Mate-score adjustment across differing plies (both `+MATE` and `-MATE`)
+    - Flag bounds (`EXACT` vs `LOWER` fail-high vs `UPPER` fail-low)
+    - `Hash` resize to min (1 MB), max, and repeated resizes
+    - `mul_hi` index always `< len` (even for `u64::MAX`)
+    - `@overflow(wrap)` on any XOR/mixing helper.
+- **Acceptance Criteria:**
+  - Zero illegal moves or traps even when forcing deliberate hash collisions in a test.
+
+### BC-043 — Implement move ordering pipeline & partial selection sort (`src/search.blood`)
+- **Priority:** `P1` | **Labels:** `search`, `perf` | **Depends on:** `BC-041`
+- **Scope:**
+  - Score hierarchy:
+    1. TT / hash move
+    2. Winning/equal captures via **MVV-LVA** (`victim * 16 - attacker`) + queen promotions
+    3. Killer moves (2 quiet slots per ply, deduplicated, never store captures/promotions)
+    4. Countermove heuristic (`[prev_piece][prev_to]`)
+    5. History heuristic (`[color][from][to]` — use **gravity clamping** `bonus - h * |bonus| / MAX_HIST` so scores NEVER overflow `i32`!)
+    6. Underpromotions & losing captures (after `BC-044` adds SEE)
+  - Use **partial selection sort** (`pick_next_move`) inside the move loop instead of sorting all moves upfront — saves substantial work on beta cutoffs!
+  - Reset/age killers, countermoves, and history on `ucinewgame`.
+- **Acceptance Criteria:**
+  - Measure first-move beta-cutoff rate (target ≥85–90% in middlegame) and NPS/node reduction on benchmark positions.
+
+### BC-044 — Implement Static Exchange Evaluation (SEE) (`src/search.blood`)
+- **Priority:** `P1` | **Labels:** `search`, `eval` | **Depends on:** `BC-023`
+- **Scope:**
+  - Bitboard-based iterative swap/gain evaluator reusing `attackers_to`.
+  - Handle:
+    - X-ray attackers uncovered when front pieces move (batteries: Q behind R/B, R behind R, B behind Q)
+    - En passant captures (special origin/victim removal)
+    - Promotions on target square
+    - Least-valuable-attacker selection order (P → N → B → R → Q → K)
+    - King capture legality (if opponent still has attacker, king cannot capture!).
+  - Wire into: (a) splitting good vs bad captures in move ordering, (b) pruning negative-SEE captures in `qsearch`, (c) optional pruning in main search (test via SPRT!).
+- **Acceptance Criteria:**
+  - Comprehensive SEE test suite (classic pins, batteries, ep, promo, defended/undefended pieces, `see_ge(move, threshold)` boolean fast path).
+
+### BC-045 — Implement Aspiration Windows at root (`src/search.blood`)
+- **Priority:** `P1` | **Labels:** `search` | **Depends on:** `BC-041`, `BC-043`
+- **Scope:**
+  - From depth ≥ 4–5 onward, search `[prev_score - delta, prev_score + delta]` (e.g., `delta = 15..25`).
+  - On fail-low: widen `alpha` (`beta = (alpha + beta) / 2` or simple symmetric widen); on fail-high: widen `beta`. Grow `delta` exponentially; fall back to `(-INF, INF)` past threshold.
+  - Guard mate scores (immediately widen to full window if `prev_score` is near `MATE_BOUND`).
+- **Acceptance Criteria:**
+  - Verified positive or neutral SPRT; zero infinite re-search loops on oscillating tactical scores.
+
+### BC-046 — Implement Principal Variation Search (PVS / NegaScout) (`src/search.blood`)
+- **Priority:** `P1` | **Labels:** `search` | **Depends on:** `BC-043`
+- **Scope:**
+  - First move searched with full window `(-beta, -alpha)` on PV nodes.
+  - Subsequent moves searched with zero window `(-alpha - 1, -alpha)`.
+  - If score falls inside `(alpha, beta)` on a PV node, re-search with full window `(-beta, -alpha)`.
+  - Pass explicit `is_pv: bool` cleanly through search so pruning heuristics (NMP, RFP, LMP, LMR) know whether they are on a PV line.
+- **Acceptance Criteria:**
+  - Measurable node reduction at depth 8–10; SPRT-verified.
+
+### BC-047 — Implement Check Extensions (`src/search.blood`)
+- **Priority:** `P1` | **Labels:** `search` | **Depends on:** `BC-046`
+- **Scope:**
+  - Extend depth by `+1` when `is_in_check` (before entering move loop or on checking moves).
+  - Cap total extensions / respect `MAX_PLY` so perpetual-check branches cannot blow the stack or hang search time!
+- **Acceptance Criteria:**
+  - Tactical mate-depth benchmark improves; SPRT-verified.
+
+### BC-048 — Implement Null Move Pruning (NMP) with Zugzwang guards (`src/search.blood`)
+- **Priority:** `P1` | **Labels:** `search` | **Depends on:** `BC-046`, `BC-021`
+- **Scope:**
+  - Guards: `!is_pv`, `!in_check`, `depth >= 3`, `static_eval >= beta`, previous move was NOT a null move (no double-null!), **non-pawn material > 0** (basic Zugzwang protection!).
+  - Dynamic reduction `R = 2 + depth / 4` (optionally `+ min(3, (eval - beta) / 200)`).
+  - Make null move (`ep_sq` cleared, Zobrist updated properly!), zero-window search `(-beta, -beta + 1)` at `depth - 1 - R`, unmake null move.
+  - Clamp mate return scores (do NOT return false `>= MATE_BOUND` from a null-move cutoff!).
+  - Consider verification search at high depth (e.g., `depth >= 12`) to prevent zugzwang blunders in tricky endgames.
+- **Acceptance Criteria:**
+  - Passes known zugzwang regression test FENs; strong positive SPRT.
+
+### BC-049 — Implement Reverse Futility Pruning (Static Null Move Pruning) (`src/search.blood`)
+- **Priority:** `P2` | **Labels:** `search` | **Depends on:** `BC-048`
+- **Scope:**
+  - On non-PV, non-check nodes with shallow depth (e.g., `depth <= 6..8`), if `static_eval - margin * depth >= beta` (guard mate scores!), return `static_eval`.
+  - Tune margin via SPRT (optionally factor `improving` flag once `BC-053` lands).
+- **Acceptance Criteria:**
+  - SPRT-verified Elo gain.
+
+### BC-050 — Implement Futility Pruning & Late Move Pruning (LMP) (`src/search.blood`)
+- **Priority:** `P2` | **Labels:** `search` | **Depends on:** `BC-046`
+- **Scope:**
+  - Skip quiet, non-checking, non-promoting moves at shallow depths when `!is_pv`, `!in_check`, and `alpha`/`beta` are non-mate:
+    - **Futility pruning:** `static_eval + futility_margin(depth) <= alpha`
+    - **LMP:** `quiet_moves_searched >= lmp_threshold(depth)`
+  - Ensure you still record/avoid false checkmate (don't prune the *first* legal move if needed — `moves_searched > 0`!).
+- **Acceptance Criteria:**
+  - SPRT-verified Elo gain with zero missed-mate regressions on stalemate/checkmate edge cases.
+
+### BC-051 — Implement Late Move Reductions (LMR) with precomputed lookup table (`src/search.blood`)
+- **Priority:** `P2` | **Labels:** `search`, `perf` | **Depends on:** `BC-046`, `BC-043`
+- **Scope:**
+  - Precompute `LMR_TABLE[MAX_DEPTH][MAX_MOVES]` using `log(d) * log(m)` once at startup (zero `f64` math in hot loop!).
+  - Reduce quiet moves after the first few moves (`moves_searched >= 2..3`, `depth >= 3`) when `!in_check`, `!gives_check`, `!is_promotion`.
+  - Adjust reduction less aggressively (or zero) for PV nodes, killers/countermoves, and good history moves; adjust deeper when `!improving`.
+  - Re-search sequence: reduced zero-window → if beats `alpha`, full-depth zero-window → if `is_pv` and inside `(alpha, beta)`, full-depth full-window!
+  - Clamp reduced depth to `>= 1` (don't drop directly into `qsearch` accidentally!).
+- **Acceptance Criteria:**
+  - Reaches significantly higher depths in same time; strong positive SPRT.
+
+### BC-052 — Implement Internal Iterative Reduction (IIR) (`src/search.blood`)
+- **Priority:** `P2` | **Labels:** `search` | **Depends on:** `BC-041`, `BC-046`
+- **Scope:**
+  - When `depth >= 4` and no TT move is found (on PV or cut nodes depending on SPRT), reduce `depth -= 1`.
+- **Acceptance Criteria:**
+  - SPRT-verified neutral/positive.
+
+### BC-053 — Implement `improving` heuristic (`src/search.blood`)
+- **Priority:** `P2` | **Labels:** `search` | **Depends on:** `BC-049`, `BC-050`, `BC-051`
+- **Scope:**
+  - Store `eval_stack[MAX_PLY]` (unset sentinel when in check).
+  - Compute `improving = !in_check && ply >= 2 && static_eval > eval_stack[ply - 2]`.
+  - Tighten RFP, LMP, and LMR when `!improving`; relax when `improving`.
+- **Acceptance Criteria:**
+  - SPRT-verified Elo gain.
+
+### BC-054 — Upgrade eval to tapered PeSTO-style Midgame/Endgame PSTs (`src/eval.blood`)
+- **Priority:** `P1` | **Labels:** `eval` | **Depends on:** `BC-029`
+- **Scope:**
+  - Maintain separate MG and EG piece values and PSTs (standard PeSTO tables — credit properly in docs!).
+  - Compute game phase (`N=1, B=1, R=2, Q=4`, capped at `MAX_PHASE = 24`).
+  - Taper cleanly with integer math: `(mg * phase + eg * (24 - phase)) / 24` (verify no overflow and check rounding behavior for negative scores!).
+  - Add small side-to-move tempo bonus (test via SPRT).
+  - Keep mirroring symmetry test (`eval(pos) == eval(mirror(pos))`) passing!
+- **Acceptance Criteria:**
+  - Strong SPRT gain over flat material+PST baseline; symmetry test passes.
+
+### BC-055 — Add classical positional evaluation terms (each SPRT-gated!) (`src/eval.blood`)
+- **Priority:** `P2` | **Labels:** `eval` | **Depends on:** `BC-054`
+- **Scope:**
+  - Implement and **individually SPRT-test** each term (keep only winners!):
+    - Bishop pair bonus (MG/EG)
+    - Pawn structure (bitboard masks): passed pawns (rank-scaled, free/blocked), isolated pawns, doubled pawns, connected/phalanx pawns
+    - Optional small Pawn Hash Table (`pawn_hash` incremental in `board.blood`)
+    - Piece mobility (N/B/R/Q safe squares excluding friendly pieces & enemy pawn attacks)
+    - Rooks on open / semi-open files & 7th rank
+    - King safety (pawn shield, open files near king, simple enemy attack count)
+    - Endgame mop-up / drawish scaling (opposite-colored bishops dampening).
+- **Acceptance Criteria:**
+  - Every retained term has a recorded positive SPRT result; symmetry test still passes.
+
+### BC-056 — Implement tournament Time Management + `Move Overhead` (`src/search.blood` + `src/uci.blood`)
+- **Priority:** `P1` | **Labels:** `search`, `uci` | **Depends on:** `BC-037`, `BC-045`
+- **Scope:**
+  - Expose UCI option `Move Overhead` (default `30`–`50` ms, range `0..=5000`) subtracted from available clock to prevent GUI IPC time forfeits.
+  - Separate **soft limit** (don't start next iterative deepening depth) and **hard limit** (abort mid-search inside node check).
+  - Handle `wtime`/`btime`/`winc`/`binc`/`movestogo` cleanly (including `movestogo = 1`, `time <= overhead`, and sudden death).
+  - Add dynamic time scaling: spend slightly more on root score drop / PV instability, slightly less on obvious single/forced moves (test via SPRT!).
+  - Write unit tests using Blood's `std.sys.Clock.Test` + `TestControl`.
+- **Acceptance Criteria:**
+  - Zero time forfeits in 200+ fast blitz/bullet games (`1+0.01`, `10+0.1`).
+
+### BC-057 — Set up SPRT & gauntlet Elo measurement pipeline (`scripts/` + `docs/writeup.md`)
+- **Priority:** `P2` | **Labels:** `testing`, `perf` | **Depends on:** `BC-039`
+- **Scope:**
+  - Add reproducible FastChess / CuteChess CLI scripts (`scripts/sprt.ps1`, `scripts/gauntlet.ps1`) with an unbiased opening suite (e.g., UHO/8moves_v3 EPD, documenting license/source).
+  - Document standard test protocol (`elo0=0, elo1=5` or `10`, `alpha=0.05, beta=0.05`, TC `8+0.08` or `10+0.1`, fixed hash).
+  - Enforce discipline: record every accepted AND rejected patch in `docs/writeup.md`.
+- **Acceptance Criteria:**
+  - One-command A/B SPRT run works between two compiled `bloodchess.exe` binaries (e.g., `base` vs `candidate`).
+
+### BC-058 — Blood `v0.0.27` profiling, assembly audit & compiler optimization pass
+- **Priority:** `P2` | **Labels:** `perf`, `blood-dx` | **Depends on:** `BC-051`, `BC-054`
+- **Scope:**
+  - Run `blood profile --lines`, `--asm`, `--alloc`, `--static`, and `--prove` on `perft` and fixed-depth `search`.
+  - Inspect generated assembly for:
+    - Residual `bounds_check` / `integer_overflow` traps left inside `pop_lsb`, magic indexing, `is_square_attacked`, `make_move` (Blood keeps overflow checks in release!).
+    - Any unintended `buffer_copies()` or large-struct copies (e.g., `MoveList`, `Board`, `AttackTables`).
+  - Experiment with:
+    - `blood build --opt 3 --lto thin`
+    - PGO (`--pgo generate` → `llvm-profdata` → `--pgo use=merged.profdata`)
+    - `BLOOD_CPU=native` vs `x86-64-v3` vs `generic`
+    - **Staged move generation** (try TT move before generating captures; try captures before generating quiets!)
+    - Incremental MG/EG/phase evaluation updates inside `make_move` if `eval` dominates profile.
+  - Guard every change with `blood bench --compare baseline` and verify Elo/NPS gain.
+- **Acceptance Criteria:**
+  - Before/after NPS, instruction count, and assembly findings documented in `docs/writeup.md`.
+
+### BC-059 — Build tactical benchmark suite (WAC / STS) & determinism test
+- **Priority:** `P2` | **Labels:** `testing`, `search` | **Depends on:** `BC-054`, `BC-056`
+- **Scope:**
+  - Scripted UCI runner testing Win At Chess (WAC 300) or STS positions at fixed depth/nodes/time and tracking solved count across versions.
+  - Add fixed-node determinism test confirming repeated `go nodes 100000` calls on the same position produce identical depth, score, and PV (after `ucinewgame`).
+- **Acceptance Criteria:**
+  - Baseline WAC score recorded; determinism test passes reliably.
+
+### BC-060 — Complete UCI option surface & edge-case hardening (`src/uci.blood`)
+- **Priority:** `P2` | **Labels:** `uci` | **Depends on:** `BC-041`, `BC-056`
+- **Scope:**
+  - Finalize options: `Hash`, `Clear Hash`, `Move Overhead`, `Threads` (fixed `1..=1` in v1).
+  - Explicitly document `UCI_Chess960` as unsupported in v1 (do NOT advertise it or silently misplay FRC castling!).
+  - Audit edge cases: duplicate `go`, `stop` when idle, `go mate`, `go searchmoves`, `position` immediately after `stop`, `setoption` during/before `isready`, huge `wtime`/`btime` (`u64`), negative clock values sent by buggy GUIs (clamp to `0` safely without `(-x).to_u64()` wrap trap!).
+- **Acceptance Criteria:**
+  - All listed edge cases covered in `tests/uci_tests.blood`.
+
+---
+
+## Milestone 4 — Polish, Retrospective & v2 Stretch Goals
+
+### BC-061 — Complete `docs/writeup.md` engineering retrospective
+- **Priority:** `P3` | **Labels:** `documentation`, `blood-dx` | **Depends on:** `BC-058`, `BC-059`
+- **Scope:**
+  - Document final architecture, module map, perft/search NPS numbers, WAC scores, and SPRT Elo progression chart.
+  - Write candid Blood `v0.0.27` DX retrospective: wins (`@overflow(wrap)`, `@budget`, typed effects/mocked UCI, `std.u64.*`, `blood profile`), friction (experimental Windows target, blocking `Stdio`, release overflow checks, pre-alpha compiler quirks, missing non-blocking stdin), and workarounds.
+- **Acceptance Criteria:**
+  - `docs/writeup.md` reflects final v1 state accurately with no `—` placeholder cells left.
+
+### BC-062 — Release packaging, reproducible build script & README polish
+- **Priority:** `P3` | **Labels:** `documentation`, `toolchain` | **Depends on:** `BC-061`
+- **Scope:**
+  - Clean versioned release build script, binary verification (`uci` / `perft 6`), README setup guide for CuteChess/FastChess/Arena, and proper credits/licenses (e.g., PeSTO tables, EPD suites, opening books).
+  - Tag `v1.0.0` (or `v0.1.0`) when all M0–M3 P0/P1 issues are closed.
+- **Acceptance Criteria:**
+  - Clean checkout can reproduce the release binary and pass verification from README instructions alone.
+
+### BC-063 — Stretch: Texel Tuning for eval parameters
+- **Priority:** `P4` | **Labels:** `eval`, `enhancement` | **Depends on:** `BC-055`
+- **Scope:**
+  - Build offline Texel tuner (coordinate descent / Adam over sigmoid MSE against quiet labeled game results) to optimize MG/EG piece values, PSTs, and positional term weights.
+- **Acceptance Criteria:**
+  - Tuned parameters pass SPRT against hand-tuned v1 eval.
+
+### BC-064 — Stretch: Multi-threaded Lazy SMP search
+- **Priority:** `P4` | **Labels:** `search`, `perf`, `enhancement` | **Depends on:** `BC-060`
+- **Scope:**
+  - Expose `Threads` UCI option (`1..=N`).
+  - Use Blood structured concurrency (`std.tasks`), `std.sync.CachePadded<T>` / `@align(128)` to prevent false sharing on node counters, and lockless XOR-keyed TT writes/reads.
+  - Watch out for thread-local `heap_allocs()` and shared `stop_flag` synchronization.
+- **Acceptance Criteria:**
+  - Measurable NPS scaling and positive SPRT at 4 threads vs 1 thread.
+
+### BC-065 — Stretch: WebAssembly build & browser-playable board
+- **Priority:** `P4` | **Labels:** `enhancement`, `toolchain`, `blood-dx` | **Depends on:** `BC-060`
+- **Scope:**
+  - Compile engine core to Blood's WebAssembly target.
+  - Replace/adapt `std.sys.Stdio` / `Clock` layer and check TT + magic table memory footprint under Wasm limits.
+  - Build lightweight browser UI talking UCI-style messages to the Wasm worker.
+- **Acceptance Criteria:**
+  - Engine plays a complete legal game directly inside a browser tab with no server backend.
+
+### BC-066 — Stretch: NNUE evaluation (`std.simd`)
+- **Priority:** `P4` | **Labels:** `eval`, `perf`, `enhancement` | **Depends on:** `BC-060`
+- **Scope:**
+  - Implement simple quantized NNUE architecture (e.g., `768 -> N -> 1` or `768x2 -> N -> 1` SCReLU), incremental accumulator updates in `make_move` / `unmake_move`, and SIMD acceleration via `std.simd` on `x86-64-v3`.
+  - Document training data pipeline and quantized net embedding/loading.
+- **Acceptance Criteria:**
+  - Beats classical v1 eval decisively in SPRT.
+
+### BC-067 — Stretch: Polyglot opening book & Syzygy endgame tablebases
+- **Priority:** `P4` | **Labels:** `enhancement`, `search` | **Depends on:** `BC-060`
+- **Scope:**
+  - Optional Polyglot book probing (big-endian binary parsing via `std.bytes`, own RNG seed) and/or Syzygy WDL/DTZ probing (pure Blood vs C FFI to Fathom via `blood guide ffi`).
+- **Acceptance Criteria:**
+  - Controlled via standard UCI options (`BookFile`, `SyzygyPath`), zero regressions when disabled.
+
+### BC-068 — Stretch: Pondering, `MultiPV`, and `UCI_ShowWDL`
+- **Priority:** `P4` | **Labels:** `uci`, `search`, `enhancement` | **Depends on:** `BC-035`, `BC-060`
+- **Scope:**
+  - `go ponder` + `ponderhit` state transitions (never emit `bestmove` before `stop`/`ponderhit`!).
+  - `MultiPV` (`1..=N`) excluding previously found best moves in root search.
+  - `UCI_ShowWDL` reporting win/draw/loss permille calibrated from self-play games.
+- **Acceptance Criteria:**
+  - Verified in CuteChess/FastChess with ponder enabled and MultiPV GUI analysis.
+
+---
+
+## Stockfish (Glaurung) & Torch Design Study Additions (`BC-069`–`BC-095`)
+
+### Why These Issues Were Added (Key Lessons)
+- **Stockfish (forked from Tord Romstad's Glaurung 2.1 in Nov 2008 by Marco Costalba, joined by Romstad, Joona Kiiski & Gary Linscott):**
+  - Clean modular split (`bitboard`, `position`/`StateInfo`, `movegen`, `movepick`, `search`, `tt`, `evaluate`, `uci`) with **precomputed attack/pin/check metadata** (`checkers`, `blockersForKing`, `pinners`, `checkSquares`) so legality and `gives_check` checks are O(1) instead of trial `make_move`/`unmake_move`.
+  - **Tord Romstad's Fancy Magic Bitboards** to keep sliding tables compact in cache.
+  - **Lazy staged `MovePicker`** so cutoffs avoid generating/sorting quiet moves altogether.
+  - **32-byte TT clusters** (3 entries + padding aligned to half a 64-byte cache line), **cuckoo hashing** for early repetition detection, **singular/double extensions + Multi-Cut**, **ProbCut**, **evaluation correction history**, and **exact `bench` node-count signatures** separating non-functional refactors from Elo-tested patches (Fishtest).
+- **Torch (Chess.com, greenfield rewrite released July 2023 by Andrew Grant [`Ethereal`/`OpenBench`], Finn Eggers & Kim Kåhre [`Koivisto`], Jay Honnold [`Berserk`], Michael Whiteley & Dietrich Kappe [`Dragon`]):**
+  - Proved that a **from-scratch greenfield codebase** with clean memory layouts, disciplined **OpenBench** verification (`bench` + SPRT + **SPSA** tuning), and **zero legacy technical debt** can challenge Stockfish almost immediately.
+  - Heavy reliance on the **history suite** (butterfly, 1-/2-/4-ply continuation history, capture history, gravity malus, history-informed LMR), **self-play `datagen`**, **external NNUE training (`PyTorch-NNUE`/Bullet-style quantized trainers)**, **aggressive CPU/SIMD/cache optimization**, and **platform-oriented features** (e.g., efficient single-pass `MultiPV` analysis and calibrated human-play modes).
+
+*These issues slot into M1–M4 alongside `BC-001`–`BC-068` without renumbering existing IDs.*
+
+---
+
+### A. Early Foundations & Greenfield Architecture
+
+#### BC-069 — Split `StateInfo` stack & precompute `checkers`, `blockers_for_king`, `pinners`, `check_squares` (`src/board.blood`)
+- **Priority:** `P1` | **Labels:** `architecture`, `movegen`, `perf` | **Depends on:** `BC-021`, `BC-023`
+- **Inspired by:** Stockfish's `Position` + `StateInfo` singly-linked stack (adapted to Blood's fixed array index — zero raw pointers, zero heap allocation).
+- **Scope:**
+  - Extend `UndoInfo` into a richer `StateInfo` entry stored in the fixed history array (`st = history[ply]`, previous state = `history[ply - 1]`):
+    - `captured_piece`, `castling`, `ep_sq`, `halfmove`, `zobrist_hash`, `pawn_hash`, `non_pawn_hash[2]` (for `BC-083`!)
+    - `checkers: u64` (all enemy pieces directly checking our king)
+    - `blockers_for_king[2]: u64` (friendly & enemy pieces blocking sliding attacks to each king)
+    - `pinners[2]: u64` (enemy sliders pinning against each king)
+    - `check_squares[6]: u64` (squares from which piece type `pt` delivers direct check to enemy king)
+    - `repetition: i32` (ply distance to prior repeat, or flag)
+  - Update lazily or incrementally in `make_move` / `make_null_move` (`update_king_threats`).
+- **Acceptance Criteria:**
+  - `check_invariants` asserts every `StateInfo` bitboard equals a fresh brute-force recomputation across random move sequences; zero heap allocation.
+
+#### BC-070 — Specialized `GenType` move generation & pin-aware fast `is_legal(move)` (`src/movegen.blood`)
+- **Priority:** `P1` | **Labels:** `movegen`, `perf` | **Depends on:** `BC-069`, `BC-025`
+- **Inspired by:** Stockfish `GenType` (`EVASIONS`, `NON_EVASIONS`, `CAPTURES`, `QUIETS`, `QUIET_CHECKS`, `LEGAL`) + fast `legal(m)`.
+- **Scope:**
+  - Replace blind `make_move → is_in_check → unmake_move` filtering for every pseudo-legal move with:
+    - **Double check (`popcount(checkers) > 1`):** generate **only king moves**.
+    - **Single check:** generate king moves + pieces capturing `checker` or landing on `between_bb[king_sq][checker_sq]` (plus special en passant check if checker is double-pushed pawn!).
+    - **Fast `is_legal(move)`:** only check full legality when (a) moving the king, (b) capturing en passant (horizontal discovered check!), or (c) `from` is in `blockers_for_king[us]` (verify `from`, `to`, and `king_sq` are collinear via `line_bb`!).
+  - Keep the old brute-force generator in tests as a **differential oracle**!
+- **Acceptance Criteria:**
+  - Exact same legal move sets & perft counts as `BC-026` across all 6 positions; measurable `perft` NPS speedup recorded in `docs/writeup.md`.
+
+#### BC-071 — Upgrade plain magics to Fancy Magic Bitboards (`src/attacks.blood`)
+- **Priority:** `P2` | **Labels:** `movegen`, `perf` | **Depends on:** `BC-015`, `BC-016`
+- **Inspired by:** Tord Romstad's Glaurung/Stockfish fancy magic bitboards.
+- **Scope:**
+  - Shrink sliding attack table memory using per-square offset + variable-size slices packed tightly into a single contiguous array (avoiding worst-case 4096-entry stride per rook square and 512-entry stride per bishop square).
+  - Still avoid `pdep`/`pext` (AMD Zen 1/2 penalty per Blood `perf.md`).
+  - Benchmark L1/L2 cache impact vs plain magics (`BC-015`) via `blood bench --compare` and `blood profile --asm`.
+- **Acceptance Criteria:**
+  - Matches slow ray-casting oracle on every square & every blocker config; smaller table footprint and equal-or-better perft NPS.
+
+#### BC-072 — Add Stockfish/OpenBench-style `bench` node-count signature command (`src/uci.blood` + `src/search.blood`)
+- **Priority:** `P1` | **Labels:** `testing`, `uci`, `architecture` | **Depends on:** `BC-037`
+- **Inspired by:** Stockfish Fishtest `bench` & Andrew Grant's OpenBench signature verification.
+- **Scope:**
+  - Add UCI + CLI command `bench [depth]` (default fixed depth, e.g., `10`–`12`, fixed `Hash`, fixed `Threads=1`) searching a curated suite of 15–50 diverse positions (opening, sharp tactics, quiet positional, endgame, pawn promo, castling, zugzwang, check).
+  - Clear TT/histories between positions (or match a documented convention) and print total `nodes`, `elapsed_ms`, and `nps`:
+    ```text
+    Nodes searched  : <exact_signature>
+    Nodes/second    : <nps>
+    ```
+  - Enforce invariant: **non-functional** refactors, Blood syntax cleanups, and pure speed optimizations **must** preserve the exact node-count signature bit-for-bit!
+- **Acceptance Criteria:**
+  - Running `bloodchess.exe bench` twice produces the exact same node signature; CI/script checks signature stability on refactor commits.
+
+#### BC-073 — Introduce unified `SearchStack` frame & `NodeType`/`cut_node` tracking (`src/search.blood`)
+- **Priority:** `P1` | **Labels:** `search`, `architecture` | **Depends on:** `BC-046`
+- **Inspired by:** Stockfish's `Stack* ss` & Ethereal's clean per-ply frame.
+- **Scope:**
+  - Consolidate scattered per-ply arrays into a single fixed `SearchStack` array (`[SearchStack; MAX_PLY + 8]` with safe padding offset so `ply - 2` / `ply - 4` never bounds-trap!):
+    - `static_eval: i32`, `excluded_move: Move`, `current_move: Move`, `killers: [Move; 2]`, `in_check: bool`, `tt_pv: bool`, `tt_hit: bool`, `move_count: u16`, `cutoff_cnt: u8`, `cont_hist_idx: u16` (or piece/to pair), `double_extensions: u8`.
+  - Pass explicit `NodeType` (`Root`, `PV`, `NonPV`) and `cut_node: bool` down the recursion.
+- **Acceptance Criteria:**
+  - Preserves exact `bench` signature (`BC-072`) during refactor; zero bounds checks on `ply - 2` / `ply - 4` lookups.
+
+#### BC-074 — Implement lazy staged `MovePicker` state machine (`src/search.blood`)
+- **Priority:** `P1` | **Labels:** `search`, `perf`, `architecture` | **Depends on:** `BC-043`, `BC-044`, `BC-070`, `BC-073`
+- **Inspired by:** Stockfish's `MovePicker` & Ethereal's staged move picker.
+- **Scope:**
+  - Yield moves lazily one at a time across explicit stages:
+    1. `TT_MOVE` (skip generation entirely on TT-move cutoff!)
+    2. `GEN_CAPTURES` → score captures by MVV-LVA + capture history (`BC-082`)
+    3. `GOOD_CAPTURES` (filter via `SEE >= threshold`; defer losing captures to stage 7!)
+    4. `REFUTATIONS` (killer 1, killer 2, countermove — validated pseudo-legal!)
+    5. `GEN_QUIETS` → score quiets by butterfly + continuation histories (`BC-082`)
+    6. `QUIETS` (partial selection sort; allow `skip_quiets` flag from LMP/futility!)
+    7. `BAD_CAPTURES`
+  - Dedicated lightweight pipelines for `EVASIONS` (when in check) and `QSEARCH` (captures + queen promos + optional checks).
+  - Strictly deduplicate `tt_move`, killers, and countermove so no move is **ever** searched twice!
+- **Acceptance Criteria:**
+  - Unit test confirms `MovePicker` yields the exact same set of legal moves as `generate_legal` (no duplicates, no missing moves) across perft/tactical FENs; `bench` shows dramatic reduction in generated quiet moves on cut nodes.
+
+#### BC-075 — Centralize search/eval constants into `TuneParams` for SPSA (`src/search.blood` + `src/uci.blood`)
+- **Priority:** `P2` | **Labels:** `architecture`, `search`, `eval` | **Depends on:** `BC-051`, `BC-054`
+- **Inspired by:** Ethereal/OpenBench & Fishtest tunable-parameter workflow.
+- **Scope:**
+  - Pull all magic numbers (RFP slope/offset, NMP base/div/eval-scale, LMP table coefficients, LMR base/div, aspiration delta, ProbCut margin, singular margin, history bonus/malus/caps, TM soft/hard factors, 50-move damping) into a single `TuneParams` struct.
+  - Optionally gate UCI `option` exposure behind a debug/tune flag so release binaries stay clean while tuning runs can override parameters at runtime without recompiling!
+- **Acceptance Criteria:**
+  - Zero magic search/eval tuning constants scattered outside `TuneParams`; exact `bench` signature unchanged.
+
+#### BC-076 — Establish Fishtest/OpenBench patch taxonomy & verification template (`docs/` + `scripts/`)
+- **Priority:** `P1` | **Labels:** `testing`, `documentation` | **Depends on:** `BC-057`, `BC-072`
+- **Inspired by:** Stockfish Fishtest & Andrew Grant's OpenBench engineering discipline.
+- **Scope:**
+  - Define two strict commit/PR classes:
+    - **Non-functional (speed/cleanup):** MUST print identical `bench` signature + show NPS gain (or cleaner code with zero regression).
+    - **Functional (strength/search/eval):** MUST pass STC SPRT (e.g., `8+0.08` or `10+0.1`, `elo0=0, elo1=5`) and, for large changes, LTC SPRT (`40+0.4` or `60+0.6`).
+  - Record every tested patch (accepted **and** rejected) in a concise log so failed ideas aren't re-tried blindly.
+- **Acceptance Criteria:**
+  - Documented in `AGENTS.md` / `docs/writeup.md` with copy-pasteable `bench` + `sprt` commands.
+
+---
+
+### B. Stockfish & Torch High-Impact Search & Memory Primitives
+
+#### BC-077 — Upgrade TT to 32-byte clusters (3 entries × 10 bytes + 2-byte pad) with static eval caching (`src/tt.blood`)
+- **Priority:** `P2` | **Labels:** `tt`, `perf` | **Depends on:** `BC-041`
+- **Inspired by:** Stockfish's iconic 3-entry / 32-byte cluster (two clusters fit exactly inside one 64-byte CPU cache line!).
+- **Scope:**
+  - Pack each entry tightly into 10 bytes: `key16: u16`, `best_move: u16`, `score: i16`, `static_eval: i16`, `depth: u8`, `gen_bound8: u8` (`5-bit age | 1-bit tt_pv | 2-bit bound`).
+  - Group 3 entries + 2-byte padding = 32 bytes per cluster; verify exact struct size/alignment in Blood `v0.0.27`!
+  - Replacement policy within cluster: match `key16` first; otherwise replace entry minimizing `depth - 8 * age_distance` (protecting recent/deep entries!).
+  - Test collision resilience carefully because `key16` has higher collision rate than full `key64` — pseudo-legality validation (`BC-042`) becomes **mandatory**!
+- **Acceptance Criteria:**
+  - Verified struct size `<= 32` bytes per cluster; passes collision-safety tests and SPRT vs single-slot TT.
+
+#### BC-078 — Implement Cuckoo Hashing early repetition detection (`src/board.blood` + `src/search.blood`)
+- **Priority:** `P2` | **Labels:** `search`, `perf` | **Depends on:** `BC-027`, `BC-069`
+- **Inspired by:** Marcel van Kervinck's algorithm adopted in Stockfish (`has_game_cycle`).
+- **Scope:**
+  - Build a fixed-size `8192`-slot cuckoo hash table at startup mapping XORed reversible piece-move deltas (`hash ^ next_hash`) to their encoded `Move` (`from`, `to`).
+  - In search, when `halfmove >= 3` and `alpha < DRAW_SCORE`, probe whether *any* single legal reversible move from the current position reaches a previously seen hash in the current branch — return `DRAW_SCORE` immediately without descending an extra ply!
+  - Guard against castling/en-passant/pawn moves (only reversible non-pawn, non-capture, non-castling moves belong in the cuckoo table) and verify pseudo-legality + empty path (`between_bb`).
+- **Acceptance Criteria:**
+  - Unit tests confirm instant cycle detection on knight/rook/queen shuffles and zero false positives across random FENs; SPRT-verified.
+
+#### BC-079 — Reuse TT `static_eval`, refine eval with TT bounds & propagate `tt_pv` (`src/search.blood`)
+- **Priority:** `P1` | **Labels:** `search`, `tt`, `eval` | **Depends on:** `BC-041`, `BC-073`
+- **Inspired by:** Stockfish, Ethereal, and Berserk.
+- **Scope:**
+  - Store unadjusted `raw_eval` inside TT entries so transposed positions skip calling `evaluate()` entirely (noticeable NPS gain, huge once eval gets heavier!).
+  - Refine `eval` from TT hit: if `tt_bound == EXACT`, or (`LOWER` and `tt_score > eval`), or (`UPPER` and `tt_score < eval`) — and `!is_mate_score(tt_score)` — use `tt_score` as the node's adjusted `eval` for RFP/NMP/FP decisions!
+  - Propagate `ss.tt_pv = is_pv || tt_entry.pv` so former PV nodes keep conservative pruning/LMR even after dropping off the current window.
+- **Acceptance Criteria:**
+  - Positive SPRT and fewer `evaluate()` calls per million nodes.
+
+#### BC-080 — Implement Singular Extensions, Double Extensions & Multi-Cut (`src/search.blood`)
+- **Priority:** `P2` | **Labels:** `search` | **Depends on:** `BC-073`, `BC-074`, `BC-047`
+- **Inspired by:** Stockfish, Ethereal, and Berserk.
+- **Scope:**
+  - When `!is_root`, `depth >= 6..8`, `excluded_move == MOVE_NONE`, TT move exists with `tt_depth >= depth - 3`, `!is_mate_score(tt_score)`, and bound is `LOWER`/`EXACT`:
+    - Compute `singular_beta = tt_score - k * depth`.
+    - Run excluded-move search at `(depth - 1) / 2` with window `[singular_beta - 1, singular_beta]`.
+    - **Multi-Cut:** if `score >= singular_beta && singular_beta >= beta`, return `singular_beta` immediately (massive cutoff!).
+    - **Negative extension:** if `tt_score >= beta` (already beating beta even without TT move), reduce `ext = -1` (or `-2`).
+    - **Singular extension:** if `score < singular_beta`, extend `ext = +1` (and **Double Extension** `ext = +2` when `!is_pv && score < singular_beta - double_margin && ss.double_extensions <= 6`!).
+  - Guard against re-entering singular search recursively via `ss.excluded_move`!
+- **Acceptance Criteria:**
+  - Strong improvement on sharp forced-move tactical suites (WAC/STS) and positive SPRT.
+
+#### BC-081 — Implement ProbCut (Probabilistic Cutoff) (`src/search.blood`)
+- **Priority:** `P2` | **Labels:** `search` | **Depends on:** `BC-074`, `BC-044`
+- **Inspired by:** Stockfish, Ethereal, and Koivisto.
+- **Scope:**
+  - On non-PV, non-check nodes with `depth >= 5` and non-mate `beta`:
+    - Compute `probcut_beta = beta + margin` (optionally tuned for `improving`).
+    - If TT already gives a high enough shallow failure, skip; otherwise iterate captures/promotions passing `SEE >= probcut_beta - static_eval`.
+    - First run `qsearch(-probcut_beta, -probcut_beta + 1)`; only if it fails high, run reduced search at `depth - 4`.
+    - On fail-high (`>= probcut_beta`), store into TT at `depth - 3` and return `score`!
+- **Acceptance Criteria:**
+  - Positive SPRT at STC and LTC with no missed mate regressions.
+
+#### BC-082 — Full History Heuristic Suite: Butterfly, Continuation (1-/2-/4-ply), Capture History & Gravity Malus (`src/search.blood`)
+- **Priority:** `P2` | **Labels:** `search`, `perf` | **Depends on:** `BC-073`, `BC-074`
+- **Inspired by:** Ethereal / Torch / Stockfish move ordering & LMR engine.
+- **Scope:**
+  - Replace basic `[color][from][to]` history with:
+    - **Butterfly / Quiet History:** `[color][from][to]` (consider threat-indexed variant later!).
+    - **Continuation History:** `[prev_piece][prev_to][piece][to]` indexed via `SearchStack` at `ply - 1` (countermove), `ply - 2` (follow-up move!), and `ply - 4` (deep motif!). Check exact memory footprint (~1–4 MB — fits L3 cache easily).
+    - **Capture History:** `[piece][to][captured_pt]` used alongside MVV-LVA in `GOOD_CAPTURES` / `BAD_CAPTURES` and `QSEARCH`!
+  - **Bonus & Malus gravity update:** on beta cutoff by move `m`, reward `m` by `+bonus(depth)` and **penalize all previously searched moves of that class** by `-malus(depth)`, clamped via `h += delta - h * |delta| / MAX_HIST` (overflow-safe `i32` math!).
+  - Feed combined history score directly into LMR reduction adjustment!
+- **Acceptance Criteria:**
+  - Significant jump in first-move beta-cutoff rate and strong positive SPRT.
+
+#### BC-083 — Implement Evaluation Correction History (`PawnCorrHist` & `NonPawnCorrHist`) (`src/search.blood` + `src/eval.blood`)
+- **Priority:** `P2` | **Labels:** `search`, `eval` | **Depends on:** `BC-069`, `BC-079`
+- **Inspired by:** Modern Stockfish, Berserk, Ethereal, and Torch (one of the highest Elo/LOC search ideas in modern chess!).
+- **Scope:**
+  - Maintain compact tables keyed by `pawn_hash % CORR_SIZE` (and optionally `non_pawn_hash[us]` / `non_pawn_hash[them]`):
+    - Size e.g. `16384` entries × `i16` (32 KB per table — fits L1/L2 cache!).
+  - Adjust `static_eval` with bounded weighted sum of correction entries (`clamp(raw_eval + corr / scale, -MATE_BOUND + 1, MATE_BOUND - 1)`).
+  - Update correction tables after search when `!in_check`, best move is quiet (not capture/promo), and search score agrees with update guard (`EXACT`, or `LOWER && best > eval`, or `UPPER && best < eval`), using bounded EMA/gravity weight scaled by `depth`!
+- **Acceptance Criteria:**
+  - Verified positive SPRT even on top of classical PeSTO eval; clean reset on `ucinewgame`.
+
+#### BC-084 — O(1) `gives_check(move)`, main-search SEE Pruning & Quiet History Pruning (`src/search.blood`)
+- **Priority:** `P2` | **Labels:** `search`, `movegen`, `perf` | **Depends on:** `BC-069`, `BC-082`, `BC-044`
+- **Inspired by:** Stockfish `check_squares`/`blockers_for_king` + Ethereal pruning suite.
+- **Scope:**
+  - Implement O(1) `gives_check(board, move)` using `StateInfo.check_squares` + `StateInfo.blockers_for_king[them]` (covering direct checks, discovered checks, promotions, castling rook checks, and en passant discovered checks — unit test every single type against `make_move + is_in_check` oracle!).
+  - Add SPRT-gated shallow-depth pruning in move loop:
+    - **Quiet History Pruning** (prune quiet moves with strongly negative combined history at low depth)
+    - **Main-search SEE Pruning** (prune bad quiets with `SEE < -quiet_margin * depth` and bad captures with `SEE < -cap_margin * depth * depth`).
+- **Acceptance Criteria:**
+  - `gives_check` matches brute-force oracle 100% across all perft/property tests; pruning terms SPRT-verified.
+
+#### BC-085 — Implement 50-move rule evaluation damping (`src/eval.blood` + `src/search.blood`)
+- **Priority:** `P2` | **Labels:** `eval`, `search` | **Depends on:** `BC-054`
+- **Inspired by:** Stockfish & Ethereal endgame draw awareness.
+- **Scope:**
+  - Scale static/adjusted eval linearly toward `0` as `halfmove` rises (e.g., `eval = eval * (200 - halfmove) / 200`, guarded so mate scores are untouched!).
+  - Prevents engine from confidently hoarding a `+4.0` eval until halfmove 100 unexpectedly forces a draw!
+- **Acceptance Criteria:**
+  - Tested on high-halfmove winning positions (prefers pawn pushes/captures resetting clock!); SPRT-verified.
+
+#### BC-086 — Root Move tracking, Node-Fraction Time Management & Single-Reply cutoff (`src/search.blood`)
+- **Priority:** `P2` | **Labels:** `search`, `uci` | **Depends on:** `BC-056`, `BC-073`
+- **Inspired by:** Stockfish, Berserk, and Torch time management.
+- **Scope:**
+  - Track a `RootMove` struct per legal root move (`mv`, `nodes`, `score`, `prev_score`, `pv`).
+  - Scale soft time limit by:
+    - **Node fraction:** if `best_move.nodes / total_nodes` is very high (e.g., 0.85), shrink soft limit; if low (contested position), extend soft limit!
+    - **Best-move stability:** consecutive iterations choosing the same move lower time spent; switches reset streak and extend time.
+    - **Score drop:** falling eval vs previous iteration extends time up to a safe hard cap.
+  - Fast exit when only 1 legal root move exists (except in `go infinite` / analysis mode).
+- **Acceptance Criteria:**
+  - Unit tests verify node-fraction/stability scaling under `std.sys.Clock.Test`; SPRT-verified Elo gain at fixed TC.
+
+#### BC-087 — LMR `cutoff_cnt`, `cut_node` & deeper/shallower re-search refinements (`src/search.blood`)
+- **Priority:** `P2` | **Labels:** `search` | **Depends on:** `BC-051`, `BC-073`, `BC-082`
+- **Inspired by:** Stockfish / Berserk modern LMR heuristics.
+- **Scope:**
+  - Track `ss.cutoff_cnt` on child node: if a move fails high in the parent's loop, increment parent's `cutoff_cnt`; raise LMR when `child.cutoff_cnt > 3`.
+  - Apply `cut_node` adjustment (`if cut_node { r += 2 }`) and `tt_pv` adjustment (`if ss.tt_pv { r -= 1 }`).
+  - After reduced zero-window LMR search beats `alpha`, apply Stockfish's **do-deeper / do-shallower** heuristic comparing score against `best_score + margin` before full re-search.
+  - Track and test each sub-term independently via SPRT!
+- **Acceptance Criteria:**
+  - Each kept sub-term passes SPRT individually (drop losers cleanly).
+
+#### BC-088 — Classical Endgame Recognizers, KPK Bitbase & Draw Scaling (`src/eval.blood`)
+- **Priority:** `P2` | **Labels:** `eval` | **Depends on:** `BC-054`, `BC-055`
+- **Inspired by:** Glaurung/Stockfish classical evaluation heritage.
+- **Scope:**
+  - Precompute or embed **KPK (King+Pawn vs King) exact bitbase** (tiny ~24 KB retrogradely solved table — instant 100% exact win/draw knowledge!).
+  - Add targeted classical endgame terms/scalers:
+    - Opposite-colored bishops draw scaling (divide score when no other majors/minors!)
+    - Wrong-colored rook pawn draw check (`K+B+a/h-pawn vs K`)
+    - KBN vs K corner mop-up (drives defending king to bishop-colored corner!)
+    - Pawnless endgame scaling (e.g., `K+R+B vs K+R`, `K+N+N vs K`).
+- **Acceptance Criteria:**
+  - Unit tests confirm 100% accuracy on canonical KPK win/draw studies and wrong-bishop rook-pawn draws; positive SPRT.
+
+---
+
+### C. Torch-Style Data, Tuning, Infrastructure & Verification
+
+#### BC-089 — Research & prototype single-pass `MultiPV` extraction (`src/search.blood` + `src/uci.blood`)
+- **Priority:** `P2` | **Labels:** `search`, `uci`, `enhancement` | **Depends on:** `BC-060`, `BC-073`
+- **Inspired by:** Torch's single-pass MultiPV architecture built for Chess.com Game Review.
+- **Scope:**
+  - Document and compare standard root-loop exclusion `MultiPV` (`K` searches per depth) against Torch-style single-pass / shared-window `MultiPV` extraction (keeping top-`K` bounds/PVs simultaneously during root search!).
+  - Prototype only after core single-PV search hits target strength, benchmarking time-to-depth for `MultiPV=3` and `MultiPV=5`.
+- **Acceptance Criteria:**
+  - Design note comparing accuracy/NPS of both approaches; verified top-`K` distinct legal PV lines emitted in descending score order.
+
+#### BC-090 — Build automated SPSA parameter tuning driver (`scripts/spsa.py` or `.ps1`)
+- **Priority:** `P2` | **Labels:** `testing`, `perf`, `enhancement` | **Depends on:** `BC-057`, `BC-075`
+- **Inspired by:** Andrew Grant's OpenBench & Stockfish Fishtest SPSA tuning.
+- **Scope:**
+  - Build a lightweight local SPSA driver reading `TuneParams` ranges/steps, perturbing parameters `+c/-c` in paired games via FastChess/CuteChess, updating `theta` with decaying step size `a_k`, and writing JSON/CSV convergence logs.
+  - Validate the final tuned vector with a clean full SPRT against pre-tune defaults!
+- **Acceptance Criteria:**
+  - Successfully completes a multi-thousand-game local SPSA tune and reproduces measurable Elo gain in SPRT.
+
+#### BC-091 — Implement self-play training data generator (`datagen`) (`src/datagen.blood`)
+- **Priority:** `P2` | **Labels:** `eval`, `enhancement`, `testing` | **Depends on:** `BC-054`, `BC-060`
+- **Inspired by:** Torch, Koivisto, Berserk, and Ethereal training pipelines.
+- **Scope:**
+  - Add a CLI `datagen` subcommand playing ultra-fast self-play games at fixed nodes (e.g., `5,000`–`15,000` nodes/move) from `8–12` random opening plies filtered by `|static_eval| < 300`.
+  - Filter out noisy positions (in check, tactical capture best move) and adjudicate decisive/draw games cleanly.
+  - Write compact binary output `(position, score, wdl)` suitable for Texel tuning (`BC-063`) or NNUE training (`BC-066`).
+  - Support deterministic seed + resumable appending without leaking memory (`blood profile --heap-live`).
+- **Acceptance Criteria:**
+  - Generates 100k+ valid, deduplicated, verified positions cleanly with flat RSS memory.
+
+#### BC-092 — Spec NNUE quantization, trainer compatibility & Finny Tables (`docs/` + `src/eval.blood`)
+- **Priority:** `P2` | **Labels:** `eval`, `perf`, `documentation` | **Depends on:** `BC-066`, `BC-091`
+- **Inspired by:** Torch (`PyTorch-NNUE`), Koivisto/Berserk (`Bullet`), and modern Stockfish Finny Tables.
+- **Scope:**
+  - Write the exact format/math contract before implementing NNUE:
+    - Feature topology (e.g., mirrored `768 -> HL -> 1` or king-bucketed `HalfKA`)
+    - Quantized **SCReLU** (`clamp(x, 0, QA)^2`), scales (`QA`, `QB`, `EVAL_SCALE`), int16/int32 accumulator overflow proofs (critical under Blood's default checked arithmetic!)
+    - Output buckets by material count (modern Torch/Stockfish/Berserk trick!)
+    - **Finny Tables** (per-king-bucket cached accumulator snapshots for ultra-fast incremental refreshes when the king crosses buckets!)
+    - External trainer format compatibility (PyTorch-NNUE or Bullet).
+- **Acceptance Criteria:**
+  - Spec verified mathematically against `i16`/`i32` overflow bounds in Blood before writing kernel code.
+
+#### BC-093 — Design WDL evaluation model, dynamic contempt & club-level strength-limiting modes (`src/uci.blood` + `src/eval.blood`)
+- **Priority:** `P2` | **Labels:** `uci`, `eval`, `enhancement` | **Depends on:** `BC-060`, `BC-091`
+- **Inspired by:** Torch's Chess.com analysis/bot goals and Stockfish's WDL normalization.
+- **Scope:**
+  - Keep `0` contempt default for objective play/testing.
+  - Fit a simple logistic WDL model from self-play games so cp scores map cleanly to Win/Draw/Loss probabilities (supports `UCI_ShowWDL` and normalized centipawns where `+1.00 = 50% win chance`!).
+  - Optionally design `UCI_LimitStrength` / `UCI_Elo` (node cap + MultiPV softmax selection) for human-friendly club-level sparring.
+- **Acceptance Criteria:**
+  - WDL curve fits self-play data within sane calibration error; `0`-contempt default untouched in tournament benchmarks.
+
+#### BC-094 — Audit struct memory layout, cache alignment & TT prefetching in Blood (`src/` + `docs/`)
+- **Priority:** `P2` | **Labels:** `perf`, `blood-dx` | **Depends on:** `BC-058`, `BC-077`
+- **Inspired by:** Torch's cache/SIMD engineering and Stockfish's TT prefetching.
+- **Scope:**
+  - Measure exact byte sizes & alignments of `Board`, `StateInfo`, `MoveList`, `SearchStack`, `TTEntry`, `TTCluster`, and history tables in Blood `v0.0.27`.
+  - Eliminate unexpected struct padding or oversized stack frames; verify `@align(64)` / `@align(128)` placement for cache-line hygiene.
+  - Investigate whether Blood exposes LLVM prefetch intrinsics (for issuing TT prefetch right after updating Zobrist key inside `make_move`, before legality/loop work!).
+  - Document `std.simd` readiness on `x86-64-v3` (AVX2) for future NNUE/movegen vectorization.
+- **Acceptance Criteria:**
+  - Memory layout table and prefetch/SIMD findings recorded in `docs/writeup.md`; any layout tweaks verified with `blood bench --compare`.
+
+#### BC-095 — Build differential cross-engine fuzzing oracle against Stockfish (`scripts/diff_fuzz.py`)
+- **Priority:** `P2` | **Labels:** `testing`, `movegen`, `bug` | **Depends on:** `BC-026`, `BC-034`
+- **Inspired by:** Differential testing discipline across Glaurung/Stockfish forks and Torch greenfield bring-up.
+- **Scope:**
+  - Script generating thousands of pseudo-random legal game positions (skewed toward castling, promotions, en passant, double checks, and endgames!) and comparing:
+    - `bloodchess` `perft 1..3` divide output vs Stockfish `go perft 1..3`
+    - Exact sorted legal UCI move list match on every position
+    - Optional check-status / game-over agreement (`bestmove 0000` on mate/stalemate).
+  - Print minimal reproducing FEN + move sequence immediately on any mismatch!
+- **Acceptance Criteria:**
+  - Passes 10,000+ randomized/edge-case positions with zero discrepancies vs reference Stockfish.
+
+---
+
+## Classic Chess Engine Bug Watchlist (Cross-Cutting)
+
+Keep this checklist handy during code review — these bugs disproportionately hit from-scratch engines:
+
+1. **En passant horizontal discovered check** (`BC-025`) — removing *both* pawns exposes the king to a rook/queen on the same rank.
+2. **En passant capture removes pawn at `to ± 8`, not `to`** (`BC-021`).
+3. **Queenside castling when `b1`/`b8` is attacked is LEGAL** (only empty required); `c1`/`d1`/`e1` cannot be attacked (`BC-024`, `BC-025`).
+4. **Capturing an unmoved rook clears the opponent's castling right** (`BC-021`).
+5. **Reversed pawn attack lookup polarity** inside `is_square_attacked` (`BC-023`).
+6. **Wrong evaluation sign for Negamax** — must be side-to-move relative (`BC-029`).
+7. **Mate-score ply normalization forgotten in TT** — breaks mate distance & search ordering (`BC-041`, `BC-042`).
+8. **Blindly playing TT `best_move` on hash collision** without pseudo-legality check (`BC-042`).
+9. **Standing pat in Quiescence Search while in check** (`BC-032`).
+10. **50-move rule overriding checkmate on halfmove 100** (`BC-027`).
+11. **Repetition scan crossing irreversible pawn move/capture** (`BC-027`).
+12. **NMP without Zugzwang guard / allowing double-null / failing to clear `ep_sq`** (`BC-048`).
+13. **Piped stdout buffering hanging GUIs** or `\r\n` breaking UCI parsers (`BC-033`, `BC-039`).
+14. **Silent `i32` / `u64` trap under Blood's default checked arithmetic** — especially `(-x).to_u64()` wrapping, `shift_out_of_bounds`, `division_by_zero` on `elapsed_ms == 0`, and `s.push_byte` non-ASCII traps (`BC-004`, `BC-030`, `BC-033`, `BC-037`, `BC-060`).
