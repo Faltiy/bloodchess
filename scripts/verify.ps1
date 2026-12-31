@@ -1,6 +1,6 @@
 # Runs the full verification gate: check, lint, test and build, all at once.
 # Usage: powershell -ExecutionPolicy Bypass -File scripts/verify.ps1 [-Slow]
-# Tests tagged `slow` run only with -Slow.
+# Tests tagged `slow` run only with -Slow, which optimizes the tests: deep perft needs it.
 #
 # Clang does not always find the MSVC libraries by itself (the link step then
 # fails with "could not open 'msvcrt.lib'"). When VCToolsInstallDir is unset,
@@ -43,7 +43,7 @@ if ($found -notlike "blood $bloodVersion *") {
 }
 Write-Host "VCToolsInstallDir = $env:VCToolsInstallDir"
 
-$testArgs = if ($Slow) { 'test' } else { 'test --skip-tag slow' }
+$testArgs = if ($Slow) { 'test --release' } else { 'test --skip-tag slow' }
 $steps = @(
     @{ Name = 'check'; Args = 'check' }
     @{ Name = 'lint';  Args = 'lint' }

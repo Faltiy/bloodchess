@@ -23,3 +23,11 @@ pub fn bench_queen_attacks(mut b: std.perf.Bencher) -> u64 {
     }
     acc
 }
+
+/// 197,281 positions per step.
+pub fn bench_perft_startpos(mut b: std.perf.Bencher) -> u64 {
+    let pos = board.Board.startpos()
+    let acc: u64 = 0
+    while b.step() { acc = acc.wrapping_add(movegen.perft(mut pos, 4)) }
+    acc
+}

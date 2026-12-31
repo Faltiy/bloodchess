@@ -23,7 +23,7 @@ Club-level UCI chess engine written from scratch in **Blood** (`v0.0.27`).
 
 ## Tests and Benchmarks
 - Put tests beside the code in `src/foo_tests.blood`. A top-level `tests/` folder is silently ignored because the manifest sets `src: "src"`.
-- Tag long tests `@tag("slow")`. The normal gate skips them; `scripts/verify.ps1 -Slow` runs everything.
+- Tag long tests `@tag("slow")`. The normal gate skips them; `scripts/verify.ps1 -Slow` runs everything, optimized, and is required for changes to the board, attacks or move generation.
 - Property tests use the built-in tape, `test "name" (seed: u64, mut t: std.Tape)`, which shrinks failures. `pkg/verify` is not a dependency.
 - Benchmarks are `pub fn bench_*(mut b: std.perf.Bencher) -> u64` in `src/benches.blood`, with no `needs`, `fails`, `requires` or type parameters. Run them with `blood bench`.
 

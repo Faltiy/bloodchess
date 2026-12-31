@@ -197,4 +197,4 @@ Record one row per measured change, on an idle machine, with the exact build fla
 
 | Milestone | Date | Commit | Build flags | CPU | `startpos` perft(6) NPS | Kiwipete perft(5) NPS | Search NPS | SPRT Elo | Notes |
 |---|---|---|---|---|---|---|---|---|---|
-| Baseline | — | — | — | — | — | — | — | — | — |
+| M1 move generator | 2026-12-30 | BC-026 | `blood test --release` (-O3) | Ryzen 5 5600X, 1 thread | 22.9 M | 19.5 M | — | — | Pseudo-legal moves, each played and undone; no bulk counting. Median of 3; other programs were running. |

@@ -42,7 +42,7 @@ jobs:
       - run: blood check
       - run: blood lint
       - name: blood test
-        run: blood test ${{ inputs.slow && ' ' || '--skip-tag slow' }}
+        run: blood test ${{ inputs.slow && '--release' || '--skip-tag slow' }}
       - run: blood build main -o bloodchess
       - name: Smoke test
         run: |

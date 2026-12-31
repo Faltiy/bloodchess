@@ -1,0 +1,177 @@
+// Move generation. `pseudo_legal` lists moves that follow the rules except that they may leave
+// the king in check, and `legal` filters those by playing each one. Lists are fixed-size, so
+// nothing here touches the heap.
+
+namespace movegen
+
+/// All moves, including ones that leave the mover's king in check.
+pub fn pseudo_legal(b: board.Board, mut out: MoveList) { generate(b, false, mut out) }
+
+/// The moves quiescence search looks at: captures, en passant, and promotions to a queen with
+/// or without a capture. Promotions to lesser pieces are left out. May leave the king in check.
+pub fn captures(b: board.Board, mut out: MoveList) { generate(b, true, mut out) }
+
+/// Exactly the legal moves. Leaves the board as it was.
+pub fn legal(mut b: board.Board, mut out: MoveList) {
+    let all = MoveList.new()
+    pseudo_legal(b, mut all)
+    for i in 0..all.len() {
+        let m = all.at(i)
+        if is_legal(mut b, m) { out.push(m) }
+    }
+}
+
+/// Whether a pseudo-legal move keeps the mover's king out of check.
+pub fn is_legal(mut b: board.Board, m: Move) -> bool {
+    let us = b.side
+    b.make_move(m)
+    let ok = !b.in_check(us)
+    b.unmake_move(m)
+    ok
+}
+
+priv fn generate(b: board.Board, captures_only: bool, mut out: MoveList) {
+    let us = b.side
+    let enemy = b.color_mask(us.flip())
+    pawn_moves(b, captures_only, mut out)
+
+    let targets = if captures_only { enemy } else { ~b.color_mask(us) }
+    let knights = b.pieces_of(us, PieceType.Knight)
+    while knights != 0 {
+        let from = bitboard.pop_lsb(mut knights)
+        add(from, attacks.knight(from) & targets, enemy, mut out)
+    }
+    let queens = b.pieces_of(us, PieceType.Queen)
+    let diagonal = b.pieces_of(us, PieceType.Bishop) | queens
+    while diagonal != 0 {
+        let from = bitboard.pop_lsb(mut diagonal)
+        add(from, attacks.bishop(from, b.occupied) & targets, enemy, mut out)
+    }
+    let straight = b.pieces_of(us, PieceType.Rook) | queens
+    while straight != 0 {
+        let from = bitboard.pop_lsb(mut straight)
+        add(from, attacks.rook(from, b.occupied) & targets, enemy, mut out)
+    }
+    let king = b.king_square(us)
+    add(king, attacks.king(king) & targets, enemy, mut out)
+    if !captures_only { castling_moves(b, mut out) }
+}
+
+/// One move from `from` to each square in `targets`.
+priv fn add(from: Square, targets: u64, enemy: u64, mut out: MoveList) {
+    let left = targets
+    while left != 0 {
+        let to = bitboard.pop_lsb(mut left)
+        out.push(Move.new(from, to, if bitboard.has(enemy, to) { FLAG_CAPTURE } else { FLAG_QUIET }))
+    }
+}
+
+priv fn pawn_moves(b: board.Board, captures_only: bool, mut out: MoveList) {
+    let us = b.side
+    let white = us == Color.White
+    let empty = ~b.occupied
+    let enemy = b.color_mask(us.flip())
+    let before_last = if white { bitboard.RANK_7 } else { bitboard.RANK_2 }
+    let after_first = if white { bitboard.RANK_3 } else { bitboard.RANK_6 }
+
+    let pawns = b.pieces_of(us, PieceType.Pawn)
+    while pawns != 0 {
+        let from = bitboard.pop_lsb(mut pawns)
+        let pawn = bitboard.of(from)
+        let takes = attacks.pawn(us, from) & enemy
+        let one = forward(pawn, white) & empty
+
+        if pawn & before_last != 0 {
+            promotions(from, takes, true, captures_only, mut out)
+            promotions(from, one, false, captures_only, mut out)
+            continue
+        }
+        add(from, takes, enemy, mut out)
+        if !b.ep_square.is_none() && bitboard.has(attacks.pawn(us, from), b.ep_square) {
+            out.push(Move.new(from, b.ep_square, FLAG_EN_PASSANT))
+        }
+        if captures_only || one == 0 { continue }
+        out.push(Move.new(from, bitboard.lsb(one), FLAG_QUIET))
+        // A pawn that reaches its third rank in one step began on its second.
+        let two = forward(one & after_first, white) & empty
+        if two != 0 { out.push(Move.new(from, bitboard.lsb(two), FLAG_DOUBLE_PUSH)) }
+    }
+}
+
+priv fn forward(bb: u64, white: bool) -> u64 {
+    if white { bitboard.north(bb) } else { bitboard.south(bb) }
+}
+
+priv fn promotions(from: Square, targets: u64, capture: bool, queen_only: bool, mut out: MoveList) {
+    let left = targets
+    while left != 0 {
+        let to = bitboard.pop_lsb(mut left)
+        out.push(Move.promotion(from, to, PieceType.Queen, capture))
+        if queen_only { continue }
+        out.push(Move.promotion(from, to, PieceType.Knight, capture))
+        out.push(Move.promotion(from, to, PieceType.Rook, capture))
+        out.push(Move.promotion(from, to, PieceType.Bishop, capture))
+    }
+}
+
+/// The king may not castle out of check or across an attacked square. Whether it lands in
+/// check is left to the legality test, as for any other move. On the queenside the rook also
+/// passes the b-file, which must be empty but may be attacked.
+priv fn castling_moves(b: board.Board, mut out: MoveList) {
+    let us = b.side
+    let them = us.flip()
+    let white = us == Color.White
+    let rank: u64 = if white { 0 } else { 7 }
+    let king = Square.new(4, rank)
+    let kingside = if white { WHITE_KINGSIDE } else { BLACK_KINGSIDE }
+    let queenside = if white { WHITE_QUEENSIDE } else { BLACK_QUEENSIDE }
+
+    if b.castling.has(kingside)
+        && attacks.between(king, Square.new(7, rank)) & b.occupied == 0
+        && !b.is_attacked(king, them)
+        && !b.is_attacked(Square.new(5, rank), them) {
+        out.push(Move.new(king, Square.new(6, rank), FLAG_KING_CASTLE))
+    }
+    if b.castling.has(queenside)
+        && attacks.between(king, Square.new(0, rank)) & b.occupied == 0
+        && !b.is_attacked(king, them)
+        && !b.is_attacked(Square.new(3, rank), them) {
+        out.push(Move.new(king, Square.new(2, rank), FLAG_QUEEN_CASTLE))
+    }
+}
+
+/// Counts the positions exactly `depth` legal moves away. Every last move is really played,
+/// so the count checks making moves as well as generating them.
+pub fn perft(mut b: board.Board, depth: u64) -> u64 {
+    if depth == 0 { return 1 }
+    let us = b.side
+    let moves = MoveList.new()
+    pseudo_legal(b, mut moves)
+    let nodes: u64 = 0
+    for i in 0..moves.len() {
+        let m = moves.at(i)
+        b.make_move(m)
+        if !b.in_check(us) { nodes += if depth == 1 { 1 } else { perft(mut b, depth - 1) } }
+        b.unmake_move(m)
+    }
+    nodes
+}
+
+/// `perft` split by first move, one `e2e4: 20` per line and then the total. Comparing it with
+/// another engine's output shows which move a wrong count comes from.
+pub fn perft_divide(mut b: board.Board, depth: u64) -> str requires depth > 0 {
+    let moves = MoveList.new()
+    legal(mut b, mut moves)
+    let out = ""
+    let total: u64 = 0
+    for i in 0..moves.len() {
+        let m = moves.at(i)
+        b.make_move(m)
+        let nodes = perft(mut b, depth - 1)
+        b.unmake_move(m)
+        out.push("${m.to_uci()}: $nodes\n")
+        total += nodes
+    }
+    out.push("\nNodes: $total\n")
+    out
+}
