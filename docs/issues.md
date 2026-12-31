@@ -80,7 +80,7 @@ Inspecting the repository against the locally installed Blood `v0.0.27` toolchai
   - Verify `blood --version` reports `0.0.27` on PATH (currently installed at `%LOCALAPPDATA%\Programs\Blood\bin\blood.exe`, not yet verified on PATH in all shells).
   - Verify Clang 16+, `lld-link.exe`, Visual Studio C++ Build Tools (desktop C++ workload), and Windows 10/11 SDK are installed and discoverable.
   - Record exact tool versions and CPU target (`BLOOD_CPU`: `x86-64-v3` default vs `native` vs `generic`).
-  - Run the full verification gate inside the repo: `blood test`, `blood check`, `blood lint`, `blood build bloodchess.main -o bloodchess.exe`.
+  - Run the full verification gate inside the repo: `blood test`, `blood check`, `blood lint`, `blood build main -o bloodchess.exe`.
   - Document any Blood `v0.0.27` cache/lock path issues (e.g., `%LOCALAPPDATA%\blood\cache\v1\locks` permissions in restricted shells).
 - **Acceptance Criteria:**
   - All 4 commands exit `0` and produce a runnable `bloodchess.exe`.
@@ -132,7 +132,7 @@ Inspecting the repository against the locally installed Blood `v0.0.27` toolchai
 ### BC-006 — Add automated verification / CI pipeline
 - **Priority:** `P1` | **Labels:** `toolchain`, `testing` | **Depends on:** `BC-001`
 - **Scope:**
-  - Create a local verification script (e.g., `scripts/verify.ps1`) and/or GitHub Actions workflow running `blood check`, `blood lint`, `blood test --skip-tag slow`, and `blood build bloodchess.main`.
+  - Create a local verification script (e.g., `scripts/verify.ps1`) and/or GitHub Actions workflow running `blood check`, `blood lint`, `blood test --skip-tag slow`, and `blood build main`.
   - Pin Blood version `v0.0.27` explicitly so upstream pre-alpha breaking changes never silently break CI.
   - Ensure slow perft/tactical tests run on demand or nightly via `--tag slow`.
 - **Acceptance Criteria:**

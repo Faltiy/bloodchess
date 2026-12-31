@@ -133,6 +133,22 @@ Primary target is **native Windows 10/11 x86-64** (`x86_64-pc-windows-msvc`, exp
   - CPU: `x86-64-v3` (AVX2) default; set `BLOOD_CPU=generic` or `x86-64` on older CPUs
 - **Fallback:** WSL2 Linux x86-64 if experimental Windows quirks block progress (WSL2 also supports `blood rewrite`).
 
+### 5.1 Windows setup notes
+
+Verified 2026-12-30 with `scripts/verify.ps1` (check, lint, test and build all exit `0`):
+
+| Tool | Version |
+|---|---|
+| Blood | `0.0.27` (`#7bcb4607`), on the user `PATH` |
+| Clang / `lld-link` | 23.1.7, `C:\Program Files\LLVM\bin` (not on `PATH`; Blood finds it) |
+| MSVC libraries | 14.44.35207, Visual Studio Build Tools 2022 (17.14) |
+| Windows SDK | 10.0.26100.0 |
+| CPU target | `BLOOD_CPU` unset, so Blood's `x86-64-v3` default |
+
+- **`could not open 'msvcrt.lib'` / `'vcruntime.lib'`:** Clang did not find the MSVC libraries even though they were installed. A leftover `Microsoft Visual Studio\18\BuildTools` folder without `VC\Tools` sat beside the 2022 install; whether it is the cause is unconfirmed. Setting `VCToolsInstallDir` to the `VC\Tools\MSVC\<version>\` folder fixes it, and `scripts/verify.ps1` does that for its own process.
+- **Entry name:** `src: "src"` makes `src/main.blood` the module `main`, so the entry is `main`. `bloodchess.main` fails with `expected exactly one build entry`.
+- **Cache and locks:** no lock or permission errors in `%LOCALAPPDATA%\blood\cache` in a normal user shell, including with four `blood` commands running at once. Restricted shells were not tested.
+
 ---
 
 ## 6. Phased Roadmap
