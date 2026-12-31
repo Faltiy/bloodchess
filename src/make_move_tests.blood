@@ -170,7 +170,8 @@ test "check by each kind of piece, and a blocked line" {
 }
 
 /// A random move that follows the rules except for leaving the king in check, or `MOVE_NONE`
-/// if 200 draws find none. Written without the move generator, so it can check it later.
+/// if 200 draws find none. Leaves out castling. Written without the move generator, so that
+/// these tests do not depend on it.
 priv fn random_move(b: Board, mut t: std.Tape) -> Move {
     let us = b.side
     let forward = if us == Color.White { 8u64 } else { 0u64 }
