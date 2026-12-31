@@ -224,6 +224,42 @@ Verified 2026-12-30 with `scripts/verify.ps1` (check, lint, test and build all e
 - **Entry name:** `src: "src"` makes `src/main.blood` the module `main`, so the entry is `main`. `bloodchess.main` fails with `expected exactly one build entry`.
 - **Cache and locks:** no lock or permission errors in `%LOCALAPPDATA%\blood\cache` in a normal user shell, including with four `blood` commands running at once. Restricted shells were not tested.
 
+### 5.2 Upgrading Blood
+
+Blood promises no backward compatibility before 1.0, and new versions can come out days apart. We stay on 0.0.27 until a newer version has something we need: a fix, a feature or a clear speedup. An upgrade is a pull request of its own, with no other change in it.
+
+**Before starting**
+
+1. `blood update --check` shows whether there is a newer version. It installs nothing. Exit code 1 means yes.
+2. Read `UPGRADE.md` and `api-diff.txt` of every version after ours, not only the newest. They are files of each [release](https://github.com/anomalyco/blood/releases).
+3. On Windows there is only one installed Blood, so installing a new one changes it for every worktree. Finish or pause other work first. Going back means installing the old version again.
+4. On the old version, note what `scripts/verify.ps1 -Slow` and `bloodchess.exe bench` print, and keep the exe as `old.exe`.
+
+**On a branch**
+
+5. Install the new version. On Windows, `blood update` only prints the steps to follow; `blood toolchain install` does not work there.
+6. Migrate the code. `blood rewrite --to` does not run on Windows, so use WSL2 or Linux, on a clean Git tree. `package.blood` has no `toolchain:` line, so `--from` is required:
+   ```sh
+   blood rewrite --to X.Y.Z --from 0.0.27            # shows the changes
+   blood rewrite --to X.Y.Z --from 0.0.27 --apply    # makes them
+   ```
+   If it stops at a bridge release, upgrade to that one first.
+7. Change the version everywhere: `git grep -n "0\.0\.27"` lists the places. The ones that decide something are `$bloodVersion` in `scripts/verify.ps1`, and `BLOOD_VERSION` with `BLOOD_SHA256` in `.github/workflows/verify.yml`. The digest is the `linux-x86_64` line of the release's `SHA256SUMS.txt`. Leave notes about what was measured on an old version, unless you measure again. `docs/issues.md` is history.
+
+**Before merging**
+
+8. `scripts/verify.ps1 -Slow` passes. **Do not touch `bench.txt`:** a compiler must not change which moves the engine looks at. A different count is a compiler bug, or a bug of ours that the old compiler hid. Find out which before going on.
+9. `python scripts/uci_fuzz.py` and `python scripts/shutdown_test.py` pass on the new exe.
+10. The new exe is not slower: run `bench` with `old.exe` and the new exe in turn, several times on an idle PC, and compare the nodes per second.
+11. CI passes, which covers Linux.
+12. Go through the workarounds in section 4.3, section 5.1 and `AGENTS.md`, and remove those the new version makes unnecessary.
+
+If a step fails and you cannot find or fix the cause, close the pull request, write down why here, and stay on the old version.
+
+| Version | Tried | Result |
+|---|---|---|
+| 0.0.27 | 2026-12-30 | In use |
+
 ---
 
 ## 6. Phased Roadmap
