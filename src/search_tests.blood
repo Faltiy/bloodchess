@@ -556,6 +556,98 @@ test "the first move tried causes most cutoffs" {
     }
 }
 
+test "a window widens towards the result until it holds it" {
+    let w = window_around(100, NARROW_FROM)
+    assert w.low == 75 && w.high == 125
+    assert !widen(mut w, 76) && !widen(mut w, 124) && w.low == 75 && w.high == 125
+    // The bounds themselves only say "at most" and "at least".
+    assert widen(mut w, 75) && w.low == 25 && w.high == 125
+    assert widen(mut w, 130) && w.low == 25 && w.high == 230
+    // A mate needs all the room there is, and there is nothing outside that.
+    assert widen(mut w, score.mated_at(4)) && w.low == -score.INF && w.high == score.INF
+    assert !widen(mut w, score.mated_at(4)) && !widen(mut w, -score.INF) && !widen(mut w, score.INF)
+    for (expected, depth) in [(100i32, NARROW_FROM - 1), (-score.mated_at(9), 20), (score.mated_at(9), 20)] {
+        let open = window_around(expected, depth)
+        assert open.low == -score.INF && open.high == score.INF
+    }
+}
+
+test "results that jump back and forth cannot keep a depth going" {
+    for expected in [-score.MATE_BOUND, -30, 0, 2_500, score.MATE_BOUND] {
+        let w = window_around(expected, 20)
+        let passes: u64 = 1
+        // Always just outside, on the other side from last time.
+        while widen(mut w, if passes % 2 == 0 { w.low } else { w.high }) {
+            passes += 1
+            assert w.low < w.high && passes < 10
+        }
+        assert w.low == -score.INF && w.high == score.INF
+    }
+}
+
+test "a depth stopped when its score drops keeps the last depth's move" {
+    provide { std.sys.Clock.Fixed, Control.Quiet } {
+        // From self-play, each worth at least a pawn less at depth 5 than at depth 4. A change to
+        // the search may end that and fail the first check below: then pick other positions.
+        for fen in [
+            "1nr3k1/3q1pp1/4b3/p3Q2p/8/2b1PN2/4P1PP/1K3B1R w - - 0 23"
+            "rnbqkb2/pp4r1/2p1pBN1/1B1p1p1p/3P4/2N5/PPP2PPP/R2QK2R b KQq - 0 12"
+            "3rkr2/p5pp/n3Bn2/1N3N2/1b1P4/4PP1q/1PP4P/2BQ2KR b - - 8 18"
+        ] {
+            let s = Searcher.new(1)
+            let b = board.Board.from_fen(fen)?
+            let before = s.run(mut b, Limits { depth: NARROW_FROM - 1 })
+            let w = window_around(before.score, NARROW_FROM)
+            s.nodes = 0
+            s.limits = Limits {}
+            let value = negamax(mut s, mut b, NARROW_FROM, 0, w.low, w.high, true)
+            assert value <= w.low && s.pv_len[0] == 0
+            let first_pass = s.nodes
+            // All through that pass, at its end, and just into the next one.
+            let stops: Vec<u64> = [1, first_pass - 1, first_pass, first_pass + 1, first_pass + 2]
+            for part in 1..40 { stops.push(first_pass * part / 40) }
+            for extra in stops {
+                let t = Searcher.new(1)
+                let found = t.run(mut b, Limits { nodes: before.nodes + extra })
+                std.test.assert_eq("$fen, $extra of $first_pass", found.best.to_uci(), before.best.to_uci())
+                assert found.score == before.score && found.depth == NARROW_FROM - 1
+            }
+        }
+    }
+}
+
+test "stopped during depth 1, a legal move is played" {
+    provide { std.sys.Clock.Fixed, Control.Quiet } {
+        for fen in [STARTPOS, KIWIPETE, "4k3/8/8/3q4/4P3/8/8/4K3 w - - 0 1", "4k3/8/8/8/8/8/4q3/R3K3 w - - 0 1"] {
+            let b = board.Board.from_fen(fen)?
+            // 0 and 1 stop before any move was looked at.
+            for nodes in 0..solve(fen, 1)?.nodes {
+                let s = Searcher.new(1)
+                let found = s.run(mut b, Limits { nodes })
+                assert found.depth == 0 && movegen.parse_uci(b, found.best.to_uci())? == found.best
+            }
+        }
+    }
+}
+
+test "stopped during any later depth, a legal move is played" {
+    provide { std.sys.Clock.Fixed, Control.Quiet } {
+        for fen in [KIWIPETE, "6k1/5ppp/8/8/8/8/r4PPP/1R4K1 b - - 0 1"] {
+            let b = board.Board.from_fen(fen)?
+            // Past the depth where windows start to be narrow.
+            for depth in 2..=NARROW_FROM + 1 {
+                let (from, to) = (solve(fen, depth - 1)?.nodes, solve(fen, depth)?.nodes)
+                for part in 1..12 {
+                    let s = Searcher.new(1)
+                    let found = s.run(mut b, Limits { nodes: from + (to - from) * part / 12 })
+                    assert found.depth == depth - 1 && s.line[0] == found.best
+                    assert movegen.parse_uci(b, found.best.to_uci())? == found.best
+                }
+            }
+        }
+    }
+}
+
 test "searchmoves does not leave a false result behind" {
     provide { std.sys.Clock.Fixed, Control.Quiet } {
         let s = Searcher.new(1)
