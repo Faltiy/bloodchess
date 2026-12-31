@@ -29,7 +29,7 @@ Club-level UCI chess engine written from scratch in **Blood** (`v0.0.27`).
 - Measure a search or evaluation change with `python scripts/match.py NEW.exe OLD.exe --nodes 10000`, and log the result, good or bad, in section 7.1 of `docs/writeup.md`. New evaluation terms must also follow section 4.5.
 
 ## Style
-- `blood-lint.json` turns off `unwired_export`, because a few tested functions wait for later issues: null moves (#48), the pawn hash, `attacks.line` (#70). Turn it on now and then to look for dead code.
+- `blood-lint.json` turns off `unwired_export`, because a few tested functions wait for later issues: null moves (#48), the pawn hash, `movegen.is_legal` (#74). Turn it on now and then to look for dead code.
 - Prefer plain magic bitboards over `pdep`/`pext`.
 - Make lookup tables computed constants (`priv const T: [u64; 64] = build()`), not startup state. Past 50 million steps, put `@budget(max_steps: ..)` on the builder.
 

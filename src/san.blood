@@ -1,0 +1,161 @@
+// Moves in standard algebraic notation, such as `Nxf7+`: what test suites, PGN files and people
+// use. UCI never does, so nothing here needs to be fast.
+
+namespace san
+
+@derive(Copy, Eq, Show)
+pub enum SanError {
+    /// Not a move in any accepted spelling.
+    Malformed
+    /// No legal move fits.
+    Illegal
+    /// Several legal moves fit, or a pawn reaches the last rank and no piece is named.
+    Ambiguous
+}
+
+/// Writes a legal move the way PGN wants it: `O-O` with letters, `=Q`, `+` or `#`, and the
+/// starting file or rank only if another legal move would read the same. Leaves the board as
+/// it was.
+pub fn to_san(mut b: board.Board, m: Move) -> str requires !m.is_none() {
+    let out = ""
+    if m.is_castle() {
+        out.push(if m.flags() == FLAG_KING_CASTLE { "O-O" } else { "O-O-O" })
+    } else {
+        let kind = b.piece_at(m.from()).kind()
+        let from = m.from().to_str()
+        if kind == PieceType.Pawn {
+            if m.is_capture() { out.push(from[0..1]) }
+        } else {
+            push_letter(mut out, kind)
+            let (file, rank) = needed(mut b, m, kind)
+            if file { out.push(from[0..1]) }
+            if rank { out.push(from[1..2]) }
+        }
+        if m.is_capture() { out.push("x") }
+        out.push(m.to().to_str())
+        if m.is_promotion() {
+            out.push("=")
+            push_letter(mut out, m.promotion_kind())
+        }
+    }
+    b.make_move(m)
+    if b.in_check(b.side) { out.push(if movegen.has_legal_move(mut b) { "+" } else { "#" }) }
+    b.unmake_move(m)
+    out
+}
+
+priv fn push_letter(mut out: str, kind: PieceType) requires kind != PieceType.None {
+    out.push_byte(Piece.new(Color.White, kind).to_char() & 127)
+}
+
+/// Whether the starting file and the starting rank must be written. The file is preferred, then
+/// the rank, and both are needed only with three or more pieces of a kind.
+priv fn needed(mut b: board.Board, m: Move, kind: PieceType) -> (bool, bool) {
+    let moves = MoveList.new()
+    movegen.legal(mut b, mut moves)
+    let rival = false
+    let same_file = false
+    let same_rank = false
+    for i in 0..moves.len() {
+        let other = moves.at(i)
+        if other.to() != m.to() || other.from() == m.from() { continue }
+        if b.piece_at(other.from()).kind() != kind { continue }
+        rival = true
+        if other.from().file() == m.from().file() { same_file = true }
+        if other.from().rank() == m.from().rank() { same_rank = true }
+    }
+    (rival && (!same_file || same_rank), same_file)
+}
+
+/// Reads a move and returns it only if exactly one legal move fits. More forgiving than PGN,
+/// because test files are not careful: `x`, `=`, `+`, `#`, `!`, `?` and `e.p.` may be missing,
+/// extra or wrong, castling may use zeros, and more of the starting square may be given than
+/// needed.
+pub fn parse_san(mut b: board.Board, text: str) -> Move fails { SanError } {
+    for i in 0..text.len() { if text.byte(i) >= 128 { fail .Malformed } }
+    let s = strip_marks(text)
+    if s == "O-O" || s == "0-0" { return castling(mut b, FLAG_KING_CASTLE)? }
+    if s == "O-O-O" || s == "0-0-0" { return castling(mut b, FLAG_QUEEN_CASTLE)? }
+    s = s.replace("x", "").replace("-", "").replace("=", "")
+
+    let kind = PieceType.Pawn
+    if letter_kind(s, 0) is .Some(k) {
+        kind = k
+        s = s[1..s.len()].clone()
+    }
+    let promotion = PieceType.None
+    if !s.is_empty() && letter_kind(s, s.len() - 1) is .Some(k) {
+        if kind != PieceType.Pawn || k == PieceType.King { fail .Malformed }
+        promotion = k
+        s = s[0..s.len() - 1].clone()
+    }
+    if s.len() < 2 || s.len() > 4 { fail .Malformed }
+    let .Some(to) = Square.from_str(s[s.len() - 2..s.len()]) else { fail .Malformed }
+
+    // What is left says where the piece comes from: nothing, a file, a rank, or both in order.
+    let file: Option<u64> = .None
+    let rank: Option<u64> = .None
+    for i in 0..s.len() - 2 {
+        let c = s.byte(i)
+        if c >= 'a' && c <= 'h' && i == 0 {
+            file = .Some((c - 'a').to_u64())
+        } else if c >= '1' && c <= '8' && rank.is_none() {
+            rank = .Some((c - '1').to_u64())
+        } else {
+            fail .Malformed
+        }
+    }
+
+    let moves = MoveList.new()
+    movegen.legal(mut b, mut moves)
+    let found = MOVE_NONE
+    let promotes = false
+    for i in 0..moves.len() {
+        let m = moves.at(i)
+        if m.to() != to || m.is_castle() || b.piece_at(m.from()).kind() != kind { continue }
+        if file is .Some(f) { if m.from().file() != f { continue } }
+        if rank is .Some(r) { if m.from().rank() != r { continue } }
+        if m.promotion_kind() != promotion {
+            if promotion == PieceType.None { promotes = true }
+            continue
+        }
+        if !found.is_none() { fail .Ambiguous }
+        found = m
+    }
+    if promotes { fail .Ambiguous }
+    if found.is_none() { fail .Illegal }
+    found
+}
+
+/// Without check marks, comments on quality, and `e.p.`.
+priv fn strip_marks(text: str) -> str {
+    let s = text.trim()
+    let end = s.rskip_bytes(s.len(), is_mark)
+    s = s[0..end].clone()
+    for ending in ["e.p.", "ep"] {
+        if s.ends_with(ending) { s = s[0..s.len() - ending.len()].trim().clone() }
+    }
+    s
+}
+
+priv fn is_mark(c: u8) -> bool { c == '+' || c == '#' || c == '!' || c == '?' }
+
+/// The piece for the uppercase letter at `i`, if there is one. `B` is a bishop and `b` a file.
+priv fn letter_kind(s: str, i: u64) -> Option<PieceType> {
+    if i >= s.len() { return .None }
+    match s.byte(i) {
+        'N' => .Some(PieceType.Knight)
+        'B' => .Some(PieceType.Bishop)
+        'R' => .Some(PieceType.Rook)
+        'Q' => .Some(PieceType.Queen)
+        'K' => .Some(PieceType.King)
+        _ => .None
+    }
+}
+
+priv fn castling(mut b: board.Board, flags: u16) -> Move fails { SanError } {
+    let moves = MoveList.new()
+    movegen.legal(mut b, mut moves)
+    for i in 0..moves.len() { if moves.at(i).flags() == flags { return moves.at(i) } }
+    fail .Illegal
+}

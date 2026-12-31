@@ -17,7 +17,7 @@ pub enum Outcome {
 /// The state of a real game. Mate and stalemate come first: a mating move on the hundredth
 /// ply without a capture or pawn move still wins.
 pub fn outcome(mut b: board.Board) -> Outcome {
-    if !movegen.has_legal_move(mut b) {
+    if !movegen.has_legal_move(b) {
         return if b.in_check(b.side) { Outcome.Checkmate } else { Outcome.Stalemate }
     }
     if is_insufficient_material(b) { return .InsufficientMaterial }
