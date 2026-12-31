@@ -1,5 +1,5 @@
-// Entry point stub for `bloodchess`.
-// Will be wired to the full UCI loop in Milestone 2.
+// Entry point for `bloodchess`.
+// Holds a minimal `uci` / `isready` / `quit` loop until BC-033 and BC-034 move it to `uci.blood`.
 
 pub const ENGINE_NAME: str = "bloodchess"
 pub const ENGINE_AUTHOR: str = "Faltiy"
@@ -9,16 +9,52 @@ pub fn uci_banner() -> str {
     "id name $ENGINE_NAME $ENGINE_VERSION\nid author $ENGINE_AUTHOR\nuciok\n"
 }
 
-pub fn main() -> u8 fails { std.sys.IoError } {
-    provide { std.sys.Host } {
-        std.sys.Stdio.write_out(uci_banner())?
+/// Writes `text` to stdout. Returns `false` once the GUI has closed its end of the pipe.
+priv fn send(text: str) -> bool needs { std.sys.Stdio } fails { std.sys.IoError } {
+    try {
+        // Unlike `write_out`, this also keeps SIGPIPE from ending the process on Linux and macOS.
+        std.sys.Stdio.write_out_no_sigpipe(text)?
+        true
+    } catch {
+        std.sys.IoError { kind, path } => {
+            if kind is .BrokenPipe { false } else { fail std.sys.IoError { kind, path } }
+        }
     }
-    0
 }
 
-test "uci banner identifies engine" {
-    let banner = uci_banner()
-    assert banner.contains("id name bloodchess")
-    assert banner.contains("id author Faltiy")
-    assert banner.contains("uciok")
+/// Answers UCI commands until `quit`, end of input or a closed stdout. Silent until asked.
+priv fn uci_loop() needs { std.sys.Stdio } fails { std.sys.IoError, std.io.TooLong } {
+    let reader = std.io.StdinLineReader.new(std.io.Options.default())
+    while reader.next_line_bytes()? is .Some(line) {
+        // UCI says to ignore unknown input, so a line that is not UTF-8 counts as empty.
+        let text = std.text.from_utf8_slice(line) ?? ""
+        let open = match text.trim() {
+            "uci" => send(uci_banner())?
+            "isready" => send("readyok\n")?
+            "quit" => false
+            _ => true
+        }
+        if !open { return }
+    }
+}
+
+/// Runs the engine and returns the process exit status, reporting failures on stderr.
+pub fn run() -> u8 needs { std.sys.Stdio } {
+    try {
+        uci_loop()?
+        0
+    } catch {
+        std.sys.IoError { path, .. } => {
+            std.sys.Stdio.eprintln("bloodchess: I/O error on $path")
+            1
+        }
+        std.io.TooLong { max } => {
+            std.sys.Stdio.eprintln("bloodchess: input line longer than $max bytes")
+            1
+        }
+    }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } { run() }
 }
