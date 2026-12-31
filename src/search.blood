@@ -75,6 +75,8 @@ pub struct Searcher {
     priv nodes: u64
     priv seldepth: u64
     priv stopped: bool
+    /// How many lines the 50-move rule has ended. See the end of `negamax`.
+    priv clock_draws: u64
     /// The best line of the last finished depth, or of a better move found since.
     priv line: Vec<Move>
     /// The score of the root's best move so far in this depth. Belongs to row 0 of `pv`.
@@ -109,6 +111,7 @@ pub fn Searcher.new(hash_mb: u64) -> Searcher {
         nodes: 0
         seldepth: 0
         stopped: false
+        clock_draws: 0
         line: Vec.with_capacity(score.MAX_PLY)
         root_score: score.DRAW
         cutoffs: 0
@@ -203,10 +206,12 @@ priv fn Searcher.enter(mut s: Searcher, ply: u64) needs { std.sys.Clock, Control
 
 /// Whether the position is a draw by rule. Only for positions after the root, which is
 /// searched for a move even if the game could be called a draw.
-priv fn is_draw(mut b: board.Board, ply: u64) -> bool {
+priv fn Searcher.is_draw(mut s: Searcher, mut b: board.Board, ply: u64) -> bool {
     if rules.is_insufficient_material(b) || rules.is_repetition(b, ply) { return true }
     // Mate on the hundredth ply still counts, and the search below will find it.
-    b.halfmove_clock >= 100 && (!b.in_check(b.side) || movegen.has_legal_move(b))
+    let expired = b.halfmove_clock >= 100 && (!b.in_check(b.side) || movegen.has_legal_move(b))
+    if expired { s.clock_draws += 1 }
+    expired
 }
 
 /// The value of the position for the side to move, `depth` plies deep. At most `alpha` means
@@ -217,7 +222,7 @@ needs { std.sys.Clock, Control } {
     s.pv_len[ply] = 0
     s.enter(ply)
     if s.stopped { return 0 }
-    if ply > 0 && is_draw(mut b, ply) { return score.DRAW }
+    if ply > 0 && s.is_draw(mut b, ply) { return score.DRAW }
     if ply >= score.MAX_PLY - 1 { return eval.evaluate(b) }
 
     let hint = MOVE_NONE
@@ -239,6 +244,7 @@ needs { std.sys.Clock, Control } {
     let best = -score.INF
     let best_move = MOVE_NONE
     let low = alpha
+    let clock_draws = s.clock_draws
     for i in 0..s.moves[ply].len() {
         let m = s.next_move(b, ply, i)
         if ply == 0 && !s.allows(m) { continue }
@@ -266,7 +272,15 @@ needs { std.sys.Clock, Control } {
     }
     let bound = if best >= beta { tt.Bound.Lower } else if best > alpha { tt.Bound.Exact } else { tt.Bound.Upper }
     // With `searchmoves` the root's result is not the position's true value.
-    if ply > 0 || s.only.is_empty() { s.table.store(b.hash, best_move, best, depth, bound, ply) }
+    if ply > 0 || s.only.is_empty() {
+        if s.clock_draws == clock_draws {
+            s.table.store(b.hash, best_move, best, depth, bound, ply)
+        } else {
+            // The 50-move rule may have shaped this score, and the table does not know the
+            // clock. Keep only the move: "at most `INF`" is true of every position.
+            s.table.store(b.hash, best_move, score.INF, 0, tt.Bound.Upper, ply)
+        }
+    }
     best
 }
 
@@ -295,7 +309,7 @@ needs { std.sys.Clock, Control } {
     s.pv_len[ply] = 0
     s.enter(ply)
     if s.stopped { return 0 }
-    if ply > 0 && is_draw(mut b, ply) { return score.DRAW }
+    if ply > 0 && s.is_draw(mut b, ply) { return score.DRAW }
     if ply >= score.MAX_PLY - 1 { return eval.evaluate(b) }
 
     let us = b.side

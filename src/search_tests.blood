@@ -76,6 +76,24 @@ test "the 50-move rule is seen coming" {
     }
 }
 
+test "draws by the 50-move rule are forgotten once the clock is lower" {
+    provide { std.sys.Clock.Fixed, Control.Quiet } {
+        // Both are quiet mates in two, out of reach when the clock runs out first.
+        for placement in ["7k/8/5K2/8/8/8/8/Q7", "7k/8/5K2/8/8/8/8/R7"] {
+            for clock in [0u64, 97, 98, 99] {
+                let s = Searcher.new(1)
+                let late = board.Board.from_fen("$placement w - - $clock 100")?
+                s.run(mut late, Limits { depth: 6 })
+                for depth in 3..=5 {
+                    let early = board.Board.from_fen("$placement w - - 0 100")?
+                    let found = s.run(mut early, Limits { depth })
+                    std.test.assert_eq("$placement after clock $clock, depth $depth", score.to_uci(found.score), "mate 2")
+                }
+            }
+        }
+    }
+}
+
 test "finished games have no best move" {
     provide { std.sys.Clock.Fixed, Control.Quiet } {
         let mated = solve("R5k1/5ppp/8/8/8/8/8/4K3 b - - 0 1", 5)?
