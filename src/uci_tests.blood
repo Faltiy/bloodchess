@@ -117,10 +117,13 @@ test "go limits" {
     assert depth.limits.depth == 6 && depth.limits.nodes == 5000 && !depth.infinite
     let time = go("go movetime 250", Color.White)
     assert time.limits.soft_ms == 250 && time.limits.hard_ms == 250 && !time.infinite
-    assert go("go mate 3", Color.White).limits.depth == 6
+    let mate = go("go mate 3", Color.White).limits
+    assert mate.depth == 6 && mate.mate == 3 && depth.limits.mate == 0
+    assert depth.limits.stop_at_mate && time.limits.stop_at_mate
     assert go("go depth 0", Color.White).limits.depth == 1
     for line in ["go", "go infinite", "go ponder wtime 1000 btime 1000", "go depth", "go depth x", "go junk"] {
-        assert go(line, Color.White).infinite
+        let g = go(line, Color.White)
+        assert g.infinite && !g.limits.stop_at_mate
     }
     // Unknown words and numbers too large to hold do no harm.
     let odd = go("go junk 5 nodes 99999999999999999999999 depth 3", Color.White)

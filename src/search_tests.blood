@@ -34,6 +34,45 @@ test "forced mates, for both colors" {
     }
 }
 
+test "a certain mate ends the search, for the winner and the loser" {
+    provide { std.sys.Clock.Fixed, Control.Quiet } {
+        for (fen, mate) in [
+            ("6k1/5ppp/8/8/8/8/8/R3K3 w - - 0 1", 1i32),
+            ("kbK5/pp6/1P6/8/8/8/8/R7 w - - 0 1", 2),
+            // Black's only move allows Ra8.
+            ("7k/8/6K1/8/8/8/8/R7 b - - 0 1", -1),
+        ] {
+            let found = solve(fen, 30)?
+            std.test.assert_eq(fen, score.to_uci(found.score), "mate $mate")
+            // One ply more than the mate takes.
+            std.test.assert_eq(fen, found.depth, score.mate_plies(found.score) + 1)
+        }
+    }
+}
+
+test "the search goes on after a mate if told to" {
+    provide { std.sys.Clock.Fixed, Control.Quiet } {
+        let b = board.Board.from_fen("6k1/5ppp/8/8/8/8/8/R3K3 w - - 0 1")?
+        let s = Searcher.new(1)
+        let found = s.run(mut b, Limits { depth: 4, stop_at_mate: false })
+        assert found.depth == 4 && score.to_uci(found.score) == "mate 1"
+    }
+}
+
+test "when a mate settles the search" {
+    let l = Limits {}
+    let three = -score.mated_at(5)
+    assert !is_settled(l, three, 5) && is_settled(l, three, 6)
+    assert !is_settled(l, score.mated_at(4), 4) && is_settled(l, score.mated_at(4), 5)
+    assert !is_settled(l, 900, 127) && !is_settled(l, score.DRAW, 127)
+    // `go mate 3` takes any mate in three or fewer at once, but being mated is no answer.
+    let asked = Limits { mate: 3 }
+    assert is_settled(asked, three, 1) && !is_settled(asked, -score.mated_at(7), 1)
+    assert !is_settled(asked, score.mated_at(4), 1)
+    let on = Limits { stop_at_mate: false }
+    assert !is_settled(on, three, 127)
+}
+
 test "winning and keeping a queen" {
     provide { std.sys.Clock.Fixed, Control.Quiet } {
         for depth in 1..=4 {

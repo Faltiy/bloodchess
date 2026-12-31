@@ -41,6 +41,18 @@ pub struct Limits {
     pub soft_ms: u64 = std.u64.MAX
     /// After this long, stop in the middle of one.
     pub hard_ms: u64 = std.u64.MAX
+    /// Do not start another depth once a forced mate is certain. Off for `go infinite`.
+    pub stop_at_mate: bool = true
+    /// If not 0, stop as soon as a mate in this many moves or fewer is found.
+    pub mate: u64 = 0
+}
+
+/// Whether a finished depth found a mate that searching on would not change. A mate seen past the
+/// depth, by quiescence search, may still turn out to be longer than necessary.
+priv fn is_settled(l: Limits, value: i32, depth: u64) -> bool {
+    if !score.is_mate(value) { return false }
+    if l.mate > 0 && value > 0 && score.mate_in(value).to_u64() <= l.mate { return true }
+    l.stop_at_mate && depth > score.mate_plies(value)
 }
 
 /// For training games: finishes the depth during which `soft_nodes` is reached, so scores come
@@ -208,6 +220,7 @@ needs { std.sys.Clock, Control } {
         let hashfull = s.table.permille_used()
         Control.report(Progress { depth, seldepth: s.seldepth, score: found.score, nodes, time_ms, hashfull }, s.line)
         if time_ms >= limits.soft_ms || nodes >= limits.soft_nodes { break }
+        if is_settled(limits, found.score, depth) { break }
     }
     found.nodes = s.nodes
     found
@@ -292,20 +305,24 @@ needs { std.sys.Clock, Control } {
     let low = alpha
     let clock_draws = s.clock_draws
     for i in 0..s.moves[ply].len() {
+        // `drop_quiets` may have made the list shorter.
+        if i >= s.moves[ply].len() { break }
         let m = s.next_move(b, ply, i)
+        // Near the leaves, quiet moves are not worth a look if the position is far too bad for
+        // them to help, or if many better-looking moves have failed. Checks stay: without them
+        // even a mate in two can be missed. The first move is always searched, so skipping
+        // cannot make a position look like mate.
+        if may_skip && best > -score.MATE_BOUND && m.is_quiet() && (hope <= alpha || i >= MANY_BASE + depth * depth) {
+            if hope <= alpha && hope > best { best = hope }
+            s.drop_quiets(b, ply, i)
+            may_skip = false
+            if i >= s.moves[ply].len() { break }
+            m = s.next_move(b, ply, i)
+        }
         if ply == 0 && !s.allows(m) { continue }
         s.played[ply] = m
         b.make_move(m)
         let first = best == -score.INF
-        // Near the leaves, a quiet move is not worth a look if the position is far too bad for
-        // it to help, or if many better-looking moves have failed. The first move is always
-        // searched, so skipping cannot make a position look like mate.
-        if may_skip && best > -score.MATE_BOUND && m.is_quiet()
-            && (hope <= alpha || i >= MANY_BASE + depth * depth) && !b.in_check(b.side) {
-            b.unmake_move(m)
-            if hope <= alpha && hope > best { best = hope }
-            continue
-        }
         // With good ordering the first move is usually the best one, and to show that the others
         // are no better is quicker than to find out how good they are. Quiet moves far down the
         // list are not even searched to the full depth, unless that makes them look good.
@@ -360,6 +377,20 @@ needs { std.sys.Clock, Control } {
         }
     }
     best
+}
+
+/// Takes the quiet moves that give no check, from position `from` on, off this ply's list.
+priv fn Searcher.drop_quiets(mut s: Searcher, b: board.Board, ply: u64, from: u64) {
+    let c = checks.Checks.of(b)
+    let kept = from
+    for i in from..s.moves[ply].len() {
+        let m = s.moves[ply].at(i)
+        if m.is_quiet() && !c.given_by(b, m) { continue }
+        s.moves[ply].swap(kept, i)
+        s.scores[ply].swap(kept, i)
+        kept += 1
+    }
+    s.moves[ply].truncate(kept)
 }
 
 /// Late move reductions: plies to take off, by depth and by how many moves came before.

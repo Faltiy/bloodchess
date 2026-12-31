@@ -1,0 +1,50 @@
+namespace checks
+
+/// Compares every quiet move of the position with what making it shows. Returns how many check.
+priv fn count_and_compare(mut b: board.Board) -> u64 needs { std.test.Asserts } {
+    let list = MoveList.new()
+    movegen.legal(b, mut list)
+    let c = Checks.of(b)
+    let found: u64 = 0
+    for i in 0..list.len() {
+        let m = list.at(i)
+        if !m.is_quiet() { continue }
+        let told = c.given_by(b, m)
+        b.make_move(m)
+        let seen = b.in_check(b.side)
+        b.unmake_move(m)
+        std.test.assert_eq("${m.to_uci()} in ${b.to_fen()}", told, seen)
+        if seen { found += 1 }
+    }
+    found
+}
+
+test "quiet checks of every kind" {
+    for (fen, count) in [
+        // Rook, bishop, knight, queen and pawn.
+        ("4k3/8/8/8/8/8/8/R5K1 w - - 0 1", 2u64),
+        ("7k/8/8/8/8/8/8/2B3K1 w - - 0 1", 1),
+        ("4k3/8/8/8/4N3/8/8/6K1 w - - 0 1", 2),
+        ("8/8/3k4/8/2P5/8/8/6K1 w - - 0 1", 1),
+        // Uncovered by a pawn and by a king. A move along the line uncovers nothing.
+        ("k7/8/8/8/4P3/8/8/6KB w - - 0 1", 1),
+        ("4k3/8/8/8/8/4K3/8/4R3 w - - 0 1", 6),
+        // The castled rook checks along the file, and along the rank past where the king stood.
+        ("5k2/8/8/8/8/8/8/4K2R w K - 0 1", 3),
+        ("8/8/8/8/8/8/8/k3K2R w K - 0 1", 4),
+    ] {
+        let b = board.Board.from_fen(fen)?
+        std.test.assert_eq(fen, count_and_compare(mut b), count)
+    }
+}
+
+test "quiet checks in random games" (seed: u64, mut t: std.Tape) {
+    let b = board.Board.startpos()
+    for _ in 0..80 {
+        count_and_compare(mut b)
+        let list = MoveList.new()
+        movegen.legal(b, mut list)
+        if list.is_empty() { break }
+        b.make_move(list.at(t.pick(list.len())))
+    }
+}
