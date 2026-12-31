@@ -1,4 +1,4 @@
-// Static evaluation: material, a bonus for where each piece stands, mobility and pawn structure,
+// Static evaluation: material, a bonus for where each piece stands, mobility, pawns and rook files,
 // each with one value for the middlegame and one for the endgame. Material and bonuses are Ronald
 // Friederich's PeSTO tables, https://www.chessprogramming.org/PeSTO%27s_Evaluation_Function.
 //

@@ -78,7 +78,7 @@ flowchart LR
 | `src/rules.blood` | Mate, stalemate and the draw rules | Exhaustive `match` |
 | `src/score.blood` | Score limits, mate distances, UCI score text | Overflow checks stay on |
 | `src/tt.blood` | Transposition table: 16-byte entries, one per slot, any size from 1 to 1024 MB | `std.u64.mul_hi` indexing (no `%`) |
-| `src/eval.blood` | Material, piece-square bonuses, mobility, passed and isolated pawns, tapered from middlegame to endgame | Pure `Copy` arithmetic |
+| `src/eval.blood` | Material, piece-square bonuses, mobility, passed and isolated pawns and rook files, tapered from middlegame to endgame | Pure `Copy` arithmetic |
 | `src/see.blood` | What a series of captures on one square wins or loses | Fixed-size array, no heap |
 | `src/ordering.blood` | Which moves to try first: MVV-LVA, killers, countermoves, history, losing captures | Scores bounded by construction, so no overflow |
 | `src/search.blood` | Iterative deepening, principal variation search, quiescence search | `needs { std.sys.Clock, Control }`, so tests can fake time and `stop` |
@@ -156,6 +156,7 @@ Add terms in this order, each measured before the next: tapered piece-square tab
 | Mobility | The tables price a square, not whether the piece on it is shut in. Closest term: the piece-square bonuses, so a usual number of moves adds nothing. Limited to ±100, so that `evaluate_within` can skip it when it cannot bring the score back between alpha and beta. | +35 ± 20, see section 7.1 |
 | Passed pawns, by rank | The tables pay every pawn for advancing, but not for having a free path. Closest term: the pawn piece-square bonuses. | +19 ± 14, see section 7.1 |
 | Isolated pawns, 8 and 12 centipawns | Only pieces can defend them. Closest term: passed pawns, which looks at enemy pawns and not at friendly ones. | +15 ± 11, see section 7.1 |
+| Rooks on open files, 20 and 10 centipawns, and half-open ones, 10 and 8 | A file without its own pawns is a rook's way into the enemy position. Closest term: mobility, which counts the squares but not that they stay free. | +27 ± 17, see section 7.1 |
 
 ### 4.6 Measuring Strength
 
@@ -282,3 +283,4 @@ One row per tested change, rejected ones included. All matches use `scripts/matc
 | 2026-12-31 | The same, but such a move is played (BC-046) | Full windows for every move | 10,000 nodes | 1,202 | 538 / 212 / 452 | +25 ± 16 | Accepted | Default seed. Same scores at fixed depth, with 6% fewer nodes at depth 5 and 28% fewer at depth 8. No loss of speed seen: 1.05 times the nodes per second (median of 16 alternating runs from 0.82 to 1.31, other programs running). |
 | 2026-12-31 | A penalty for isolated pawns: 8 centipawns in the middlegame, 12 in the endgame (BC-055) | Passed pawns | 5,000 nodes each | 2,626 | 1126 / 486 / 1014 | +15 ± 11 | Accepted | Seed 6. CPU time per node is the same (median of 16 alternating runs from 0.86 to 1.25 times, other programs running). |
 | 2026-12-31 | A penalty for doubled pawns: 8 centipawns in the middlegame, 18 in the endgame (BC-055) | Isolated pawns | 5,000 nodes, 5,250 for the old build | 1,908 | 747 / 374 / 787 | -7 ± 13 | Rejected | Seed 7. For each pawn beyond the first on a file, whether or not it is isolated. About 5% more CPU time per node (median of 16 alternating runs from 0.81 to 1.33 times, other programs running). The code is on branch `bc-055-doubled-pawns`. |
+| 2026-12-31 | Rooks on open and half-open files (BC-055) | Isolated pawns and principal variation search | 5,000 nodes each | 1,034 | 465 / 184 / 385 | +27 ± 17 | Accepted | Seed 8. No slower per node (median of 16 alternating runs 0.92, from 0.78 to 1.32 times, other programs running). |
