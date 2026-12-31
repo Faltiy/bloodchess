@@ -41,7 +41,7 @@ Why Blood makes an interesting host for a chess engine:
 5. **Living engineering notes & reproducible benchmarks** (NPS, perft times, self-play/SPRT Elo progression across milestones).
 
 ### Non-Goals (for v1)
-- NNUE / machine-learned evaluation (possible future milestone once classical search hits target strength).
+- NNUE / machine-learned evaluation. It follows once the classical search is strong enough to teach it: see [`training.md`](training.md).
 - Multi-threaded Lazy SMP search (keep v1 single-threaded and rock-solid; Blood's structured concurrency / `CachePadded<T>` makes SMP a clean v2 stretch goal).
 - Endgame tablebases (Syzygy) or opening books in v1.
 - Custom GUI (use standard UCI clients first; native `pkg/ui` or WebAssembly UI is an optional stretch goal).
@@ -166,7 +166,7 @@ Verified 2026-12-30 with `scripts/verify.ps1` (check, lint, test and build all e
 
 ## 6. Phased Roadmap
 
-See [`docs/issues.md`](issues.md) for the full 141-issue engineering backlog (`BC-001`–`BC-141`), including the overlap/consolidation audit matrix, Stockfish/Torch and top-engine specialty additions, missed-gap hardening items, dependencies, Blood `v0.0.27` pitfalls, acceptance criteria, and classic bug watchlist.
+See [`docs/issues.md`](issues.md) for the full 154-issue engineering backlog (`BC-001`–`BC-154`), including the overlap/consolidation audit matrix, Stockfish/Torch and top-engine specialty additions, missed-gap hardening items, dependencies, Blood `v0.0.27` pitfalls, acceptance criteria, and classic bug watchlist.
 
 - [ ] **Milestone 0 — Setup & Skeleton**
   - Rename `Faltiy/Chess_Engine` → `Faltiy/bloodchess` (private, MIT) — done.
