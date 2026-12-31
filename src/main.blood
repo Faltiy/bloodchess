@@ -1,26 +1,21 @@
-// Entry point for `bloodchess`. The UCI loop is in `uci.blood`.
+// Entry point for `bloodchess`. The UCI loop is in `link.blood` and `uci.blood`.
 
 pub const ENGINE_NAME: str = "bloodchess"
 pub const ENGINE_AUTHOR: str = "Faltiy"
 pub const ENGINE_VERSION: str = "0.0.1"
 
 /// Runs the engine and returns the process exit status, reporting failures on stderr.
-pub fn run() -> u8 needs { std.sys.Stdio } {
-    try {
-        uci.serve()?
-        0
-    } catch {
-        std.sys.IoError { path, .. } => {
-            std.sys.Stdio.eprintln("bloodchess: I/O error on $path")
-            1
-        }
-        std.io.TooLong { max } => {
-            std.sys.Stdio.eprintln("bloodchess: input line longer than $max bytes")
-            1
-        }
+pub fn run() -> u8 needs { std.sys.Stdio, std.sys.Clock, std.sys.Process, std.tasks.Tasks } {
+    let ending = uci.serve()
+    match ending {
+        .Finished | .OutputClosed => {}
+        .ReadFailed => std.sys.Stdio.eprintln("bloodchess: cannot read stdin")
+        .WriteFailed => std.sys.Stdio.eprintln("bloodchess: cannot write to stdout")
+        .LineTooLong { max } => std.sys.Stdio.eprintln("bloodchess: input line longer than $max bytes")
     }
+    uci.exit_code(ending)
 }
 
 pub fn main() -> u8 {
-    provide { std.sys.Host } { run() }
+    provide { std.sys.Host, std.tasks.PoolTasks } { run() }
 }

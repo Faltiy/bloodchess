@@ -109,3 +109,66 @@ test "send still fails on other write errors" {
         assert failed
     }
 }
+
+priv fn go(line: str, side: Color) -> Go { parse_go(split_words(line), side, 30) }
+
+test "go limits" {
+    let depth = go("go depth 6 nodes 5000", Color.White)
+    assert depth.limits.depth == 6 && depth.limits.nodes == 5000 && !depth.infinite
+    let time = go("go movetime 250", Color.White)
+    assert time.limits.soft_ms == 250 && time.limits.hard_ms == 250 && !time.infinite
+    assert go("go mate 3", Color.White).limits.depth == 6
+    assert go("go depth 0", Color.White).limits.depth == 1
+    for line in ["go", "go infinite", "go ponder wtime 1000 btime 1000", "go depth", "go depth x", "go junk"] {
+        assert go(line, Color.White).infinite
+    }
+    // Unknown words and numbers too large to hold do no harm.
+    let odd = go("go junk 5 nodes 99999999999999999999999 depth 3", Color.White)
+    assert odd.limits.depth == 3 && odd.limits.nodes == std.u64.MAX
+}
+
+test "searchmoves ends at the next keyword" {
+    let g = go("go searchmoves e2e4 d2d4 depth 3", Color.White)
+    assert g.searchmoves == ["e2e4", "d2d4"] && g.limits.depth == 3 && !g.infinite
+}
+
+test "each side uses its own clock" {
+    let line = "go wtime 60000 btime 6000 winc 1000 binc 0"
+    let white = go(line, Color.White).limits
+    let black = go(line, Color.Black).limits
+    assert (white.soft_ms, white.hard_ms) == share_of_clock(60_000, 1000, 0, 30)
+    assert (black.soft_ms, black.hard_ms) == share_of_clock(6000, 0, 0, 30)
+    assert white.hard_ms > black.hard_ms
+}
+
+test "the clock is never overspent" {
+    for left in [0u64, 1, 29, 30, 31, 100, 1000, 60_000, 7_200_000, std.u64.MAX] {
+        for increment in [0u64, 100, 10_000, std.u64.MAX] {
+            for moves in [0u64, 1, 2, 40, std.u64.MAX] {
+                let (soft, hard) = share_of_clock(left, increment, moves, 30)
+                assert soft <= hard && hard <= left.saturating_sub(30)
+            }
+        }
+    }
+    // A minute for the game: start no new depth after one second, stop after six.
+    assert share_of_clock(60_030, 0, 0, 30) == (1000, 6000)
+}
+
+test "setoption" {
+    let s = Session.new()
+    for (line, want) in [
+        ("setoption name Move Overhead value 100", 100u64),
+        ("setoption name move   OVERHEAD value  200", 200),
+        ("setoption name Move Overhead value 99999", 5000),
+        ("setoption name Move Overhead value -5", 0),
+        ("setoption name Move Overhead value", 0),
+        ("setoption name Move Overhead", 0),
+        ("setoption name Move Overhead value many", 0),
+        ("setoption name Clear Hash", 0),
+        ("setoption name", 0),
+        ("setoption", 0),
+    ] {
+        set_option(mut s, split_words(line))
+        assert s.overhead_ms == want
+    }
+}
