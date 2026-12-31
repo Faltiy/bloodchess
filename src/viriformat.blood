@@ -1,0 +1,266 @@
+// Training games in viriformat, the file format the bullet trainer reads. The specification is
+// https://github.com/cosmobobak/viriformat.
+//
+// A file is games one after another. A game is its start position in 32 bytes, then 4 bytes
+// per move (the move and its score), then 4 zero bytes. All numbers are little-endian.
+//
+// This file only turns games into bytes and back. Opening files is up to the caller.
+
+namespace viriformat
+
+/// Who won. The values in the file are 0, 1 and 2, in this order.
+@derive(Copy, Eq, Show)
+pub enum Outcome {
+    BlackWins
+    Draw
+    WhiteWins
+}
+
+/// What every forced mate is stored as. The trainer's default filter drops scores this large;
+/// our own mate scores are lower, and it would take them for ordinary ones.
+pub const MATE_SCORE: i32 = 32_000
+
+priv const START_SIZE: u64 = 32
+priv const STEP_SIZE: u64 = 4
+priv const RESULT_AT: u64 = 30
+/// Stands for a rook that may still castle, where a plain rook is 3.
+priv const UNMOVED_ROOK: u64 = 6
+priv const BLACK_PIECE: u64 = 8
+
+// The top four bits of a move: its kind, and for promotions the piece in the lower two.
+priv const RAW_EN_PASSANT: u16 = 4
+priv const RAW_CASTLE: u16 = 8
+priv const RAW_PROMOTION: u16 = 12
+
+/// A game being recorded. Call `add` for each move, then `finish`.
+pub struct Recorder { priv bytes: std.bytes.Bytes }
+
+/// Starts a game from `b`, which need not be the usual start position.
+pub fn Recorder.new(b: board.Board) -> Recorder {
+    let out = std.bytes.Bytes.with_capacity(1024)
+    push_position(mut out, b)
+    Recorder { bytes: move out }
+}
+
+/// Records that `side` played `m`, and the search score behind it from `side`'s point of view.
+/// The file wants White's, so the sign is turned here and nowhere else.
+pub fn Recorder.add(mut r: Recorder, side: Color, m: Move, value: i32) requires !m.is_none() {
+    let shown = if score.is_mate(value) {
+        if value > 0 { MATE_SCORE } else { -MATE_SCORE }
+    } else {
+        value
+    }
+    r.bytes.push_u16_le(raw_move(m))
+    r.bytes.push_u16_le((if side == Color.White { shown } else { -shown }).to_u16())
+}
+
+/// Appends the finished game to `out`.
+pub fn Recorder.finish(move r: Recorder, outcome: Outcome, mut out: std.bytes.Bytes) {
+    r.bytes.set(RESULT_AT, match outcome {
+        .BlackWins => 0
+        .Draw => 1
+        .WhiteWins => 2
+    })
+    r.bytes.push_u32_le(0)
+    out.push_bytes(r.bytes)
+}
+
+priv fn push_position(mut out: std.bytes.Bytes, b: board.Board) {
+    out.push_u64_le(b.occupied)
+    // Two pieces per byte, the first in the lower half, in the order of their squares.
+    let codes: [u8; 16] = [0; 16]
+    let left = b.occupied
+    let i: u64 = 0
+    while left != 0 {
+        let code = piece_code(b, bitboard.pop_lsb(mut left))
+        codes[i / 2] |= (code << (i % 2 * 4)).to_u8()
+        i += 1
+    }
+    out.push_bytes(codes)
+    let side: u64 = if b.side == Color.Black { 128 } else { 0 }
+    out.push_byte((side | b.ep_square.index()).to_u8())
+    out.push_byte(std.num.min(b.halfmove_clock, 255).to_u8())
+    // The trainer skips the opening by this number, so it must be right.
+    out.push_u16_le(b.fullmove)
+    // The score of the start position (unused), the outcome, and a spare byte.
+    out.push_u32_le(0)
+}
+
+priv fn piece_code(b: board.Board, s: Square) -> u64 {
+    let p = b.piece_at(s)
+    let right = castling_corner(s)
+    let kind = if right != NO_CASTLING && b.castling.has(right) { UNMOVED_ROOK } else { p.kind().index() }
+    if p.color() == Color.Black { kind | BLACK_PIECE } else { kind }
+}
+
+/// The castling right that belongs to a rook on a corner square, or none elsewhere.
+priv fn castling_corner(s: Square) -> CastlingRights {
+    match s.index() {
+        0 => WHITE_QUEENSIDE
+        7 => WHITE_KINGSIDE
+        56 => BLACK_QUEENSIDE
+        63 => BLACK_KINGSIDE
+        _ => NO_CASTLING
+    }
+}
+
+/// A move as the file writes it. Castling goes from the king to its own rook.
+priv fn raw_move(m: Move) -> u16 {
+    let to = if m.is_castle() {
+        Square.new(if m.flags() == FLAG_KING_CASTLE { 7 } else { 0 }, m.to().rank())
+    } else {
+        m.to()
+    }
+    let top = if m.is_promotion() {
+        RAW_PROMOTION + (m.flags() & 3)
+    } else if m.is_castle() {
+        RAW_CASTLE
+    } else if m.is_en_passant() {
+        RAW_EN_PASSANT
+    } else {
+        0
+    }
+    m.from().index().to_u16() | to.index().to_u16() << 6 | top << 12
+}
+
+@derive(Copy, Eq, Show)
+pub enum ReadError {
+    /// The data ends in the middle of a game, as after a crash.
+    Truncated
+    /// A start position that breaks the format's rules or those of chess.
+    BadPosition
+    /// An outcome other than 0, 1 or 2.
+    BadOutcome
+    /// Move number `ply`, counting from 0, is not legal where it is played.
+    IllegalMove { ply: u64 }
+}
+
+@derive(Copy, Eq, Show)
+pub struct Step {
+    pub played: Move
+    /// From White's point of view, as stored.
+    pub score: i16
+}
+
+pub struct Game {
+    pub start: board.Board
+    pub outcome: Outcome
+    pub steps: Vec<Step>
+}
+
+/// Reads the game at `at` and moves `at` past it. `None` at the end of the data. Every move is
+/// replayed, so a game that is returned is a legal one.
+///
+/// After an error `at` still points to the start of the bad game: everything before it is good.
+pub fn read_game(data: [u8], mut at: u64) -> Option<Game> fails { ReadError } {
+    let pos = skip_extensions(data, at)?
+    if pos == data.len() {
+        at = pos
+        return .None
+    }
+    if data.len() - pos < START_SIZE { fail .Truncated }
+    let start = read_position(data, pos)?
+    let outcome = match data[pos + RESULT_AT] {
+        0 => Outcome.BlackWins
+        1 => Outcome.Draw
+        2 => Outcome.WhiteWins
+        _ => { fail .BadOutcome }
+    }
+    pos += START_SIZE
+
+    let b = start.clone()
+    let steps: Vec<Step> = []
+    while true {
+        if data.len() - pos < STEP_SIZE { fail .Truncated }
+        let raw = std.bytes.load_u16_le(data, pos)
+        let value = std.bytes.load_i16_le(data, pos + 2)
+        pos += STEP_SIZE
+        if raw == 0 && value == 0 { break }
+        let .Some(m) = find_move(mut b, raw) else { fail .IllegalMove { ply: steps.len() } }
+        steps.push(Step { played: m, score: value })
+        b.make_move(m)
+        b.compact_history()
+    }
+    at = pos
+    .Some(Game { start: move start, outcome, steps: move steps })
+}
+
+/// Passes over records that begin with 8 zero bytes, which the format reserves for later use:
+/// a 2-byte kind, a 2-byte length, that many bytes, and 4 more.
+priv fn skip_extensions(data: [u8], from: u64) -> u64 fails { ReadError } {
+    let pos = from
+    while data.len() - pos >= 8 && std.bytes.load_u64_le(data, pos) == 0 {
+        if data.len() - pos < 12 { fail .Truncated }
+        let size = 16 + std.bytes.load_u16_le(data, pos + 10).to_u64()
+        if data.len() - pos < size { fail .Truncated }
+        pos += size
+    }
+    pos
+}
+
+/// The legal move that the file would write as `raw`.
+priv fn find_move(mut b: board.Board, raw: u16) -> Option<Move> {
+    let moves = MoveList.new()
+    movegen.legal(b, mut moves)
+    for i in 0..moves.len() { if raw_move(moves.at(i)) == raw { return .Some(moves.at(i)) } }
+    .None
+}
+
+/// Goes through FEN, whose reader already refuses every impossible position.
+priv fn read_position(data: [u8], pos: u64) -> board.Board fails { ReadError } {
+    let occupied = std.bytes.load_u64_le(data, pos)
+    if occupied.popcount() > 32 { fail .BadPosition }
+    let squares: [Piece; 64] = [NO_PIECE; 64]
+    let rights = NO_CASTLING
+    let left = occupied
+    let i: u64 = 0
+    while left != 0 {
+        let s = bitboard.pop_lsb(mut left)
+        let code = data[pos + 8 + i / 2].to_u64() >> (i % 2 * 4) & 15
+        i += 1
+        let color = if code & BLACK_PIECE != 0 { Color.Black } else { Color.White }
+        let kind = code & 7
+        if kind == 7 { fail .BadPosition }
+        if kind == UNMOVED_ROOK {
+            let right = castling_corner(s)
+            if right == NO_CASTLING || (s.rank() == 0) != (color == Color.White) { fail .BadPosition }
+            rights = rights.with(right)
+            kind = PieceType.Rook.index()
+        }
+        squares[s.index()] = Piece.new(color, PieceType.from_index(kind))
+    }
+
+    let fen = ""
+    for row in 0..8 {
+        if row > 0 { fen.push("/") }
+        let gap: u64 = 0
+        for file in 0..8 {
+            let p = squares[(7 - row) * 8 + file]
+            if p.is_none() {
+                gap += 1
+                continue
+            }
+            if gap > 0 { fen.push("$gap") }
+            gap = 0
+            fen.push_byte(p.to_char() & 127)
+        }
+        if gap > 0 { fen.push("$gap") }
+    }
+    let side_and_ep = data[pos + 24]
+    let ep = (side_and_ep & 127).to_u64()
+    if ep > 64 { fail .BadPosition }
+    fen.push(if side_and_ep & 128 != 0 { " b " } else { " w " })
+    if rights == NO_CASTLING { fen.push("-") }
+    if rights.has(WHITE_KINGSIDE) { fen.push("K") }
+    if rights.has(WHITE_QUEENSIDE) { fen.push("Q") }
+    if rights.has(BLACK_KINGSIDE) { fen.push("k") }
+    if rights.has(BLACK_QUEENSIDE) { fen.push("q") }
+    let ep_text = if ep == 64 { "-" } else { Square.from_index(ep).to_str() }
+    // A writer may leave the move number at 0.
+    let fullmove = std.num.max(std.bytes.load_u16_le(data, pos + 26), 1)
+    fen.push(" $ep_text ${data[pos + 25]} $fullmove")
+    match try board.Board.from_fen(fen) {
+        .Ok(b) => b
+        .Err(_) => { fail .BadPosition }
+    }
+}
