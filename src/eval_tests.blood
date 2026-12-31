@@ -3,7 +3,7 @@ namespace eval
 priv fn eval_of(fen: str) -> i32 fails { board.FenError } { evaluate(board.Board.from_fen(fen)?) }
 
 /// The same position with the colors swapped and the board turned over.
-priv fn mirror(fen: str) -> str {
+pub fn mirror(fen: str) -> str {
     let fields = fen.split(" ")
     let ranks = fields[0].split("/")
     let out = ""
