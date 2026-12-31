@@ -3,7 +3,7 @@
 > **Status:** Living backlog v0.4 (full overlap audit + missed gaps added)  
 > **Repository:** `Faltiy/bloodchess` (private)  
 > **Language:** Blood `v0.0.27` (pre-alpha; Windows `x86_64-pc-windows-msvc` is experimental)  
-> **Total Tracked Issues:** 141 (`BC-001` through `BC-141`)  
+> **Total Tracked Issues:** 154 (`BC-001` through `BC-154`)  
 > **Last Updated:** 2026-12-30
 
 This document captures every engineering issue required to take `bloodchess` from its current Milestone 0 scaffold (`src/main.blood` stub) to a verified, rock-solid, club-level UCI chess engine — plus polish and v2 stretch goals. It is structured so each issue can be promoted directly into a GitHub Issue on `Faltiy/bloodchess` once reviewed.
@@ -56,6 +56,7 @@ flowchart LR
 | **Stockfish & Torch Study Additions** | `BC-069` – `BC-095` | 27 | `StateInfo`, pin-aware gen, fancy magics, `bench` signature, `MovePicker`, clustered TT, cuckoo, singular/ProbCut, continuation/capture/correction histories, datagen/SPSA, cache/oracle tooling |
 | **Top-Engine Specialty Study** | `BC-096` – `BC-119` | 24 | `Reckless`/`PlentyChess`/`Viridithas`/`Caissa`, `lc0`, `Komodo Dragon`, `Fruit`/`Texel`/`Crafty`, `Shredder`/`HIARCS`/`Fritz` — fail-soft, fractional depth, threat history, WDL contempt, Kaufman imbalances, eval trace, Texel holdout, endgame rules, low-node bench, search stats, UCI fuzz |
 | **Missed-Gap Audit Additions** | `BC-120` – `BC-141` | 22 | Legal EP Zobrist, Windows 1 MB stack guard, `searchmoves`, `setoption` compliance, abort safety, `qsearch` TT, PV safety/bounds, halfmove/castling, mate stop, delta pruning, history aging, EPD/SAN, `i16` clamping, signals, versioning, outposts/trapped pieces, TC rollover, bench hygiene, `excluded_move` TT guard, Blood upgrade policy, licensing |
+| **Neural Net Training** | `BC-142` – `BC-154` | 13 | Soft node limit, viriformat files, label quality, data generation runs, dataset checks, bullet trainer, weight loading, exactness tests, accumulators, net 1, net testing rules, score scale, later nets |
 
 ---
 
@@ -1696,6 +1697,168 @@ Critical correctness, Windows/Blood runtime, UCI compliance, and tooling gaps su
     - NNUE training datasets (`Lc0` ODbL vs clean-room self-play `BC-101`).
 - **Acceptance Criteria:**
   - `THIRD_PARTY_NOTICES.md` accurately lists every external asset and license with zero unattributed imports.
+
+---
+
+## Neural Net Training (`BC-142`–`BC-154`)
+
+The plan and its reasons are in [`training.md`](training.md). GitHub numbers differ from the `BC` numbers here, because pull requests took #142 to #158.
+
+### BC-142 — Add a soft node limit and matching move/score results to the search (`src/search.blood`) (#159)
+- **Priority:** `P1` | **Labels:** `search`, `testing` | **Depends on:** `BC-037`
+- **Scope:**
+  - `Limits.nodes` stops in the middle of a depth. Data generation needs `soft_nodes`: finish the current depth, then stop, with a hard limit (about 8x) as a safety net.
+  - `Searcher.run` updates `found.best` from an unfinished depth but leaves `found.score` at the last finished depth. The two can then describe different moves, which would be a wrong training label. Return a pair that belongs together, or report that the last depth was partial.
+  - Node limits alone must give identical results for the same position, table state and seed, whatever the machine load.
+- **Acceptance Criteria:**
+  - Tests cover: soft limit finishes its depth, hard limit still stops, and best move and score come from the same search result.
+  - Two runs of the same fixed-node search give the same move, score and node count.
+
+### BC-143 — Read and write viriformat game files (`src/viriformat.blood`) (#160)
+- **Priority:** `P1` | **Labels:** `eval`, `testing` | **Depends on:** `BC-028`
+- **Scope:**
+  - Use viriformat as the only training file format. The bullet trainer loads it directly, and whole games cost 4 bytes per move after a 32-byte start position. This replaces the custom `(position, score, wdl)` format suggested in `BC-091`.
+  - Spec: https://github.com/cosmobobak/viriformat (README).
+  - Easy mistakes, each needing a test:
+    - Scores are **White-relative**; our search returns side-to-move scores.
+    - Castling is king-takes-rook (`e1h1`), not `e1g1`.
+    - A rook that can still castle is piece type 6, not 3.
+    - Fill in the fullmove counter. The trainer's default filter drops positions before ply 16 and works the ply out from it.
+    - The default filter only drops scores of 31,339 or more. Our mates are about 29,000 and would be kept as ordinary scores, so write mates as +/-32,000.
+- **Acceptance Criteria:**
+  - The start-position example in the viriformat README is reproduced byte for byte.
+  - Property test: random games survive write then read, including castling, en passant and all promotions.
+  - A file we wrote passes the validator in `bullet-utils`.
+
+### BC-144 — Reach useful search depth at 5,000 nodes before generating data (`src/search.blood`) (#161)
+- **Priority:** `P1` | **Labels:** `search`, `eval`, `testing` | **Depends on:** `BC-043`, `BC-044`, `BC-129`, `BC-046`, `BC-048`, `BC-051`
+- **Scope:**
+  - Training labels are only as good as the search behind them. Measured on 2026-12-30 (`4000e37`, 180 positions after 8 to 40 random plies, empty table):
+    - 5,000 nodes: median depth 3; 41 of 180 positions got no further than depth 2, and 2 finished no depth at all.
+    - 20,000 nodes: median depth 4.
+    - Kiwipete needs 6,028 nodes for depth 1, nearly all in quiescence search.
+  - Add a repeatable script for this measurement and run it again after move ordering, SEE and delta pruning, then PVS, null move and LMR.
+- **Acceptance Criteria:**
+  - Script committed, with results logged in `docs/writeup.md`.
+  - At 5,000 nodes: median depth at least 7 and every position finishes depth 1. Adjust the target once, with a reason, if the measurements show it is wrong.
+  - No mass data generation starts before this passes.
+
+### BC-145 — Run data generation in several processes, resumable and at low priority (`scripts/datagen.ps1`) (#162)
+- **Priority:** `P2` | **Labels:** `toolchain`, `testing` | **Depends on:** `BC-091`, `BC-143`
+- **Scope:**
+  - Start N copies of `bloodchess datagen`, each with its own seed, file and small hash table. Separate processes avoid any need for a multi-threaded search.
+  - Run below normal priority with a chosen process count, so the PC stays usable.
+  - After a crash or Ctrl+C, cut an unfinished game off the end of the file and carry on without repeating seeds.
+  - Print games, positions per second and disk use while running.
+  - Budget: 5,000 nodes took 2.7 ms per move with 3 processes on the 5600X, so 5 processes should give about 1,800 positions/s before filtering. Replace this estimate with a measurement.
+- **Acceptance Criteria:**
+  - Killing the run at a random moment and restarting leaves only complete, valid games.
+  - Measured positions/s for 1, 5 and 10 processes recorded in `docs/training.md`.
+
+### BC-146 — Check every dataset and print a report before training on it (`scripts/` or `src/datagen.blood`) (#163)
+- **Priority:** `P1` | **Labels:** `testing`, `eval` | **Depends on:** `BC-143`
+- **Scope:**
+  - Replay every game and reject the file on an illegal move, a wrong result or a truncated record.
+  - Report: games, positions kept after filtering, duplicate rate, win/draw/loss split, White's score, game length, piece-count histogram, score histogram, and average result per score band.
+  - The last one catches the worst silent bug: if the result does not rise with the score, a sign is flipped.
+  - Keep data outside git, with a SHA-256 in the `BC-101` manifest.
+- **Acceptance Criteria:**
+  - Deliberately broken files (flipped scores, bad move, cut-off end) are each caught by a test.
+  - A report is saved next to every dataset used for a net.
+
+### BC-147 — Set up the bullet trainer in `trainer/` with a pinned version and a smoke test (#164)
+- **Priority:** `P1` | **Labels:** `toolchain`, `eval` | **Depends on:** `BC-143`
+- **Scope:**
+  - Small Rust crate that depends on `bullet_lib` (https://github.com/jw1912/bullet, MIT) at a fixed commit, starting from its `examples/simple.rs`.
+  - Needs Rust and the NVIDIA CUDA Toolkit, with `CUDA_PATH` set. Neither is installed on the dev PC yet. The GPU is an RTX 3060 with 12 GB.
+  - Trainer code stays out of the engine: the engine is still pure Blood and only reads the finished weights.
+  - Record training speed (positions/s) and GPU memory use, then use them to set the schedule in `BC-151`.
+- **Acceptance Criteria:**
+  - From a clean clone, documented steps build the trainer on Windows.
+  - Training on one small file lowers the loss, and writes `quantised.bin` with the expected size.
+  - The exact bullet commit is in `Cargo.lock` and `docs/training.md`.
+
+### BC-148 — Decide how the engine loads its weights, and add `EvalFile` (`src/nnue.blood`) (#165)
+- **Priority:** `P1` | **Labels:** `eval`, `architecture`, `blood-dx` | **Depends on:** `BC-041`
+- **Scope:**
+  - No file-embedding feature turned up in the Blood 0.0.27 docs. Two options to measure:
+    - Generate a `.blood` file with the weights as a `const` array. A 128-wide net has 98,689 numbers; a 102,400-entry literal is already known to compile in about 4 s. Wider nets may not.
+    - Read a file next to the exe at startup, which needs the `.Fs` capability.
+  - Whichever ships, add a UCI `EvalFile` option so two nets can be tested against each other without rebuilding.
+  - Check size, a header with the layer width, and a checksum. On a bad file, say so with `info string` and keep the classical evaluation.
+- **Acceptance Criteria:**
+  - Compile time, exe size and startup time recorded for widths 128 and 256.
+  - Missing, short and corrupt files never crash the engine.
+
+### BC-149 — Prove that Blood computes exactly what the trainer computes (`src/nnue.blood`) (#166)
+- **Priority:** `P1` | **Labels:** `eval`, `testing`, `blood-dx` | **Depends on:** `BC-147`, `BC-148`
+- **Scope:**
+  - Compare three versions on about 1,000 fixed positions: the reference integer code from bullet's example, a plain Blood version, and the SIMD version.
+  - Square and color mix-ups give a net that plays badly without any error, so test White to move, Black to move, and color-flipped twins.
+  - Integer limits with QA 255, QB 64, SCALE 400 and output weights up to 127:
+    - The sum for a 128-wide net peaks at 2,114,092,800, just inside `i32`. A 256-wide net can overflow it.
+    - Multiplying by SCALE afterwards can overflow `i32` even at width 128, and Blood traps on that in release builds. Use `i64` from the final sum on.
+  - SIMD is possible: a prototype using `std.simd.i16x16` `min`/`max`, `*` and `madd` matched plain code on 2,000 random inputs and on the worst case.
+- **Acceptance Criteria:**
+  - All three versions agree exactly on every position.
+  - A test with the largest possible weights does not trap.
+
+### BC-150 — Update the accumulators move by move, checked against a full rebuild (`src/nnue.blood` + `src/board.blood`) (#167)
+- **Priority:** `P1` | **Labels:** `eval`, `perf`, `testing` | **Depends on:** `BC-149`
+- **Scope:**
+  - Split out of `BC-066`, because this is where most NNUE bugs hide.
+  - Keep one accumulator pair per ply in the searcher, allocated once. `unmake_move` then only steps back.
+  - Handle captures, en passant (the captured pawn is not on the target square), castling (four changes), promotions and null moves (no change).
+  - Work out a position's accumulator only when its evaluation is needed.
+- **Acceptance Criteria:**
+  - Property test: after every move and unmove in random games, the updated accumulator equals a full rebuild.
+  - A `@budget(max_heap_allocs: 0)` test covers it.
+  - Nodes per second logged against the classical evaluation.
+
+### BC-151 — Train and ship net 1: `(768 -> 128)x2 -> 1` from our own games (#168)
+- **Priority:** `P1` | **Labels:** `eval`, `enhancement` | **Depends on:** `BC-144`, `BC-145`, `BC-146`, `BC-147`, `BC-150`
+- **Scope:**
+  - Start as small as possible. Bullet's docs warn that larger designs need more data and can lose strength at first.
+  - Data: 20 to 50 million positions after filtering, from the classical engine at 5,000 nodes per move.
+  - Settings: bullet's `simple` example (AdamW, batch 16,384, QA 255, QB 64, SCALE 400). Try result weights 0.25, 0.5 and 0.75.
+  - Hold back 5% of **games** (not positions) and stop when their loss stops improving. The example's full schedule shows about 4 billion positions, or 80 passes over 50 million.
+  - If it loses, check in this order: `BC-149` exactness, the dataset report, amount of data, then settings.
+- **Acceptance Criteria:**
+  - Net 1 beats the classical evaluation under the `BC-152` rules.
+  - Data manifest, trainer commit, settings and loss curve are saved, so the net can be rebuilt.
+
+### BC-152 — Set the rules for accepting a new net, and keep a net log (`docs/training.md`) (#169)
+- **Priority:** `P1` | **Labels:** `testing`, `documentation` | **Depends on:** `BC-057`, `BC-072`
+- **Scope:**
+  - Lower loss does not mean stronger play. Only games decide.
+  - Test each net twice against the current best: at fixed nodes (is the knowledge better?) and at `8+0.08` (is it still better at its real speed?). Only the second decides.
+  - Log every net, including rejected ones: SHA-256, dataset, settings, loss, both results, nodes per second.
+  - A new net changes the `bench` number, so update it in the same commit.
+- **Acceptance Criteria:**
+  - One command tests two nets with the same exe through `EvalFile`.
+  - The log has an entry for the classical baseline and for each net tried.
+
+### BC-153 — Keep evaluation scores on one scale when the net changes (`src/nnue.blood` + `src/search.blood`) (#170)
+- **Priority:** `P2` | **Labels:** `eval`, `search` | **Depends on:** `BC-151`
+- **Scope:**
+  - Pruning margins are in centipawns. A net whose scores run 30% larger silently changes every one of them, so a good net can look bad.
+  - For each new net, measure its scores against the old net on a fixed set of positions and store one scale factor with the net.
+  - Clamp the result inside the mate range (`score.MATE_BOUND`).
+  - Retune search margins (`BC-090`, #90) only after a net is accepted.
+- **Acceptance Criteria:**
+  - The average absolute score on the fixed positions stays within 5% between nets.
+  - A test shows that no net output can be mistaken for a mate score.
+
+### BC-154 — Train later nets from the net's own games, changing one thing at a time (#171)
+- **Priority:** `P2` | **Labels:** `eval`, `enhancement`, `testing` | **Depends on:** `BC-151`, `BC-152`
+- **Scope:**
+  - Loop: best net plays new games, train on them, test, repeat. This is how the policy in `BC-101` is carried out.
+  - For each round compare: new data only, or new plus the previous round.
+  - Then test one change per run, in this order: more data, result weight, width 256, output buckets by piece count, mirrored king, width 512. Threat inputs (`BC-099`, #99) come last.
+  - Stop widening when the fixed-node result improves but the timed result does not.
+- **Acceptance Criteria:**
+  - At least two rounds finished and logged.
+  - Each accepted change has its own test result.
 
 ---
 

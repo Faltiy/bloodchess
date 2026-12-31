@@ -8,7 +8,7 @@ A club-level UCI chess engine built from scratch in [Blood](https://github.com/a
 
 `bloodchess` explores building a fast, correct, zero-allocation classical chess engine using Blood's compile-time ownership (no GC, no lifetimes), hardware bit-manipulation intrinsics (`std/bits.blood`), typed effects (`needs` / `provide`), and built-in profiling/budget tools.
 
-See [`docs/writeup.md`](docs/writeup.md) for the full design document, architecture diagram, Blood-specific tradeoffs, testing strategy, and roadmap, and [`docs/issues.md`](docs/issues.md) for the complete 141-issue engineering backlog (`BC-001`–`BC-141`).
+See [`docs/writeup.md`](docs/writeup.md) for the full design document, architecture diagram, Blood-specific tradeoffs, testing strategy, and roadmap, and [`docs/issues.md`](docs/issues.md) for the complete 154-issue engineering backlog (`BC-001`–`BC-154`), and [`docs/training.md`](docs/training.md) for how the evaluation will be trained.
 
 ## Planned Features
 
