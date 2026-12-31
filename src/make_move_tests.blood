@@ -216,6 +216,33 @@ priv fn random_move(b: Board, mut t: std.Tape) -> Move {
     MOVE_NONE
 }
 
+/// `king_threats` the slow way: take each piece off the board and see what it uncovers.
+priv fn slow_threats(b: Board, color: Color) -> KingThreats {
+    let king = b.king_square(color)
+    let enemy = b.color_mask(color.flip())
+    let checkers = b.attackers_to(king, b.occupied) & enemy
+    let t = KingThreats { checkers, blockers: 0, pinners: 0 }
+    let left = b.occupied ^ bitboard.of(king)
+    while left != 0 {
+        let piece = bitboard.of(bitboard.pop_lsb(mut left))
+        let uncovered = b.attackers_to(king, b.occupied ^ piece) & enemy & ~checkers
+        if uncovered != 0 {
+            t.blockers |= piece
+            t.pinners |= uncovered
+        }
+    }
+    t
+}
+
+test "king threats" {
+    // The bishop, the rook and one queen each look through a single piece. The other queen checks.
+    let b = Board.from_fen("4r1k1/8/8/b7/4n3/2N5/8/q2QK2q w - - 0 1")?
+    let t = b.king_threats(Color.White)
+    assert t.checkers == bitboard.of(sq("h1"))
+    assert t.blockers == bitboard.of(sq("c3")) | bitboard.of(sq("d1")) | bitboard.of(sq("e4"))
+    assert t.pinners == bitboard.of(sq("a5")) | bitboard.of(sq("a1")) | bitboard.of(sq("e8"))
+}
+
 test "random games stay consistent and undo exactly" (seed: u64, mut t: std.Tape) {
     let starts = [
         "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1",
@@ -238,6 +265,7 @@ test "random games stay consistent and undo exactly" (seed: u64, mut t: std.Tape
             continue
         }
         assert b.broken_invariant() == Option.None
+        for color in [Color.White, Color.Black] { assert b.king_threats(color) == slow_threats(b, color) }
         moves.push(m)
         fens.push(fen)
     }

@@ -146,18 +146,22 @@ pub fn Board.compute_pawn_hash(b: Board) -> u64 {
 pub fn Board.ep_capturable(b: Board) -> bool {
     if b.ep_square.is_none() { return false }
     let us = b.side
-    let target = bitboard.of(b.ep_square)
-    let captured = if us == Color.White { bitboard.south(target) } else { bitboard.north(target) }
     // Our pawns that attack the square stand where an enemy pawn on it would attack.
     let from = attacks.pawn(us.flip(), b.ep_square) & b.pieces_of(us, PieceType.Pawn)
-    while from != 0 {
-        let pawn = bitboard.of(bitboard.pop_lsb(mut from))
-        // Two pawns leave the capturing pawn's rank at once, so look at the board afterwards.
-        let after = b.occupied ^ pawn ^ captured | target
-        let checkers = b.attackers_to(b.king_square(us), after) & b.color_mask(us.flip())
-        if checkers & ~captured == 0 { return true }
-    }
+    while from != 0 { if b.ep_is_safe(bitboard.pop_lsb(mut from)) { return true } }
     false
+}
+
+/// Whether taking en passant with the pawn on `from`, which must attack the en passant square,
+/// keeps our king out of check.
+pub fn Board.ep_is_safe(b: Board, from: Square) -> bool requires !b.ep_square.is_none() {
+    let us = b.side
+    let target = bitboard.of(b.ep_square)
+    let captured = if us == Color.White { bitboard.south(target) } else { bitboard.north(target) }
+    // Two pawns leave the capturing pawn's rank at once, so look at the board afterwards.
+    let after = b.occupied ^ bitboard.of(from) ^ captured | target
+    let checkers = b.attackers_to(b.king_square(us), after) & b.color_mask(us.flip())
+    checkers & ~captured == 0
 }
 
 /// Every piece of either color that attacks `s` when the squares in `occ` are occupied. Pass
@@ -195,6 +199,46 @@ pub fn Board.is_attacked(b: Board, s: Square, by: Color) -> bool {
 
 pub fn Board.in_check(b: Board, color: Color) -> bool {
     b.is_attacked(b.king_square(color), color.flip())
+}
+
+/// What bears on one side's king.
+@derive(Copy, Eq, Show)
+pub struct KingThreats {
+    /// Enemy pieces giving check.
+    pub checkers: u64
+    /// Pieces of either color that alone stand between the king and an enemy slider. The
+    /// king's own are pinned; the enemy's would discover a check by moving away.
+    pub blockers: u64
+    /// The sliders behind those blockers.
+    pub pinners: u64
+}
+
+/// Computed when asked for and not kept in the history: most positions a search or perft
+/// reaches never need it, and then neither making nor undoing a move pays for it.
+pub fn Board.king_threats(b: Board, color: Color) -> KingThreats {
+    let king = b.king_square(color)
+    let them = color.flip()
+    let queens = b.pieces_of(them, PieceType.Queen)
+    // Enemy sliders that would reach the king on an empty board.
+    let snipers = attacks.rook(king, 0) & (b.pieces_of(them, PieceType.Rook) | queens)
+        | attacks.bishop(king, 0) & (b.pieces_of(them, PieceType.Bishop) | queens)
+    let t = KingThreats {
+        checkers: attacks.pawn(color, king) & b.pieces_of(them, PieceType.Pawn)
+            | attacks.knight(king) & b.pieces_of(them, PieceType.Knight)
+        blockers: 0
+        pinners: 0
+    }
+    while snipers != 0 {
+        let sniper = bitboard.pop_lsb(mut snipers)
+        let shield = attacks.between(king, sniper) & b.occupied
+        if shield == 0 {
+            t.checkers |= bitboard.of(sniper)
+        } else if std.u64.clear_lowest(shield) == 0 {
+            t.blockers |= shield
+            t.pinners |= bitboard.of(sniper)
+        }
+    }
+    t
 }
 
 // Making and undoing moves

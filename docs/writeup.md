@@ -103,6 +103,7 @@ flowchart LR
 
 ### 4.2 Sliding Piece Attacks
 - **Plain magic bitboards** using `@overflow(wrap)` multiplication and shift. The 128 magic numbers are embedded; `scripts/find_magics.blood` reproduces them from a fixed seed.
+- **King threats are computed on demand, not stored per ply.** `Board.king_threats` finds checkers, pinned pieces and pinners in one pass. Keeping them in the undo history would charge every move made, including the many whose position never needs them.
 - **Tables are computed `const`s.** Blood has no mutable globals, but it can run a function at compile time (`const T: [u64; 64] = build()`). All attack tables work this way, so there is no startup work, no table argument to pass through board, movegen and search, and no heap use. The rook table needs `@budget(max_steps: 400_000_000)` because the default limit is 50 million steps.
   - Measured on 2026-12-30: a build with an empty Blood database takes about 6 s, the exe grows to about 1 MB, and startup time does not measurably change. A 102,400-entry literal also compiles (about 4 s), but would need a very large source file.
   - `blood profile --alloc` cannot count run-time allocations on Windows, so a `@budget(max_heap_allocs: 0)` test covers that.
@@ -203,3 +204,4 @@ Record one row per measured change, on an idle machine, with the exact build fla
 | Milestone | Date | Commit | Build flags | CPU | `startpos` perft(6) NPS | Kiwipete perft(5) NPS | Search NPS | SPRT Elo | Notes |
 |---|---|---|---|---|---|---|---|---|---|
 | M1 move generator | 2026-12-30 | BC-026 | `blood test --release` (-O3) | Ryzen 5 5600X, 1 thread | 22.9 M | 19.5 M | — | — | Pseudo-legal moves, each played and undone; no bulk counting. Median of 3; other programs were running. |
+| Legal generation | 2026-12-30 | BC-070 | `blood build` | Ryzen 5 5600X, 1 thread | — | — | — | — | Only legal moves are generated, from the checkers and pinned pieces. Against a build of the commit before, alternating runs, best of 9: 1.35x as fast on `startpos` perft(5), 1.30x on Kiwipete perft(4), 1.47x on position 6 perft(4). Other programs were running, so only the ratios mean anything. |

@@ -61,7 +61,7 @@ test "the winning side does not repeat a third time" {
     provide { std.sys.Clock.Fixed, Control.Quiet } {
         let b = board.Board.from_fen("4k3/8/8/8/8/8/8/Q3K3 w - - 0 1")?
         for text in "e1d1 e8d8 d1e1 d8e8 e1d1 e8d8 d1e1 d8e8".split(" ") {
-            b.make_move(movegen.parse_uci(mut b, text)?)
+            b.make_move(movegen.parse_uci(b, text)?)
         }
         let s = Searcher.new(1)
         let found = s.run(mut b, Limits { depth: 3 })
@@ -128,7 +128,7 @@ test "each depth is reported with a line of legal moves" {
                 let words = lines[i].split(" ")
                 assert words[0] == "${i + 1}:" && words.len() >= i + 2
                 let b = board.Board.from_fen(fen)?
-                for w in 1..words.len() { b.make_move(movegen.parse_uci(mut b, words[w])?) }
+                for w in 1..words.len() { b.make_move(movegen.parse_uci(b, words[w])?) }
             }
             assert lines[3].split(" ")[1] == found.best.to_uci()
         }
@@ -144,7 +144,7 @@ test "stopping anywhere gives a legal move and an intact board" {
         while nodes < 40_000 {
             let found = s.run(mut b, Limits { nodes })
             assert found.nodes == nodes
-            assert movegen.parse_uci(mut b, found.best.to_uci())? == found.best
+            assert movegen.parse_uci(b, found.best.to_uci())? == found.best
             assert b.hash == hash && b.history_len == 0 && b.broken_invariant() == Option.None
             nodes = nodes * 3 / 2 + 1
         }
@@ -214,7 +214,7 @@ priv fn poison(mut s: Searcher, mut b: board.Board, depth: u64, mut t: std.Tape)
     s.table.store(b.hash, m, t.pick(58_001).to_i32() - 29_000, t.pick(128), bound, 0)
     if depth == 0 { return }
     let list = MoveList.new()
-    movegen.legal(mut b, mut list)
+    movegen.legal(b, mut list)
     for i in 0..list.len() {
         b.make_move(list.at(i))
         poison(mut s, mut b, depth - 1, mut t)
@@ -231,9 +231,9 @@ test "colliding hashes never lead to an illegal move" (seed: u64, mut t: std.Tap
         s.table.new_search()
         poison(mut s, mut b, 1, mut t)
         let found = s.run(mut b, Limits { depth: 2 })
-        assert movegen.parse_uci(mut b, found.best.to_uci())? == found.best
+        assert movegen.parse_uci(b, found.best.to_uci())? == found.best
         assert b.to_fen() == fen && b.broken_invariant() == Option.None
-        for i in 0..s.line.len() { b.make_move(movegen.parse_uci(mut b, s.line[i].to_uci())?) }
+        for i in 0..s.line.len() { b.make_move(movegen.parse_uci(b, s.line[i].to_uci())?) }
     }
 }
 
@@ -241,7 +241,7 @@ test "searchmoves does not leave a false result behind" {
     provide { std.sys.Clock.Fixed, Control.Quiet } {
         let s = Searcher.new(1)
         let b = board.Board.from_fen("4k3/8/8/3q4/4P3/8/8/4K3 w - - 0 1")?
-        s.only.push(movegen.parse_uci(mut b, "e1e2")?)
+        s.only.push(movegen.parse_uci(b, "e1e2")?)
         let _ = s.run(mut b, Limits { depth: 3 })
         assert s.table.probe(b.hash).is_none()
     }
