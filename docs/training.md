@@ -42,6 +42,21 @@ Steps 5 and 6 need only a small test file, so they can run alongside steps 1 to 
 
 A Blood prototype of the SIMD output layer (`std.simd.i16x16`) matched plain code on 2,000 random inputs and on the worst case. Its speed has not been measured.
 
+## Making a dataset
+
+```powershell
+.\bloodchess.exe datagen games.vf --seed 1 --games 10000
+```
+
+- **Stopping and continuing:** stop it at any time. The same command goes on after the last complete game, and the finished file is the same as from a run without a break. `--games` counts the whole file.
+- **Several processes:** give each its own file and seed. All seeds and numbers of games must be written down for the manifest (#101).
+- **A rebuilt engine** with a different search or evaluation cannot continue an old file, and says so. Start a new one.
+- **Openings:** 8 to 12 random moves. An opening is dropped if the first search scores it beyond 300 centipawns.
+- **End of a game:** by the rules, or early when the result is clear. That means a score of at least 1,500 for the same side 6 moves in a row, or, from move 40, scores within 10 of zero 12 moves in a row. Moves of both sides count.
+- **All positions are stored**, including noisy ones. The format needs every move, and the trainer's filter skips captures and checks.
+
+`--nodes` changes the 5,000 nodes per move.
+
 ## Checking a dataset
 
 ```powershell
