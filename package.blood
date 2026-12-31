@@ -1,8 +1,9 @@
 /// `bloodchess`: club-level UCI chess engine built from scratch in Blood.
+/// The version is `ENGINE_VERSION` in `src/main.blood`; do not repeat it here.
 Package {
     name: "bloodchess"
     src: "src"
     entry: "main"
-    caps: [.Stdio, .Clock, .Process, .Scheduler]
+    caps: [.Stdio, .Clock, .Process, .Scheduler, .Env]
     test_caps: [.Stdio, .Clock, .Process, .Scheduler]
 }

@@ -23,8 +23,31 @@ test "engine is silent without input" {
 
 test "handshake" {
     provide { FakeGui } {
-        let want = "id name bloodchess 0.0.1\nid author Faltiy\noption name Hash type spin default 16 min 1 max 1024\noption name Clear Hash type button\noption name Move Overhead type spin default 30 min 0 max 5000\nuciok\nreadyok\n"
+        let want = "id name bloodchess $ENGINE_VERSION\nid author Faltiy\noption name Hash type spin default 16 min 1 max 1024\noption name Clear Hash type button\noption name Move Overhead type spin default 30 min 0 max 5000\nuciok\nreadyok\n"
         assert reply_to("uci\nisready\nquit\n")? == want
+    }
+}
+
+test "--version prints one line and does not read commands" {
+    provide { FakeGui } {
+        std.sys.Stdio.Capture.feed_text("uci\n")
+        assert start(["--version"]) == 0
+        assert std.sys.Stdio.Capture.stdout_text()? == "bloodchess $ENGINE_VERSION\n"
+    }
+    for args in [Vec.new<str>(), ["--unknown"]] {
+        provide { FakeGui } {
+            std.sys.Stdio.Capture.feed_text("isready\n")
+            assert start(args) == 0
+            assert std.sys.Stdio.Capture.stdout_text()? == "readyok\n"
+        }
+    }
+}
+
+test "odd but valid setoption lines, the first one after a byte order mark" {
+    provide { FakeGui } {
+        let input = "\u{FEFF}setoption  name\thash   value  2\nsetoption name CLEAR   hash\nsetoption name Hash value \nsetoption name Move Overhead value\nsetoption name Hash value <empty>\nisready\ngo depth 1\n"
+        let reply = reply_to(input)?
+        assert reply.starts_with("readyok\n") && reply.contains("bestmove ")
     }
 }
 
@@ -116,6 +139,13 @@ test "bad positions are reported and leave a usable board" {
         let reply = reply_to("position startpos moves e2e4 e2e4 e7e5\nd\nposition\nposition fen\nposition x\n")?
         assert reply.contains("info string stopped before move e2e4: MoveError.Illegal\n")
         assert reply.contains(" b KQkq e3 0 1\n")
+    }
+    // The moves after a bad one are not played, even if they would be legal.
+    provide { FakeGui } {
+        let reply = reply_to("position startpos moves e2e4 BADMOVE e7e5\nd\nisready\n")?
+        assert reply.starts_with("info string stopped before move BADMOVE: MoveError.Malformed\n")
+        assert reply.contains("Fen: rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq e3 0 1\n")
+        assert reply.ends_with("readyok\n")
     }
 }
 
