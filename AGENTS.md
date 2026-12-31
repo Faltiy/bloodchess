@@ -41,6 +41,6 @@ blood check
 blood lint
 blood build main -o bloodchess.exe
 ```
-After changing `src/link.blood`, `src/main.blood` or how a search stops, also run `python scripts/shutdown_test.py` on the built engine. CI runs it on Linux.
+After changing `src/link.blood`, `src/main.blood` or how a search stops, also run `python scripts/shutdown_test.py` and `python scripts/uci_fuzz.py` on the built engine. After changing `src/uci.blood`, run the second. CI runs both on Linux.
 
 `ENGINE_VERSION` in `src/main.blood` is the only place the version is written. Read it elsewhere with `bloodchess.exe --version`.
