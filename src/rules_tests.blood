@@ -1,0 +1,96 @@
+namespace rules
+
+priv fn outcome_of(fen: str) -> Outcome fails { board.FenError } {
+    let b = board.Board.from_fen(fen)?
+    outcome(mut b)
+}
+
+priv fn play(mut b: board.Board, moves: str) fails { movegen.MoveError } {
+    for text in moves.split(" ") {
+        let m = movegen.parse_uci(mut b, text)?
+        b.make_move(m)
+    }
+}
+
+test "mate, stalemate and an ongoing game" {
+    assert outcome_of("rnb1kbnr/pppp1ppp/8/4p3/6Pq/5P2/PPPPP2P/RNBQKBNR w KQkq - 1 3")? == Outcome.Checkmate
+    assert outcome_of("7k/5K2/6Q1/8/8/8/8/8 b - - 0 1")? == Outcome.Stalemate
+    assert outcome(mut board.Board.startpos()) == Outcome.Ongoing
+}
+
+test "the 50-move rule starts at 100 plies and yields to mate" {
+    assert outcome_of("4k3/8/8/8/8/8/8/R3K3 w - - 99 90")? == Outcome.Ongoing
+    assert outcome_of("4k3/8/8/8/8/8/8/R3K3 w - - 100 90")? == Outcome.FiftyMoves
+    assert outcome_of("4k3/8/8/8/8/8/8/R3K3 b - - 150 90")? == Outcome.FiftyMoves
+    assert outcome_of("R3k3/8/4K3/8/8/8/8/8 b - - 100 90")? == Outcome.Checkmate
+    assert outcome_of("7k/5K2/6Q1/8/8/8/8/8 b - - 100 90")? == Outcome.Stalemate
+}
+
+test "a game is drawn at the third occurrence, not the second" {
+    let b = board.Board.startpos()
+    let round = "g1f3 g8f6 f3g1 f6g8"
+    play(mut b, round)?
+    assert outcome(mut b) == Outcome.Ongoing
+    play(mut b, "g1f3 g8f6 f3g1")?
+    assert outcome(mut b) == Outcome.Ongoing
+    play(mut b, "f6g8")?
+    assert outcome(mut b) == Outcome.Repetition
+}
+
+test "in a search one repeat after the root is enough" {
+    let b = board.Board.startpos()
+    play(mut b, "g1f3 g8f6 f3g1 f6g8")?
+    // The first occurrence is 4 plies back: before the root, the root itself, then after it.
+    assert !is_repetition(b, 0) && !is_repetition(b, 3) && !is_repetition(b, 4)
+    assert is_repetition(b, 5)
+}
+
+test "lost castling rights and usable en passant make a position new" {
+    let b = board.Board.from_fen("r3k2r/8/8/8/8/8/8/R3K2R w KQkq - 0 1")?
+    play(mut b, "e1e2 e8e7 e2e1 e7e8 e1e2 e8e7 e2e1 e7e8")?
+    // The start had castling rights, so this is only the second time without them.
+    assert outcome(mut b) == Outcome.Ongoing
+    play(mut b, "e1e2 e8e7 e2e1 e7e8")?
+    assert outcome(mut b) == Outcome.Repetition
+
+    // White could take en passant the first time only.
+    let ep = board.Board.from_fen("4k3/3p4/8/4P3/8/8/8/4K3 b - - 0 1")?
+    play(mut ep, "d7d5 e1e2 e8e7 e2e1 e7e8 e1e2 e8e7 e2e1 e7e8")?
+    assert outcome(mut ep) == Outcome.Ongoing
+    play(mut ep, "e1e2 e8e7 e2e1 e7e8")?
+    assert outcome(mut ep) == Outcome.Repetition
+}
+
+test "repetitions are not sought across a pass or lost in a compacted history" {
+    let b = board.Board.startpos()
+    let hash = b.hash
+    for _ in 0..4 { b.make_null_move() }
+    // The same position four plies back, but only by passing.
+    assert b.hash == hash && b.history[0].hash == hash && !is_repetition(b, 100)
+
+    let long = board.Board.startpos()
+    for _ in 0..40 { play(mut long, "g1f3 g8f6 f3g1 f6g8")? }
+    long.compact_history()
+    assert long.history_len == 100 && long.halfmove_clock == 160 && is_repetition(long, 0)
+}
+
+test "insufficient material" {
+    for fen in [
+        "4k3/8/8/8/8/8/8/4K3 w - - 0 1",
+        "4k3/8/8/8/8/8/8/4KN2 w - - 0 1",
+        "4kb2/8/8/8/8/8/8/4K3 w - - 0 1",
+        // Bishops on c1 and f8 are both on dark squares.
+        "4kb2/8/8/8/8/8/8/2B1K3 w - - 0 1",
+        "4k3/8/8/8/8/4B3/8/2B1K3 w - - 0 1",
+    ] { assert outcome_of(fen)? == Outcome.InsufficientMaterial }
+    for fen in [
+        "2b1k3/8/8/8/8/8/8/2B1K3 w - - 0 1",
+        "4k3/8/8/8/8/8/8/2B1KB2 w - - 0 1",
+        "4k3/8/8/8/8/8/8/1N2K1N1 w - - 0 1",
+        "4kn2/8/8/8/8/8/8/4KN2 w - - 0 1",
+        "4kb2/8/8/8/8/8/8/4KN2 w - - 0 1",
+        "4k3/8/8/8/8/8/4P3/4K3 w - - 0 1",
+        "4k3/8/8/8/8/8/8/R3K3 w - - 0 1",
+        "3qk3/8/8/8/8/8/8/4K3 w - - 0 1",
+    ] { assert outcome_of(fen)? == Outcome.Ongoing }
+}

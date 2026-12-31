@@ -1,0 +1,66 @@
+// When a game is over: no legal moves, or one of the draw rules.
+
+namespace rules
+
+@derive(Copy, Eq, Show)
+pub enum Outcome {
+    Ongoing
+    /// The side to move has lost.
+    Checkmate
+    Stalemate
+    FiftyMoves
+    /// The same position for the third time.
+    Repetition
+    InsufficientMaterial
+}
+
+/// The state of a real game. Mate and stalemate come first: a mating move on the hundredth
+/// ply without a capture or pawn move still wins.
+pub fn outcome(mut b: board.Board) -> Outcome {
+    if !movegen.has_legal_move(mut b) {
+        return if b.in_check(b.side) { Outcome.Checkmate } else { Outcome.Stalemate }
+    }
+    if is_insufficient_material(b) { return .InsufficientMaterial }
+    if b.halfmove_clock >= 100 { return .FiftyMoves }
+    if is_repetition(b, 0) { return .Repetition }
+    .Ongoing
+}
+
+/// Whether to score the position as a repetition draw, `ply` moves into a search.
+///
+/// One earlier occurrence is enough if it came after the root: whoever steered back here can
+/// do it again. Occurrences at the root or before it need two, as in a real game, because the
+/// opponent may not have wanted the first. Use `ply` 0 outside a search.
+pub fn is_repetition(b: board.Board, ply: u64) -> bool {
+    // A capture, pawn move or null move restarts the clock, and nothing repeats across those.
+    let limit = std.num.min(b.halfmove_clock.to_u64(), b.history_len)
+    let earlier: u64 = 0
+    // Two plies back differs by one move of each side, so four is the shortest way round.
+    let back: u64 = 4
+    while back <= limit {
+        if b.history[b.history_len - back].hash == b.hash {
+            if back < ply { return true }
+            earlier += 1
+            if earlier == 2 { return true }
+        }
+        back += 2
+    }
+    false
+}
+
+/// Whether no sequence of moves can mate: bare kings, one knight or bishop in all, or any
+/// number of bishops that all stand on one color. Two knights can mate if helped, so that is
+/// not a draw here.
+pub fn is_insufficient_material(b: board.Board) -> bool {
+    let bishops: u64 = 0
+    let knights: u64 = 0
+    for color in [Color.White, Color.Black] {
+        let strong = b.pieces_of(color, PieceType.Pawn) | b.pieces_of(color, PieceType.Rook)
+            | b.pieces_of(color, PieceType.Queen)
+        if strong != 0 { return false }
+        bishops |= b.pieces_of(color, PieceType.Bishop)
+        knights |= b.pieces_of(color, PieceType.Knight)
+    }
+    if knights != 0 { return bishops == 0 && knights.popcount() == 1 }
+    bishops & bitboard.DARK_SQUARES == 0 || bishops & bitboard.LIGHT_SQUARES == 0
+}
