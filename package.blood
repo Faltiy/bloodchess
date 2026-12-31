@@ -2,7 +2,7 @@
 Package {
     name: "bloodchess"
     src: "src"
-    entry: "bloodchess.main"
+    entry: "main"
     caps: [.Stdio, .Clock]
     test_caps: [.Stdio, .Clock]
 }

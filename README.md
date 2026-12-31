@@ -27,8 +27,16 @@ Requires Blood `v0.0.27` (Windows `x86_64-pc-windows-msvc` requires Clang 16+, `
 blood test
 blood check
 blood lint
-blood build bloodchess.main -o bloodchess.exe
+blood build main -o bloodchess.exe
 ```
+
+Or run all four at once, with the MSVC libraries located for you:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts/verify.ps1
+```
+
+If linking fails with `could not open 'msvcrt.lib'`, see [Windows setup notes](docs/writeup.md#51-windows-setup-notes).
 
 ## License
 

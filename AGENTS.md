@@ -18,9 +18,10 @@ Club-level UCI chess engine written from scratch in **Blood** (`v0.0.27`).
 - Prefer plain magic bitboards over `pdep`/`pext`.
 
 ## Verification Gate
+Run `scripts/verify.ps1`, which locates the MSVC libraries and runs these four in parallel:
 ```powershell
 blood test
 blood check
 blood lint
-blood build bloodchess.main -o bloodchess.exe
+blood build main -o bloodchess.exe
 ```

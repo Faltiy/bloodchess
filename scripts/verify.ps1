@@ -1,0 +1,71 @@
+# Runs the full verification gate: check, lint, test and build, all at once.
+# Usage: powershell -ExecutionPolicy Bypass -File scripts/verify.ps1
+#
+# Clang does not always find the MSVC libraries by itself (the link step then
+# fails with "could not open 'msvcrt.lib'"). When VCToolsInstallDir is unset,
+# this script finds them with vswhere and sets it for this process only.
+
+$ErrorActionPreference = 'Stop'
+$root = Split-Path -Parent $PSScriptRoot
+
+function Find-VCTools {
+    $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
+    if (-not (Test-Path $vswhere)) { return $null }
+    $installs = & $vswhere -products '*' -sort -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+    foreach ($install in $installs) {
+        $versionFile = Join-Path $install 'VC\Auxiliary\Build\Microsoft.VCToolsVersion.default.txt'
+        if (-not (Test-Path $versionFile)) { continue }
+        $version = (Get-Content $versionFile -TotalCount 1).Trim()
+        $tools = Join-Path $install "VC\Tools\MSVC\$version"
+        if (Test-Path (Join-Path $tools 'lib\x64\msvcrt.lib')) { return "$tools\" }
+    }
+    return $null
+}
+
+if (-not $env:VCToolsInstallDir) {
+    $tools = Find-VCTools
+    if ($tools) {
+        $env:VCToolsInstallDir = $tools
+    } else {
+        Write-Warning 'No MSVC C++ libraries found. Install the Visual Studio "Desktop development with C++" workload.'
+    }
+}
+
+Write-Host (& blood --version)
+Write-Host "VCToolsInstallDir = $env:VCToolsInstallDir"
+
+$steps = @(
+    @{ Name = 'check'; Args = 'check' }
+    @{ Name = 'lint';  Args = 'lint' }
+    @{ Name = 'test';  Args = 'test' }
+    @{ Name = 'build'; Args = 'build main -o bloodchess.exe' }
+)
+
+$logs = Join-Path ([IO.Path]::GetTempPath()) "bloodchess-verify-$PID"
+New-Item -ItemType Directory -Path $logs | Out-Null
+$failed = @()
+try {
+    foreach ($step in $steps) {
+        $step.Out = Join-Path $logs "$($step.Name).out"
+        $step.Err = Join-Path $logs "$($step.Name).err"
+        $step.Process = Start-Process blood -ArgumentList $step.Args -WorkingDirectory $root -NoNewWindow -PassThru `
+            -RedirectStandardOutput $step.Out -RedirectStandardError $step.Err
+        # Windows PowerShell only reports ExitCode if the handle was read while the process was open.
+        $null = $step.Process.Handle
+    }
+    foreach ($step in $steps) {
+        $step.Process.WaitForExit()
+        $code = $step.Process.ExitCode
+        Write-Host "`n== blood $($step.Args) (exit $code)"
+        Get-Content $step.Out, $step.Err | Write-Host
+        if ($code -ne 0) { $failed += $step.Name }
+    }
+} finally {
+    Remove-Item -Recurse -Force $logs
+}
+
+if ($failed) {
+    Write-Host "`nFAILED: $($failed -join ', ')"
+    exit 1
+}
+Write-Host "`nAll checks passed."
