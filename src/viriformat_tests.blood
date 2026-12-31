@@ -1,0 +1,203 @@
+namespace viriformat
+
+priv fn hex(text: str) -> std.bytes.Bytes fails { std.Malformed } {
+    let out = std.bytes.Bytes.new()
+    let _ = out.push_hex_decoded(text.replace(" ", ""))?
+    out
+}
+
+/// The specification's example: 1. e4 e5 2. Qh5 Ke7 3. Qxe5#, won by White.
+/// `mate` is how the last two scores, both mates, are written.
+priv fn example(mate: str) -> std.bytes.Bytes fails { std.Malformed } {
+    let start = "ffff00000000ffff 16422561000000008888888 89ecaade9 40 00 0100 0000 02 00"
+    hex("$start 0c070a00 34091400 c309e2ff 3c0d$mate 2709$mate 00000000")?
+}
+
+/// A game that must be there.
+priv fn next(data: [u8], mut at: u64) -> Game fails { ReadError } {
+    let .Some(g) = read_game(data, mut at)? else { fail .Truncated }
+    g
+}
+
+priv fn play(mut b: board.Board, mut r: Recorder, text: str, value: i32) fails { movegen.MoveError } {
+    let m = movegen.parse_uci(b, text)?
+    r.add(b.side, m, value)
+    b.make_move(m)
+}
+
+test "writes the specification's example byte for byte" {
+    let b = board.Board.startpos()
+    let r = Recorder.new(b)
+    // Scores as our search gives them: from the mover's side, with mates near `score.MATE`.
+    play(mut b, mut r, "e2e4", 10)?
+    play(mut b, mut r, "e7e5", -20)?
+    play(mut b, mut r, "d1h5", -30)?
+    play(mut b, mut r, "e8e7", 2 - score.MATE)?
+    play(mut b, mut r, "h5e5", score.MATE - 1)?
+    let out = std.bytes.Bytes.new()
+    Recorder.finish(move r, .WhiteWins, mut out)
+    // The example stores mates as 32767 and we store 32000, which is 7d00 in hexadecimal.
+    assert std.slice.eq(out, example("007d")?)
+}
+
+test "reads the specification's example" {
+    let data = example("ff7f")?
+    let at: u64 = 0
+    let g = next(data, mut at)?
+    assert g.start.to_fen() == board.Board.startpos().to_fen()
+    assert g.outcome == Outcome.WhiteWins
+    let text = ""
+    for s in g.steps { text.push("${s.played.to_uci()} ${s.score} ") }
+    std.test.assert_eq("moves", text, "e2e4 10 e7e5 20 d1h5 -30 e8e7 32767 h5e5 32767 ")
+    assert at == data.len()
+    assert read_game(data, mut at)?.is_none()
+}
+
+/// The two bytes of a legal move, as a number.
+priv fn raw(fen: str, text: str) -> u16 fails { board.FenError, movegen.MoveError } {
+    raw_move(movegen.parse_uci(board.Board.from_fen(fen)?, text)?)
+}
+
+test "special moves use the file's own codes" {
+    let castle = "r3k2r/8/8/8/8/8/8/R3K2R w KQkq - 0 1"
+    // King e1 (4) to the rook on h1 (7) or a1 (0), kind 2 in the top two bits.
+    assert raw(castle, "e1g1")? == 4 | 7 << 6 | 0x8000
+    assert raw(castle, "e1c1")? == 4 | 0x8000
+    let black = "r3k2r/8/8/8/8/8/8/R3K2R b KQkq - 0 1"
+    assert raw(black, "e8g8")? == 60 | 63 << 6 | 0x8000
+    assert raw(black, "e8c8")? == 60 | 56 << 6 | 0x8000
+    assert raw("4k3/8/8/3pP3/8/8/8/4K3 w - d6 0 5", "e5d6")? == 36 | 43 << 6 | 0x4000
+    let promote = "r3k3/1P6/8/8/8/8/8/4K3 w - - 0 1"
+    assert raw(promote, "b7b8n")? == 49 | 57 << 6 | 0xC000
+    assert raw(promote, "b7b8b")? == 49 | 57 << 6 | 0xD000
+    assert raw(promote, "b7b8r")? == 49 | 57 << 6 | 0xE000
+    assert raw(promote, "b7a8q")? == 49 | 56 << 6 | 0xF000
+}
+
+test "scores are stored from White's side, and mates stand apart" {
+    let b = board.Board.from_fen("4k3/8/8/8/8/8/8/4K2R b - - 0 1")?
+    let m = movegen.parse_uci(b, "e8e7")?
+    for (side, value, want) in [
+        (Color.White, 150i32, 150i16), (Color.Black, 150i32, -150i16), (Color.Black, -150i32, 150i16),
+        (Color.White, score.MATE - 3, 32_000i16), (Color.Black, score.MATE - 3, -32_000i16),
+        (Color.Black, 3 - score.MATE, 32_000i16), (Color.White, score.MATE_BOUND, 28_000i16),
+    ] {
+        let r = Recorder.new(b)
+        r.add(side, m, value)
+        assert std.bytes.load_i16_le(r.bytes, 34) == want
+    }
+}
+
+test "start positions survive, whatever their state" {
+    for fen in [
+        "r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w Kq - 3 40"
+        "r3k2r/8/8/8/8/8/8/R3K2R b Qk - 99 300"
+        "4k3/8/8/8/3Pp3/8/8/4K3 b - d3 0 5"
+        "8/8/8/8/8/k7/8/K6R w - - 0 1"
+    ] {
+        let out = std.bytes.Bytes.new()
+        Recorder.finish(Recorder.new(board.Board.from_fen(fen)?), .Draw, mut out)
+        assert out.len() == 36
+        let at: u64 = 0
+        let g = next(out, mut at)?
+        std.test.assert_eq("position", g.start.to_fen(), fen)
+        assert g.outcome == Outcome.Draw && g.steps.is_empty()
+    }
+}
+
+test "random games come back the same" (seed: u64, mut t: std.Tape) {
+    let starts = [
+        "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1",
+        // Castling both ways for both sides.
+        "r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1",
+        // En passant within reach.
+        "8/2p5/3p4/KP5r/1R3p1k/8/4P1P1/8 w - - 0 1",
+        // Promotions at once, for both sides.
+        "n1n5/PPPk4/8/8/8/8/4Kppp/5N1N b - - 0 1",
+    ]
+    let out = std.bytes.Bytes.new()
+    let want: Vec<str> = []
+    for _ in 0..2 {
+        let b = board.Board.from_fen(starts[t.pick(4)])?
+        let text = b.to_fen()
+        let r = Recorder.new(b)
+        for _ in 0..80 {
+            let moves = MoveList.new()
+            movegen.legal(b, mut moves)
+            if moves.is_empty() { break }
+            let m = moves.at(t.pick(moves.len()))
+            let value = t.pick(4001).to_i32() - 2000
+            let white = if b.side == Color.White { value } else { -value }
+            text.push(" ${m.to_uci()} ${m.flags()} $white")
+            r.add(b.side, m, value)
+            b.make_move(m)
+        }
+        Recorder.finish(move r, .BlackWins, mut out)
+        want.push(text)
+    }
+    let at: u64 = 0
+    for line in want {
+        let g = next(out, mut at)?
+        let text = g.start.to_fen()
+        for s in g.steps { text.push(" ${s.played.to_uci()} ${s.played.flags()} ${s.score}") }
+        std.test.assert_eq("game", text, line)
+        assert g.outcome == Outcome.BlackWins
+    }
+    assert at == out.len()
+}
+
+/// The error from reading a second game after a good one, which must leave `at` between them.
+priv fn error_after_good(second: std.bytes.Bytes) -> Option<ReadError> needs { std.test.Asserts } fails { std.Malformed } {
+    let data = example("ff7f")?
+    let good = data.len()
+    data.push_bytes(second)
+    let at: u64 = 0
+    let first = try read_game(data, mut at)
+    assert first.is_ok() && at == good
+    match try read_game(data, mut at) {
+        .Ok(_) => .None
+        .Err(e) => {
+            assert at == good
+            .Some(e)
+        }
+    }
+}
+
+test "a game cut off anywhere is reported, and the good part kept" {
+    let whole = example("ff7f")?
+    for n in 1..whole.len() {
+        let part = std.bytes.Bytes.new()
+        part.push_bytes(whole.view_range(0, n))
+        assert error_after_good(part)? == .Some(ReadError.Truncated)
+    }
+}
+
+test "broken games are refused" {
+    for (at, value, want) in [
+        // Two white kings, a piece of kind 7, an impossible en passant square, a bad outcome.
+        (8u64, 0x15u8, ReadError.BadPosition), (8, 0x17, ReadError.BadPosition),
+        (24, 0x10, ReadError.BadPosition), (24, 0x41, ReadError.BadPosition),
+        (30, 3, ReadError.BadOutcome),
+        // e2 to e1, then a wrong second move.
+        (33, 0x01, ReadError.IllegalMove { ply: 0 }), (36, 0x35, ReadError.IllegalMove { ply: 1 }),
+    ] {
+        let data = example("ff7f")?
+        data.set(at, value)
+        assert error_after_good(data)? == .Some(want)
+    }
+    // Every square taken: more pieces than the format has room for.
+    let full = example("ff7f")?
+    for i in 0..8 { full.set(i, 255) }
+    assert error_after_good(full)? == .Some(ReadError.BadPosition)
+}
+
+test "reserved records are passed over, and a zero move number reads as 1" {
+    let data = hex("0000000000000000 0500 0300 aabbcc 00000000")?
+    let game = example("ff7f")?
+    game.set(26, 0)
+    data.push_bytes(game)
+    let at: u64 = 0
+    let g = next(data, mut at)?
+    assert g.start.fullmove == 1 && g.steps.len() == 5
+    assert error_after_good(hex("0000000000000000 0500 0300 aa")?)? == .Some(ReadError.Truncated)
+}
