@@ -376,7 +376,12 @@ pub fn Board.unmake_null_move(mut b: Board) requires b.history_len > 0 {
 
 /// Drops history that can no longer matter, so a game of any length fits. Call it after
 /// each move of a played game, never inside a search: dropped moves cannot be undone.
+///
+/// Also stops both move counters at `MAX_FEN_CLOCK`. One line of input has room for more moves
+/// than a `u16` can count, and no rule looks that far.
 pub fn Board.compact_history(mut b: Board) {
+    b.halfmove_clock = std.num.min(b.halfmove_clock, MAX_FEN_CLOCK)
+    b.fullmove = std.num.min(b.fullmove, MAX_FEN_CLOCK)
     if b.history_len <= REPETITION_WINDOW { return }
     let drop = b.history_len - REPETITION_WINDOW
     for i in 0..REPETITION_WINDOW { b.history[i] = b.history[i + drop] }

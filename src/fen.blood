@@ -36,8 +36,9 @@ pub enum FenError {
     KingCapturable
 }
 
-/// The largest move clock accepted. Far beyond real games, and low enough that playing on
-/// from any position cannot overflow the board's `u16` counters.
+/// The largest move clock accepted. Far beyond real games, and low enough that a search from any
+/// position cannot overflow the board's `u16` counters. `Board.compact_history` keeps them within
+/// it while a game is played.
 pub const MAX_FEN_CLOCK: u16 = 9999
 
 /// Reads a position. The two clocks may be left out, as in EPD and many test suites, and then
