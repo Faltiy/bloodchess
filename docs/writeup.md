@@ -79,6 +79,7 @@ flowchart LR
 | `src/score.blood` | Score limits, mate distances, UCI score text | Overflow checks stay on |
 | `src/tt.blood` | Transposition table: 16-byte entries, one per slot, any size from 1 to 1024 MB | `std.u64.mul_hi` indexing (no `%`) |
 | `src/eval.blood` | Material, piece-square bonuses, mobility, passed and isolated pawns and rook files, tapered from middlegame to endgame | Pure `Copy` arithmetic |
+| `src/eval_trace.blood` | The `eval` command: every evaluation term as a table, for both sides | Never called by the search; tested to match `evaluate` exactly |
 | `src/see.blood` | What a series of captures on one square wins or loses | Fixed-size array, no heap |
 | `src/ordering.blood` | Which moves to try first: MVV-LVA, killers, countermoves, history, losing captures | Scores bounded by construction, so no overflow |
 | `src/search.blood` | Iterative deepening, principal variation search, quiescence search | `needs { std.sys.Clock, Control }`, so tests can fake time and `stop` |
@@ -146,6 +147,7 @@ Fruit beat much larger engines with a few well-tuned evaluation terms, so `eval.
 2. **Never touches the heap**, checked by the `@budget(max_heap_allocs: 0)` test in `eval_tests.blood`.
 3. **Is symmetric:** the test that compares positions with their mirror images passes, with a position that uses the term.
 4. **Wins its own match:** `scripts/match.py` accepts it against the build without it. Test one term at a time.
+5. **Has a row in `eval_trace.blood`**, which the `eval` command prints. A test compares that table with `evaluate` and fails when a term is missing.
 
 Add terms in this order, each measured before the next: tapered piece-square tables, mobility, basic pawn structure, then anything else. Mobility passed only once it was skipped where it cannot matter; counting it everywhere cost more than it gained (section 7.1).
 

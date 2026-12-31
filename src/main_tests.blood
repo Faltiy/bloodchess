@@ -226,7 +226,7 @@ test "perft and eval" {
             assert reply_to("$command\n")?.contains("\nNodes: 8902\nTime: 0 ms\n")
         }
     }
-    provide { FakeGui } { assert reply_to("eval\nperft x\nperft 0\nperft 99\n")? == "cp 10\n" }
+    provide { FakeGui } { assert reply_to("eval\nperft x\nperft 0\nperft 99\n")?.ends_with("\ncp 10\n") }
 }
 
 test "movetime stops by the clock" {

@@ -90,7 +90,7 @@ pub fn Session.handle(mut s: Session, line: str, link: Link) needs { std.sys.Std
             if bench_reply(words) is .Some(text) { link.send(text) }
         }
         "d" => link.send(describe(s.board))
-        "eval" => link.send("${score.to_uci(eval.evaluate(s.board))}\n")
+        "eval" => link.send(eval.trace(s.board).to_text())
         _ => {}
     }
 }
