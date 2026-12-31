@@ -37,6 +37,7 @@ test "a mirrored position scores exactly the same" {
         "r3k2r/Pppp1ppp/1b3nbN/nP6/BBP1P3/q4N2/Pp1P2PP/R2Q1RK1 w kq - 0 1",
         "rnbq1k1r/pp1Pbppp/2p5/8/2B5/8/PPP1NnPP/RNBQK2R w KQ - 1 8",
         "4k3/8/8/3pP3/8/8/8/4K3 w - d6 0 1",
+        "4k3/5n2/8/8/8/2P5/8/R3K3 b - - 77 90",
     ] {
         assert eval_of(mirror(fen))? == eval_of(fen)?
         assert mirror(mirror(fen)) == fen
@@ -117,6 +118,8 @@ test "skipping mobility never gives a wrong bound" (seed: u64, mut t: std.Tape) 
         if moves.is_empty() { break }
         b.make_move(moves.at(t.pick(moves.len())))
     }
+    let fields = b.to_fen().split(" ")
+    b = board.Board.from_fen("${fields[0]} ${fields[1]} ${fields[2]} ${fields[3]} ${t.pick(100)} 100")?
     let exact = evaluate(b)
     for step in 0..61i32 {
         let alpha = exact - 300 + 10 * step
@@ -132,9 +135,26 @@ test "skipping mobility never gives a wrong bound" (seed: u64, mut t: std.Tape) 
     }
 }
 
+/// The last is the most that a FEN may claim.
+priv const CLOCKS: [u16; 6] = [0, 60, 99, 100, 200, 9999]
+
+test "a lead shrinks to half as the 50-move rule comes closer, and never turns around" {
+    assert adjust(400, 0) == 400 && adjust(400, 60) == 280 && adjust(400, 100) == 200
+    assert adjust(400, 9999) == 200
+    for clock in CLOCKS {
+        for raw in 0..300i32 {
+            assert adjust(raw, clock) >= 0 && adjust(-raw, clock) == -adjust(raw, clock)
+            assert adjust(raw + 1, clock) >= adjust(raw, clock)
+        }
+    }
+    let queen_up = "4k3/8/8/8/8/8/8/Q3K3 w - -"
+    let raw = eval_of("$queen_up 0 1")?
+    for clock in CLOCKS { assert eval_of("$queen_up $clock 1")? == adjust(raw, clock) }
+}
+
 test "no evaluation can be taken for a mate" {
     for raw in [score.MATE_BOUND + 1, score.MATE, score.INF, 1_000_000] {
-        assert !score.is_mate(adjust(raw)) && !score.is_mate(adjust(-raw))
+        for clock in CLOCKS { assert !score.is_mate(adjust(raw, clock)) && !score.is_mate(adjust(-raw, clock)) }
     }
 }
 
