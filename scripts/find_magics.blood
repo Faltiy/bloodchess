@@ -1,0 +1,86 @@
+// Finds the magic multipliers in `src/attacks.blood` from a fixed seed, so anyone can reproduce
+// them: `blood run --release scripts/find_magics.blood`. Self-contained, because a script cannot
+// use the package. It walks rays by file and rank, unlike the engine, which shifts bitboards.
+namespace find_magics
+
+@overflow(wrap)
+priv fn next_random(mut state: u64) -> u64 {
+    // SplitMix64
+    state += 0x9E37_79B9_7F4A_7C15
+    let z = state
+    z = (z ^ z >> 30) * 0xBF58_476D_1CE4_E5B9
+    z = (z ^ z >> 27) * 0x94D0_49BB_1331_11EB
+    z ^ z >> 31
+}
+
+/// Squares attacked from `sq`. With `mask_only`, the squares whose occupancy matters instead.
+priv fn rays(sq: i64, occ: u64, rook: bool, mask_only: bool) -> u64 {
+    let out: u64 = 0
+    for d in 0..4u64 {
+        let sign: i64 = if d & 1 == 0 { 1 } else { -1 }
+        let df: i64 = if rook { if d < 2 { sign } else { 0 } } else { sign }
+        let dr: i64 = if rook { if d < 2 { 0 } else { sign } } else if d < 2 { 1 } else { -1 }
+        let f = sq % 8 + df
+        let r = sq / 8 + dr
+        while f >= 0 && f < 8 && r >= 0 && r < 8 {
+            let bit: u64 = 1 << (r * 8 + f).to_u64()
+            let nf = f + df
+            let nr = r + dr
+            let last = nf < 0 || nf > 7 || nr < 0 || nr > 7
+            if !(mask_only && last) { out = out | bit }
+            if occ & bit != 0 { break }
+            f = nf
+            r = nr
+        }
+    }
+    out
+}
+
+@overflow(wrap)
+priv fn find(sq: i64, rook: bool, mut state: u64) -> u64 {
+    let mask = rays(sq, 0, rook, true)
+    let bits = mask.popcount()
+    let occs: Vec<u64> = []
+    let attacks: Vec<u64> = []
+    let occ: u64 = 0
+    while true {
+        occs.push(occ)
+        attacks.push(rays(sq, occ, rook, false))
+        occ = (occ - mask) & mask
+        if occ == 0 { break }
+    }
+    let table: Vec<u64> = Vec.filled(4096, 0)
+    let used: Vec<u64> = Vec.filled(4096, 0)
+    let attempt: u64 = 0
+    while true {
+        let magic = next_random(mut state) & next_random(mut state) & next_random(mut state)
+        if (mask * magic >> 56).popcount() < 6 { continue }
+        attempt += 1
+        let good = true
+        for i in 0..occs.len() {
+            let at = occs[i] * magic >> 64 - bits
+            if used[at] != attempt {
+                used[at] = attempt
+                table[at] = attacks[i]
+            } else if table[at] != attacks[i] {
+                good = false
+                break
+            }
+        }
+        if good { return magic }
+    }
+    0
+}
+
+pub fn main() -> () fails { std.sys.IoError } {
+    provide { std.sys.Host } {
+        let state: u64 = 2026
+        for rook in [true, false] {
+            std.sys.Stdio.write_out(if rook { "ROOK\n" } else { "BISHOP\n" })?
+            for sq in 0..64u64 {
+                let magic = find(sq.to_i64(), rook, mut state)
+                std.sys.Stdio.write_out("$magic\n")?
+            }
+        }
+    }
+}

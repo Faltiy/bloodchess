@@ -1,0 +1,178 @@
+namespace attacks
+
+// Expected values come from file and rank arithmetic, not from the shifts the module uses.
+
+/// The square `df` files and `dr` ranks from `s` as a bitboard, or empty if off the board.
+priv fn offset(s: Square, df: i64, dr: i64) -> u64 {
+    let file = s.file().to_i64() + df
+    let rank = s.rank().to_i64() + dr
+    if file < 0 || file > 7 || rank < 0 || rank > 7 { return 0 }
+    bitboard.of(Square.new(file.to_u64(), rank.to_u64()))
+}
+
+/// Attacks along the four rook or four bishop directions, one square at a time.
+priv fn walk(s: Square, occ: u64, is_rook: bool) -> u64 {
+    let out: u64 = 0
+    for df in [-1i64, 0, 1] {
+        for dr in [-1i64, 0, 1] {
+            let straight = df == 0 || dr == 0
+            if df == 0 && dr == 0 || straight != is_rook { continue }
+            for n in 1..8u64 {
+                let bb = offset(s, df * n.to_i64(), dr * n.to_i64())
+                out = out | bb
+                if bb == 0 || bb & occ != 0 { break }
+            }
+        }
+    }
+    out
+}
+
+priv fn sq(s: str) -> Square { Square.from_str(s) ?? NO_SQUARE }
+
+priv fn squares(names: str) -> u64 {
+    let out: u64 = 0
+    for name in names.split(" ") { out = out | bitboard.of(sq(name)) }
+    out
+}
+
+test "knight, king and pawn attacks match coordinates on every square" {
+    for i in 0..64u64 {
+        let s = Square.from_index(i)
+        let knights: u64 = 0
+        let kings: u64 = 0
+        for df in [-2i64, -1, 0, 1, 2] {
+            for dr in [-2i64, -1, 0, 1, 2] {
+                let dist = df * df + dr * dr
+                if dist == 5 { knights = knights | offset(s, df, dr) }
+                if dist == 1 || dist == 2 { kings = kings | offset(s, df, dr) }
+            }
+        }
+        assert knight(s) == knights
+        assert king(s) == kings
+        assert pawn(Color.White, s) == offset(s, -1, 1) | offset(s, 1, 1)
+        assert pawn(Color.Black, s) == offset(s, -1, -1) | offset(s, 1, -1)
+    }
+}
+
+test "knight and king attack counts" {
+    assert knight(sq("d4")).popcount() == 8 && knight(sq("b4")).popcount() == 6
+    assert knight(sq("a4")).popcount() == 4 && knight(sq("b1")).popcount() == 3
+    assert knight(sq("h8")).popcount() == 2
+    assert king(sq("d4")).popcount() == 8 && king(sq("a4")).popcount() == 5
+    assert king(sq("h1")).popcount() == 3
+    assert knight(sq("g1")) == squares("e2 f3 h3")
+}
+
+test "knight and king attacks are symmetric, and pawns mirror by color" {
+    for i in 0..64u64 {
+        for j in 0..64u64 {
+            let a = Square.from_index(i)
+            let b = Square.from_index(j)
+            assert bitboard.has(knight(a), b) == bitboard.has(knight(b), a)
+            assert bitboard.has(king(a), b) == bitboard.has(king(b), a)
+            assert bitboard.has(pawn(Color.White, a), b) == bitboard.has(pawn(Color.Black, b), a)
+        }
+    }
+}
+
+test "between and line match coordinates for every pair" {
+    for i in 0..64u64 {
+        for j in 0..64u64 {
+            let a = Square.from_index(i)
+            let b = Square.from_index(j)
+            let df = b.file().to_i64() - a.file().to_i64()
+            let dr = b.rank().to_i64() - a.rank().to_i64()
+            let aligned = i != j && (df == 0 || dr == 0 || df == dr || df == -dr)
+            let inside: u64 = 0
+            let whole: u64 = 0
+            if aligned {
+                let n = std.num.max(df.abs(), dr.abs())
+                for k in 0..15u64 {
+                    let at = k.to_i64() - 7
+                    let bb = offset(a, df / n * at, dr / n * at)
+                    whole = whole | bb
+                    if at > 0 && at < n { inside = inside | bb }
+                }
+            }
+            assert between(a, b) == inside
+            assert line(a, b) == whole
+        }
+    }
+}
+
+test "between and line examples" {
+    assert between(sq("a1"), sq("d4")) == squares("b2 c3")
+    assert between(sq("e1"), sq("e2")) == 0 && between(sq("a1"), sq("b3")) == 0
+    assert line(sq("c3"), sq("d4")) == squares("a1 b2 c3 d4 e5 f6 g7 h8")
+}
+
+test "slider masks have the known sizes" {
+    let rooks: u64 = 0
+    let bishops: u64 = 0
+    for i in 0..64u64 {
+        let s = Square.from_index(i)
+        let edge_file = s.file() == 0 || s.file() == 7
+        let edge_rank = s.rank() == 0 || s.rank() == 7
+        let rook_bits: u64 = if edge_file && edge_rank { 12 } else if edge_file || edge_rank { 11 } else { 10 }
+        // Distance from the nearest edge: 0 on the rim to 3 in the center.
+        let ring = std.num.min(std.num.min(s.file(), 7 - s.file()), std.num.min(s.rank(), 7 - s.rank()))
+        let bishop_bits: u64 = if edge_file && edge_rank { 6 } else { [5u64, 5, 7, 9][ring] }
+        assert rook_mask(s).popcount() == rook_bits
+        assert bishop_mask(s).popcount() == bishop_bits
+        rooks += 1 << rook_bits
+        bishops += 1 << bishop_bits
+    }
+    assert rooks == ROOK_TABLE_SIZE && bishops == BISHOP_TABLE_SIZE
+    // From a1 the far ends a8 and h1 do not matter, but the rest of the edge does.
+    assert rook_mask(sq("a1")) == squares("a2 a3 a4 a5 a6 a7 b1 c1 d1 e1 f1 g1")
+}
+
+/// Checks every blocker subset of every square, with noise added on squares that cannot matter.
+priv fn check_sliders(is_rook: bool) -> u64 needs { std.test.Asserts } {
+    let checked: u64 = 0
+    for i in 0..64u64 {
+        let s = Square.from_index(i)
+        let mask = if is_rook { rook_mask(s) } else { bishop_mask(s) }
+        let occ: u64 = 0
+        while true {
+            let want = walk(s, occ, is_rook)
+            if is_rook {
+                assert rook(s, occ) == want
+                assert rook(s, occ | ~mask) == want
+                assert rook_slow(s, occ) == want
+            } else {
+                assert bishop(s, occ) == want
+                assert bishop(s, occ | ~mask) == want
+                assert bishop_slow(s, occ) == want
+            }
+            checked += 1
+            occ = next_subset(occ, mask)
+            if occ == 0 { break }
+        }
+    }
+    checked
+}
+
+test "rook magics match for all 102,400 blocker sets" { assert check_sliders(true) == 102_400 }
+
+test "bishop magics match for all 5,248 blocker sets" { assert check_sliders(false) == 5_248 }
+
+test "queen joins rook and bishop" {
+    let occ = squares("d6 f4 b2 d1")
+    let s = sq("d4")
+    assert queen(s, occ) == walk(s, occ, true) | walk(s, occ, false)
+}
+
+@budget(max_heap_allocs: 0, max_buffer_copies: 0)
+priv fn look_everything_up() -> u64 {
+    let acc: u64 = 0
+    for i in 0..64u64 {
+        let s = Square.from_index(i)
+        let t = s.flip_rank()
+        acc = acc ^ queen(s, 0x0042_1800_0018_4200) ^ knight(s) ^ king(s) ^ pawn(Color.White, s)
+        acc = acc ^ between(s, t) ^ line(s, t)
+    }
+    acc
+}
+
+test "lookups use no heap" { assert look_everything_up() != 0 }

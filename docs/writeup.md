@@ -97,7 +97,10 @@ flowchart LR
   - Vertical flip (for Black PST indexing): `sq ^ 56` (or `bb.swap_bytes()` for whole bitboards)
 
 ### 4.2 Sliding Piece Attacks
-- Start with **plain magic bitboards** (generated deterministically at startup or embedded as constants) using `@overflow(wrap)` multiplication and shift.
+- **Plain magic bitboards** using `@overflow(wrap)` multiplication and shift. The 128 magic numbers are embedded; `scripts/find_magics.blood` reproduces them from a fixed seed.
+- **Tables are computed `const`s.** Blood has no mutable globals, but it can run a function at compile time (`const T: [u64; 64] = build()`). All attack tables work this way, so there is no startup work, no table argument to pass through board, movegen and search, and no heap use. The rook table needs `@budget(max_steps: 400_000_000)` because the default limit is 50 million steps.
+  - Measured on 2026-12-30: a build with an empty Blood database takes about 6 s, the exe grows to about 1 MB, and startup time does not measurably change. A 102,400-entry literal also compiles (about 4 s), but would need a very large source file.
+  - `blood profile --alloc` cannot count run-time allocations on Windows, so a `@budget(max_heap_allocs: 0)` test covers that.
 - Avoid `pdep`/`pext` initially per Blood's performance guide so binaries stay fast on AMD Zen 1/2 as well as Intel/newer AMD CPUs.
 - Keep magic table sizing compact (~800 KB rook + ~40 KB bishop ≈ < 1 MB, fitting comfortably in L3 cache).
 
