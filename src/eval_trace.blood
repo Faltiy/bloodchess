@@ -1,0 +1,149 @@
+// Shows how `evaluate` reaches its score, term by term. The search never comes here, so this
+// costs it nothing. A new term in `eval.blood` needs a row in `trace`; until it has one, the
+// test that compares the two scores fails.
+
+namespace eval
+
+/// One term, as centipawns for its own side. Positive is good for that side.
+@derive(Eq, Show)
+pub struct Row {
+    pub name: str
+    pub white_mg: i32
+    pub white_eg: i32
+    pub black_mg: i32
+    pub black_eg: i32
+}
+
+/// Every step of an evaluation. All scores are from White's point of view except `result`.
+pub struct Trace {
+    /// The terms that are mixed by phase together, then mobility, which is mixed and limited alone.
+    pub pieces: Vec<Row>
+    pub mobility: Row
+    pub phase: i32
+    pub pieces_mixed: i32
+    pub mobility_mixed: i32
+    pub mobility_limited: i32
+    pub tempo: i32
+    /// What `evaluate` returns: from the side to move's point of view.
+    pub result: i32
+}
+
+priv fn row(name: str, white: (i32, i32), black: (i32, i32)) -> Row {
+    let (white_mg, white_eg) = white
+    let (black_mg, black_eg) = black
+    Row { name: name.clone(), white_mg, white_eg, black_mg, black_eg }
+}
+
+/// The value of a color's pieces, then the bonuses for their squares.
+priv fn material_and_squares(b: board.Board, color: Color) -> ((i32, i32), (i32, i32)) {
+    let material_mg: i32 = 0
+    let material_eg: i32 = 0
+    let squares_mg: i32 = 0
+    let squares_eg: i32 = 0
+    let flip: u64 = if color == Color.White { 56 } else { 0 }
+    for k in 0..6 {
+        let left = b.pieces_of(color, PieceType.from_index(k))
+        while left != 0 {
+            let s = bitboard.pop_lsb(mut left).index() ^ flip
+            material_mg += MG_VALUES[k]
+            material_eg += EG_VALUES[k]
+            squares_mg += MG_BONUS[k][s]
+            squares_eg += EG_BONUS[k][s]
+        }
+    }
+    ((material_mg, material_eg), (squares_mg, squares_eg))
+}
+
+priv fn isolated_score(b: board.Board, color: Color) -> (i32, i32) {
+    let n = isolated_pawns(b, color).popcount().to_i32()
+    (-MG_ISOLATED * n, -EG_ISOLATED * n)
+}
+
+priv fn rook_score(b: board.Board, color: Color) -> (i32, i32) {
+    let (open, half) = rook_files(b, color)
+    (MG_OPEN * open + MG_HALF_OPEN * half, EG_OPEN * open + EG_HALF_OPEN * half)
+}
+
+/// Evaluates `b` again, slowly, keeping every step.
+pub fn trace(b: board.Board) -> Trace {
+    let (white_material, white_squares) = material_and_squares(b, Color.White)
+    let (black_material, black_squares) = material_and_squares(b, Color.Black)
+    let pieces: Vec<Row> = [
+        row("Material", white_material, black_material),
+        row("Piece squares", white_squares, black_squares),
+        row("Passed pawns", passed_score(b, Color.White), passed_score(b, Color.Black)),
+        row("Isolated pawns", isolated_score(b, Color.White), isolated_score(b, Color.Black)),
+        row("Rook files", rook_score(b, Color.White), rook_score(b, Color.Black)),
+    ]
+    let phase: i32 = 0
+    let left = b.occupied
+    while left != 0 { phase += PHASES[b.piece_at(bitboard.pop_lsb(mut left)).index()] }
+
+    let total = sum(pieces)
+    let pieces_mixed = taper(total.white_mg - total.black_mg, total.white_eg - total.black_eg, phase)
+    let moves = row("Mobility", mobility(b, Color.White), mobility(b, Color.Black))
+    let mobility_mixed = taper(moves.white_mg - moves.black_mg, moves.white_eg - moves.black_eg, phase)
+    let mobility_limited = std.num.clamp(mobility_mixed, -MAX_MOBILITY, MAX_MOBILITY)
+    let tempo = if b.side == Color.White { TEMPO } else { -TEMPO }
+    let white = pieces_mixed + mobility_limited + tempo
+    Trace {
+        pieces
+        mobility: moves
+        phase
+        pieces_mixed
+        mobility_mixed
+        mobility_limited
+        tempo
+        result: adjust(if b.side == Color.White { white } else { -white })
+    }
+}
+
+priv fn sum(rows: [Row]) -> Row {
+    let t = row("Sum", (0, 0), (0, 0))
+    for r in rows {
+        t.white_mg += r.white_mg
+        t.white_eg += r.white_eg
+        t.black_mg += r.black_mg
+        t.black_eg += r.black_eg
+    }
+    t
+}
+
+priv const SPACE: std.text.Char = std.text.Char(32)
+
+priv fn push_cells(mut out: str, mg: str, eg: str) {
+    out.push(" |")
+    std.text.push_pad_start(mut out, mg, 6, SPACE)
+    std.text.push_pad_start(mut out, eg, 6, SPACE)
+}
+
+priv fn push_row(mut out: str, r: Row) {
+    std.text.push_pad_end(mut out, r.name, 14, SPACE)
+    push_cells(mut out, "${r.white_mg}", "${r.white_eg}")
+    push_cells(mut out, "${r.black_mg}", "${r.black_eg}")
+    push_cells(mut out, "${r.white_mg - r.black_mg}", "${r.white_eg - r.black_eg}")
+    out.push("\n")
+}
+
+priv fn push_step(mut out: str, name: str, value: str) {
+    std.text.push_pad_end(mut out, name, 14, SPACE)
+    out.push(" | $value\n")
+}
+
+/// The table that the `eval` command prints. The last line is the score alone, as in `info`.
+pub fn Trace.to_text(t: Trace) -> str {
+    let out = "Centipawns     |    White    |    Black    | White-Black\n"
+    std.text.push_pad_end(mut out, "", 14, SPACE)
+    for _ in 0..3 { push_cells(mut out, "MG", "EG") }
+    out.push("\n")
+    for r in t.pieces { push_row(mut out, r) }
+    push_row(mut out, t.mobility)
+    out.push("\n")
+    push_step(mut out, "Phase", "${std.num.min(t.phase, MAX_PHASE)} of $MAX_PHASE ($MAX_PHASE is all MG, 0 all EG)")
+    push_step(mut out, "Pieces, pawns", "${t.pieces_mixed}")
+    let limit = if t.mobility_limited == t.mobility_mixed { "" } else { " (limited from ${t.mobility_mixed})" }
+    push_step(mut out, "Mobility", "${t.mobility_limited}$limit")
+    push_step(mut out, "Side to move", "${t.tempo}")
+    out.push("\nScore for the side to move:\n${score.to_uci(t.result)}\n")
+    out
+}
