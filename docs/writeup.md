@@ -84,6 +84,7 @@ flowchart LR
 | `src/search.blood` | Iterative deepening, alpha-beta, quiescence search | `needs { std.sys.Clock, Control }`, so tests can fake time and `stop` |
 | `src/san.blood` | Moves in algebraic notation (`Nxf7+`), written strictly and read forgivingly | Not on a hot path; no UCI command uses it |
 | `src/epd.blood` | EPD test positions: `bm`, `am`, `id`, `ce`, and `c0` point lists | Parses text; reading the file is up to the caller |
+| `src/viriformat.blood` | Training games to bytes and back, in the format the bullet trainer reads | `std.bytes`, typed read errors |
 | `src/uci.blood` | UCI commands, options, output and time per move | `needs { std.sys.Stdio, std.sys.Clock }` |
 | `src/link.blood` | Reads stdin on a second task, so commands are heard during a search | `scope` / `fork`, `std.sync.Channel` |
 | `src/main.blood` | Entry point. `provide { std.sys.Host }` is allowed only in roots (`main` and tests) and is lazy | `pub fn main() -> u8` |
@@ -142,7 +143,7 @@ Fruit beat much larger engines with a few well-tuned evaluation terms, so `eval.
 3. **Is symmetric:** the test that compares positions with their mirror images passes, with a position that uses the term.
 4. **Wins its own match:** `scripts/match.py` accepts it against the build without it. Test one term at a time.
 
-Add terms in this order, each measured before the next: tapered piece-square tables, mobility, basic pawn structure, then anything else.
+Add terms in this order, each measured before the next: tapered piece-square tables, mobility, basic pawn structure, then anything else. A first version of mobility was rejected (section 7.1): it was not worth its cost in speed.
 
 | Term | Why it is there | Match |
 |---|---|---|
@@ -159,12 +160,12 @@ python scripts/match.py new.exe old.exe --tc 8+0.08          # needs an idle one
 
 - The match is a sequential probability ratio test: it stops when the result clearly fits "worth `--elo1`" (default 10) or "worth `--elo0`" (default 0), each with a 5% chance of error.
 - Openings are 8 random legal moves that the old build scores within a pawn of level, each played twice with the colors swapped. They come from a seed, so no opening file or license is needed.
-- `--nodes` does not notice a slower engine. For a change that costs speed, compare nodes per second too, or use `--tc`.
+- `--nodes` does not notice a slower engine. For a change that costs speed, measure the CPU time per node of both builds and give the old one as many more nodes with `--old-nodes`, or use `--tc`.
 - Log every result in section 7.1, rejected changes included, so that nobody tries them again blindly.
 
 ---
 
-### 4.5 UCI Edge Cases
+### 4.7 UCI Edge Cases
 
 - **Bad moves:** `position ... moves` stops before the first move that is malformed or illegal, keeps the moves before it, ignores the rest, and says so in an `info string`. A bad FEN leaves the old position in place. The message goes to stdout because GUIs log `info string` but often discard stderr.
 - **Shutting down:** `quit`, end of input, a closed stdout and Ctrl+C each end a running search in under 100 ms (`scripts/shutdown_test.py`). A closed stdout is noticed at the next write. Ctrl+C is left to the operating system: the engine has no files to save, so it needs no handler.
@@ -256,3 +257,4 @@ One row per tested change, rejected ones included. All matches use `scripts/matc
 | 2026-12-30 | Killers, countermoves and history (BC-043) | Captures first, quiet moves as generated | 10,000 nodes | 140 | 89 / 18 / 33 | +147 ± 50 | Accepted | Default seed. About 5% fewer nodes per second in fixed-depth runs on a busy computer, which a node limit does not count. |
 | 2026-12-31 | Capture evaluation: skip losing captures in quiescence search, try them last elsewhere (BC-044) | The search with legal moves only | 10,000 nodes | 224 | 130 / 36 / 58 | +116 ± 41 | Accepted | Default seed. About 20% fewer nodes per second on a busy computer, which a node limit does not count, but 33% fewer nodes to the same depth. |
 | 2026-12-31 | Only the second half of that: losing captures last | Skipping them in quiescence search alone | 10,000 nodes | 444 | 187 / 81 / 176 | +9 ± 24 | Undecided | Default seed. Stopped after 3.5 minutes. Kept, since it does no harm. |
+| 2026-12-30 | Mobility of knights, bishops, rooks and queens (BC-055) | Tapered tables and tempo | 5,000 nodes, 6,100 for the old build | 3,856 | 1603 / 621 / 1632 | -3 ± 10 | Rejected | Seed 3. Safe squares above a usual number, with the linear weights of Fruit 2.1. It needs about 22% more CPU time per node (median of 16 alternating runs from 0.93 to 1.68 times, other programs running), so the old build got 22% more nodes. The code is on branch `bc-055-mobility`. |

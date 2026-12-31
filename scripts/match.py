@@ -1,6 +1,7 @@
 """Plays two engine builds against each other and says whether the new one is stronger.
 
     python scripts/match.py NEW.exe OLD.exe --nodes 20000
+    python scripts/match.py NEW.exe OLD.exe --nodes 10000 --old-nodes 11500
     python scripts/match.py NEW.exe OLD.exe --tc 8+0.08 --elo1 10
 
 Needs only Python. Every opening is a few random legal moves from the starting position that
@@ -9,7 +10,8 @@ stops as soon as a sequential probability ratio test (SPRT) decides between `--e
 `--elo1`, or after `--games` or `--minutes`.
 
 `--nodes` gives the same games on a busy machine as on an idle one, but does not notice a change
-in speed. `--tc` (seconds + increment) does, and needs an idle machine.
+in speed. If the new build searches fewer nodes per second, give the old one as many more with
+`--old-nodes`, as it would have had in the same time. `--tc` (seconds + increment) does, and needs an idle machine.
 Only engines with the debug commands `d` and `perft` work, because they supply the chess rules.
 Exits with 0 if the new build is accepted, 1 if it is rejected, 2 if undecided, 3 if the match broke.
 """
@@ -200,7 +202,7 @@ def play(white, black, opening, args):
                 return float(side), "time forfeit"
             clocks[side] += args.tc[1]
         else:
-            move, _ = me.go(f"nodes {args.nodes}")
+            move, _ = me.go(f"nodes {me.nodes}")
         if move not in legal:
             raise EngineError(f"{me.path} played {move} in {fen}")
         moves.append(move)
@@ -244,6 +246,7 @@ def main():
     p.add_argument("old")
     limit = p.add_mutually_exclusive_group(required=True)
     limit.add_argument("--nodes", type=int, help="positions per move")
+    p.add_argument("--old-nodes", type=int, help="positions per move for OLD, if not the same")
     limit.add_argument("--tc", type=time_control, help="seconds+increment, such as 8+0.08")
     p.add_argument("--games", type=int, default=20000, help="give up after this many")
     p.add_argument("--minutes", type=float, default=math.inf, help="give up after this long")
@@ -257,6 +260,8 @@ def main():
     p.add_argument("--max-plies", type=int, default=600, help="then it is a draw")
     p.add_argument("--seed", type=int, default=1, help="picks the openings")
     args = p.parse_args()
+    if args.old_nodes and not args.nodes:
+        p.error("--old-nodes needs --nodes")
 
     lower = math.log(args.beta / (1 - args.alpha))
     upper = math.log((1 - args.beta) / args.alpha)
@@ -277,6 +282,7 @@ def main():
         try:
             engines += [Engine(args.new, args.hash), Engine(args.old, args.hash)]
             new, old = engines
+            new.nodes, old.nodes = args.nodes, args.old_nodes or args.nodes
             while not done.is_set():
                 with lock:
                     number = next(numbers, None)
