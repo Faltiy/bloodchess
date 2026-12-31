@@ -333,7 +333,8 @@ test "the score always belongs to the move it is given with" {
             }
             last = found
         }
-        assert changes == 2
+        // The exact number depends on the evaluation; without any, this would test nothing.
+        assert changes >= 2
     }
 }
 

@@ -208,6 +208,21 @@ test "rooks count by the pawns on their file" {
     assert both_rook_files(board.Board.startpos()) == (0, 0, 0, 0)
 }
 
+priv fn seventh_of(fen: str, color: Color) -> i32 fails { board.FenError } {
+    seventh_rank_rooks(board.Board.from_fen(fen)?, color)
+}
+
+test "a rook on the 7th counts when a pawn or the king is there to attack" {
+    // The king on the 8th, then only a pawn on the 7th, then neither.
+    assert seventh_of("6k1/RR6/8/8/8/8/8/4K3 w - - 0 1", Color.White)? == 2
+    assert seventh_of("8/R5p1/6k1/8/8/8/8/4K3 w - - 0 1", Color.White)? == 1
+    assert seventh_of("8/R7/6k1/8/8/8/8/4K3 w - - 0 1", Color.White)? == 0
+    assert seventh_of("6k1/8/R7/8/8/8/8/4K3 w - - 0 1", Color.White)? == 0
+    // For Black it is the 2nd rank.
+    assert seventh_of("4k3/8/8/8/8/8/r7/6K1 w - - 0 1", Color.Black)? == 1
+    assert seventh_of("4k3/r7/8/8/8/8/8/6K1 w - - 0 1", Color.Black)? == 0
+}
+
 test "mobility is limited" {
     // Ten knights with 68 squares together, where 40 is usual: 28 more, at 4 each.
     let b = board.Board.from_fen("7k/8/2N2N2/8/2NNNN2/2NNNN2/8/7K b - - 0 1")?
