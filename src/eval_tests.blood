@@ -52,9 +52,10 @@ test "the score is for the side to move" {
 }
 
 test "the tables are the right way up" {
-    // Only kings and pawns, so these are endgame values. a7 against a2, for both colors.
-    assert eval_of("4k3/P7/8/8/8/8/8/4K3 w - - 0 1")? == eval_of("4k3/8/8/8/8/8/P7/4K3 w - - 0 1")? + 165
-    assert eval_of("4k3/8/8/8/8/8/p7/4K3 b - - 0 1")? == eval_of("4k3/p7/8/8/8/8/8/4K3 b - - 0 1")? + 165
+    // Only kings and pawns, so these are endgame values. a7 against a2, for both colors: 165
+    // from the table and 90 for a passed pawn.
+    assert eval_of("4k3/P7/8/8/8/8/8/4K3 w - - 0 1")? == eval_of("4k3/8/8/8/8/8/P7/4K3 w - - 0 1")? + 165 + 90
+    assert eval_of("4k3/8/8/8/8/8/p7/4K3 b - - 0 1")? == eval_of("4k3/p7/8/8/8/8/8/4K3 b - - 0 1")? + 165 + 90
     // e1 is -28, g1 is -24 and e4 is 27.
     assert eval_of("4k3/8/8/8/8/8/8/6K1 w - - 0 1")? == eval_of("4k3/8/8/8/8/8/8/4K3 w - - 0 1")? + 4
     assert eval_of("4k3/8/8/8/4K3/8/8/8 w - - 0 1")? == eval_of("4k3/8/8/8/8/8/8/4K3 w - - 0 1")? + 55
@@ -136,6 +137,36 @@ test "no evaluation can be taken for a mate" {
     for raw in [score.MATE_BOUND + 1, score.MATE, score.INF, 1_000_000] {
         assert !score.is_mate(adjust(raw)) && !score.is_mate(adjust(-raw))
     }
+}
+
+priv fn passed_of(fen: str, color: Color) -> u64 fails { board.FenError } {
+    passed_pawns(board.Board.from_fen(fen)?, color)
+}
+
+test "a pawn is passed when no enemy pawn is ahead on its file or beside it" {
+    let e4 = bitboard.of(Square.new(4, 3))
+    assert passed_of("4k3/8/8/8/4P3/8/8/4K3 w - - 0 1", Color.White)? == e4
+    // Stopped from d7, e6 and f5; not from c7, or from d4 and e3, which it has gone past.
+    assert passed_of("4k3/3p4/8/8/4P3/8/8/4K3 w - - 0 1", Color.White)? == 0
+    assert passed_of("4k3/8/4p3/8/4P3/8/8/4K3 w - - 0 1", Color.White)? == 0
+    assert passed_of("4k3/8/8/5p2/4P3/8/8/4K3 w - - 0 1", Color.White)? == 0
+    assert passed_of("4k3/2p5/8/8/3pP3/4p3/8/4K3 w - - 0 1", Color.White)? == e4
+    // The board does not wrap: an a-pawn does not stop an h-pawn.
+    assert passed_of("4k3/p7/8/8/7P/8/8/4K3 w - - 0 1", Color.White)? == bitboard.of(Square.new(7, 3))
+    assert passed_of("4k3/7p/8/8/P7/8/8/4K3 w - - 0 1", Color.White)? == bitboard.of(Square.new(0, 3))
+    // Only the front one of two on a file.
+    assert passed_of("4k3/8/8/8/4P3/8/4P3/4K3 w - - 0 1", Color.White)? == e4
+    assert passed_of("4k3/4p3/8/4p3/8/8/8/4K3 w - - 0 1", Color.Black)? == bitboard.of(Square.new(4, 4))
+    assert passed_of("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1", Color.White)? == 0
+}
+
+test "passed pawns pay by rank, and half when blocked" {
+    let white = board.Board.from_fen("4k3/8/P7/8/8/8/8/4K3 w - - 0 1")?
+    assert passed_score(white, Color.White) == (35, 70) && passed_score(white, Color.Black) == (0, 0)
+    let black = board.Board.from_fen("4k3/8/8/8/8/p7/8/4K3 w - - 0 1")?
+    assert passed_score(black, Color.Black) == (35, 70)
+    assert passed_score(board.Board.from_fen("4k3/n7/P7/8/8/8/8/4K3 w - - 0 1")?, Color.White) == (17, 35)
+    assert passed_score(board.Board.from_fen("4k3/N7/P7/8/8/8/8/4K3 w - - 0 1")?, Color.White) == (17, 35)
 }
 
 test "mobility is limited" {

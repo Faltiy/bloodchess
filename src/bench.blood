@@ -1,0 +1,69 @@
+// The `bench` command: searches a fixed set of positions to a fixed depth and counts nodes. The
+// total is the engine's signature. A change that is only meant to be faster or cleaner must keep
+// it, and any other change moves it. `bench.txt` holds the current one.
+//
+// `benches.blood` is something else: it times single functions for `blood bench`.
+
+namespace bench
+
+/// Short enough to run on each commit: about 2 seconds. Raise it once pruning makes that too easy.
+pub const DEFAULT_DEPTH: u64 = 5
+/// Fixed, so that the `Hash` option cannot change the signature.
+priv const HASH_MB: u64 = 16
+
+/// Changing, adding or reordering these changes the signature too.
+priv const POSITIONS: [str; 24] = [
+    // Openings and middlegames, quiet and closed.
+    "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1"
+    "r1bqk1nr/pppp1ppp/2n5/2b1p3/2B1P3/5N2/PPPP1PPP/RNBQK2R w KQkq - 4 4"
+    "rnbqkb1r/pp3ppp/4pn2/2pp4/3P4/2NBPN2/PPP2PPP/R1BQK2R b KQkq - 1 5"
+    "rnbq1rk1/ppp1bppp/4pn2/3p2B1/2PP4/2N2N2/PP2PPPP/R2QKB1R w KQ - 6 6"
+    "r1bq1rk1/pppnn1bp/3p2p1/3Ppp2/2P1P3/2N2N2/PP2BPPP/R1BQ1RK1 w - - 0 10"
+    "2rq1rk1/pb2bppp/1pn1pn2/8/2BP4/P1N1BN2/1P2QPPP/2RR2K1 w - - 2 14"
+    "r4rk1/1pp1qppp/p1np1n2/2b1p1B1/2B1P1b1/P1NP1N2/1PP1QPPP/R4RK1 w - - 0 10"
+    // Sharp ones, with castling, en passant and promotions.
+    "r1bq1rk1/pp2ppbp/2np1np1/8/3NP3/2N1BP2/PPPQ2PP/R3KB1R w KQ - 3 9"
+    "r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1"
+    "r3k2r/Pppp1ppp/1b3nbN/nP6/BBP1P3/q4N2/Pp1P2PP/R2Q1RK1 w kq - 0 1"
+    "rnbq1k1r/pp1Pbppp/2p5/8/2B5/8/PPP1NnPP/RNBQK2R w KQ - 1 8"
+    "rnbqkbnr/ppp1p1pp/8/3pPp2/8/8/PPPP1PPP/RNBQKBNR w KQkq f6 0 3"
+    "n1n5/PPPk4/8/8/8/8/4Kppp/5N1N b - - 0 1"
+    // In check, and mate in one.
+    "rnbqk1nr/pppp1ppp/8/4p3/1b1P4/8/PPP1PPPP/RNBQKBNR w KQkq - 1 3"
+    "8/1p3qk1/p5p1/7p/3Q3P/6P1/PP3PK1/8 b - - 0 35"
+    "6k1/5ppp/8/8/8/8/5PPP/3R2K1 w - - 0 1"
+    // Endgames, with zugzwang, a fortress and the 50-move rule close.
+    "8/2p5/3p4/KP5r/1R3p1k/8/4P1P1/8 w - - 0 1"
+    "8/5pk1/R5p1/7p/5P1P/6P1/r7/6K1 b - - 0 40"
+    "8/4kp2/2b3p1/4p2p/4P2P/3B1PP1/5K2/8 w - - 0 45"
+    "8/k7/3p4/p2P1p2/P2P1P2/8/8/K7 w - - 0 1"
+    "8/8/8/3pK3/2kP4/8/8/8 w - - 0 1"
+    "8/8/8/4k3/8/4K3/4P3/8 w - - 0 1"
+    "8/8/8/3k4/8/8/4R3/4K3 w - - 0 1"
+    "4k3/8/8/8/8/2N5/1B6/4K3 w - - 90 120"
+]
+
+@derive(Copy, Eq, Show)
+pub struct Totals {
+    pub nodes: u64
+    pub time_ms: u64
+}
+
+/// Searches every position `depth` plies deep. Each gets a new `Searcher`, so nothing learned
+/// from one position, or from a game being played, can change the count.
+pub fn run(depth: u64) -> Totals needs { std.sys.Clock } fails { board.FenError } {
+    let start = std.sys.Clock.now()
+    let nodes: u64 = 0
+    for fen in POSITIONS {
+        let b = board.Board.from_fen(fen)?
+        let s = search.Searcher.new(HASH_MB)
+        provide { search.Control.Quiet } { nodes += s.run(mut b, search.Limits { depth }).nodes }
+    }
+    Totals { nodes, time_ms: std.sys.Clock.now().saturating_sub(start) / 1_000_000 }
+}
+
+/// The result as text. OpenBench and Fishtest look for the first and last line.
+pub fn Totals.to_text(t: Totals) -> str {
+    let nps = t.nodes.saturating_mul(1000) / std.num.max(t.time_ms, 1)
+    "Nodes searched  : ${t.nodes}\nTotal time (ms) : ${t.time_ms}\nNodes/second    : $nps\n"
+}

@@ -1,6 +1,6 @@
-// Static evaluation: material, a bonus for where each piece stands, and mobility, each with one
-// value for the middlegame and one for the endgame. Material and bonuses are Ronald Friederich's
-// PeSTO tables, https://www.chessprogramming.org/PeSTO%27s_Evaluation_Function.
+// Static evaluation: material, a bonus for where each piece stands, mobility and pawn structure,
+// each with one value for the middlegame and one for the endgame. Material and bonuses are Ronald
+// Friederich's PeSTO tables, https://www.chessprogramming.org/PeSTO%27s_Evaluation_Function.
 //
 // Every term here must pass the rules in section 4.5 of docs/writeup.md.
 
@@ -216,6 +216,57 @@ priv fn taper(mg: i32, eg: i32, phase: i32) -> i32 {
     (mg * p + eg * (MAX_PHASE - p)) / MAX_PHASE
 }
 
+// Centipawns for a passed pawn, by how many ranks it is from its own back rank. The piece tables
+// already pay every pawn for advancing, so this is only what it gains from having a free path.
+// Halved while a piece of either color stands right in front of it.
+priv const MG_PASSED: [i32; 8] = [0, 0, 5, 10, 20, 35, 50, 0]
+priv const EG_PASSED: [i32; 8] = [0, 10, 15, 25, 45, 70, 100, 0]
+
+/// Every square of `bb` and all those below it.
+priv fn fill_south(bb: u64) -> u64 {
+    let x = bb | bb >> 8
+    x |= x >> 16
+    x | x >> 32
+}
+
+/// Every square of `bb` and all those above it.
+priv fn fill_north(bb: u64) -> u64 {
+    let x = bb | bb << 8
+    x |= x << 16
+    x | x << 32
+}
+
+/// The pawns of a color that no enemy pawn can stop: none is ahead on the same file or on one
+/// beside it. Of two on one file only the front one counts.
+priv fn passed_pawns(b: board.Board, color: Color) -> u64 {
+    let ours = b.pieces_of(color, PieceType.Pawn)
+    let theirs = b.pieces_of(color.flip(), PieceType.Pawn)
+    let stoppers = theirs | bitboard.east(theirs) | bitboard.west(theirs) | ours
+    let stopped = if color == Color.White {
+        fill_south(bitboard.south(stoppers))
+    } else {
+        fill_north(bitboard.north(stoppers))
+    }
+    ours & ~stopped
+}
+
+/// The middlegame and endgame bonus for one color's passed pawns.
+priv fn passed_score(b: board.Board, color: Color) -> (i32, i32) {
+    let mg: i32 = 0
+    let eg: i32 = 0
+    let left = passed_pawns(b, color)
+    while left != 0 {
+        let s = bitboard.pop_lsb(mut left)
+        let pawn = bitboard.of(s)
+        let ahead = if color == Color.White { bitboard.north(pawn) } else { bitboard.south(pawn) }
+        let rank = if color == Color.White { s.index() / 8 } else { 7 - s.index() / 8 }
+        let share: i32 = if b.occupied & ahead == 0 { 1 } else { 2 }
+        mg += MG_PASSED[rank] / share
+        eg += EG_PASSED[rank] / share
+    }
+    (mg, eg)
+}
+
 /// The score without mobility, from the side to move's point of view, and the phase.
 priv fn piece_score(b: board.Board) -> (i32, i32) {
     let mg: i32 = 0
@@ -229,7 +280,9 @@ priv fn piece_score(b: board.Board) -> (i32, i32) {
         eg += EG_SCORES[p][s.index()]
         phase += PHASES[p]
     }
-    let white = taper(mg, eg, phase)
+    let (white_mg, white_eg) = passed_score(b, Color.White)
+    let (black_mg, black_eg) = passed_score(b, Color.Black)
+    let white = taper(mg + white_mg - black_mg, eg + white_eg - black_eg, phase)
     (TEMPO + (if b.side == Color.White { white } else { -white }), phase)
 }
 
@@ -245,6 +298,7 @@ priv fn mobility_score(b: board.Board, phase: i32) -> i32 {
 /// may ever be kept in the transposition table: the rest differs when the position comes back.
 ///
 /// A higher raw score must never give a lower result, because `evaluate_within` adjusts bounds.
+/// If the 50-move clock is ever used here, stop it at 100: FENs may claim far more.
 priv fn adjust(raw: i32) -> i32 { std.num.clamp(raw, -score.MATE_BOUND, score.MATE_BOUND) }
 
 /// Centipawns from the side to move's point of view: positive means it stands better. Never a

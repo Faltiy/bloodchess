@@ -86,6 +86,9 @@ pub fn Session.handle(mut s: Session, line: str, link: Link) needs { std.sys.Std
             if words.len() == 3 && words[1] == "perft" { s.perft(words[2], link) } else { s.go(words, link) }
         }
         "perft" if words.len() == 2 => s.perft(words[1], link)
+        "bench" => {
+            if bench_reply(words) is .Some(text) { link.send(text) }
+        }
         "d" => link.send(describe(s.board))
         "eval" => link.send("${score.to_uci(eval.evaluate(s.board))}\n")
         _ => {}
@@ -305,6 +308,22 @@ priv fn Session.perft(mut s: Session, depth: str, link: Link) needs { std.sys.St
     link.send(movegen.perft_divide(mut s.board, n))
     let ms = std.sys.Clock.now().saturating_sub(start) / 1_000_000
     link.send("Time: $ms ms\n")
+}
+
+/// Carries out `bench [depth]`, or returns `None` if the depth is not a number from 1 up. Leaves
+/// the game alone and does not listen for `stop`, since a partial count means nothing.
+pub fn bench_reply(words: Vec<str>) -> Option<str> needs { std.sys.Clock } {
+    let depth = bench.DEFAULT_DEPTH
+    if words.len() > 2 { return .None }
+    if words.len() == 2 {
+        let .Some(n) = number(words[1]) else { return .None }
+        if n == 0 { return .None }
+        depth = n
+    }
+    match try bench.run(depth) {
+        .Ok(totals) => .Some(totals.to_text())
+        .Err(e) => .Some("info string bench has a bad position: $e\n")
+    }
 }
 
 /// The board as text, with what a FEN and the hash say about it.

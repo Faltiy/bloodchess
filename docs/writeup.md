@@ -78,10 +78,11 @@ flowchart LR
 | `src/rules.blood` | Mate, stalemate and the draw rules | Exhaustive `match` |
 | `src/score.blood` | Score limits, mate distances, UCI score text | Overflow checks stay on |
 | `src/tt.blood` | Transposition table: 16-byte entries, one per slot, any size from 1 to 1024 MB | `std.u64.mul_hi` indexing (no `%`) |
-| `src/eval.blood` | Material, piece-square bonuses and mobility, tapered from middlegame to endgame | Pure `Copy` arithmetic |
+| `src/eval.blood` | Material, piece-square bonuses, mobility and passed pawns, tapered from middlegame to endgame | Pure `Copy` arithmetic |
 | `src/see.blood` | What a series of captures on one square wins or loses | Fixed-size array, no heap |
 | `src/ordering.blood` | Which moves to try first: MVV-LVA, killers, countermoves, history, losing captures | Scores bounded by construction, so no overflow |
 | `src/search.blood` | Iterative deepening, alpha-beta, quiescence search | `needs { std.sys.Clock, Control }`, so tests can fake time and `stop` |
+| `src/bench.blood` | The `bench` command: 24 fixed positions and the node count that `bench.txt` records | Same count on every run and machine |
 | `src/san.blood` | Moves in algebraic notation (`Nxf7+`), written strictly and read forgivingly | Not on a hot path; no UCI command uses it |
 | `src/epd.blood` | EPD test positions: `bm`, `am`, `id`, `ce`, and `c0` point lists | Parses text; reading the file is up to the caller |
 | `src/viriformat.blood` | Training games to bytes and back, in the format the bullet trainer reads | `std.bytes`, typed read errors |
@@ -152,6 +153,7 @@ Add terms in this order, each measured before the next: tapered piece-square tab
 | Tapering by phase | A king should hide in the middlegame and walk to the center in the endgame; one table cannot say both. | +148 ± 50, see section 7.1 |
 | Side to move, 10 centipawns | Having the move is an advantage the piece tables cannot see. | +40 ± 22, see section 7.1 |
 | Mobility | The tables price a square, not whether the piece on it is shut in. Closest term: the piece-square bonuses, so a usual number of moves adds nothing. Limited to ±100, so that `evaluate_within` can skip it when it cannot bring the score back between alpha and beta. | +35 ± 20, see section 7.1 |
+| Passed pawns, by rank | The tables pay every pawn for advancing, but not for having a free path. Closest term: the pawn piece-square bonuses. | +19 ± 14, see section 7.1 |
 
 ### 4.6 Measuring Strength
 
@@ -174,6 +176,15 @@ python scripts/match.py new.exe old.exe --tc 8+0.08          # needs an idle one
 - **Hostile input:** `scripts/uci_fuzz.py` plays random scenarios with garbage, damaged FENs, impossible clocks, 1,000-ply games and broken pipes. It checks for crashes, silence over 2 seconds, illegal moves and wrong positions. Setting `Hash` to 1024 MB may take longer than that, because the table is cleared first.
 - **Shutting down:** `quit`, end of input, a closed stdout and Ctrl+C each end a running search in under 100 ms (`scripts/shutdown_test.py`). A closed stdout is noticed at the next write. Ctrl+C is left to the operating system: the engine has no files to save, so it needs no handler.
 - **End of input with a limited search:** the search finishes first, so commands can be piped in from a file.
+
+### 4.8 Bench Signature
+
+`bloodchess bench [depth]`, also a UCI command, searches the 24 positions in `src/bench.blood` to a fixed depth (5 by default) and prints the total number of nodes. The count is the same on every run and machine, so it identifies how the search and evaluation behave:
+
+- **Same number:** the change only made the code faster or cleaner. Compare the nodes per second.
+- **Different number:** the engine plays differently. Test it with a match (section 4.6) and update `bench.txt` in the same commit.
+
+Each position gets a new 16 MB table and new search state, whatever `Hash` is set to. The same count does not prove that nothing changed: a rare case may not come up in these positions. `bench` does not listen for `stop`.
 
 ## 5. Development Environment & Toolchain
 
@@ -264,3 +275,5 @@ One row per tested change, rejected ones included. All matches use `scripts/matc
 | 2026-12-31 | Capture evaluation: skip losing captures in quiescence search, try them last elsewhere (BC-044) | The search with legal moves only | 10,000 nodes | 224 | 130 / 36 / 58 | +116 ± 41 | Accepted | Default seed. About 20% fewer nodes per second on a busy computer, which a node limit does not count, but 33% fewer nodes to the same depth. |
 | 2026-12-31 | Only the second half of that: losing captures last | Skipping them in quiescence search alone | 10,000 nodes | 444 | 187 / 81 / 176 | +9 ± 24 | Undecided | Default seed. Stopped after 3.5 minutes. Kept, since it does no harm. |
 | 2026-12-31 | Both halves again, allowing for speed | The search with legal moves only | 10,000 nodes, 12,500 for the old build | 654 | 313 / 113 / 228 | +45 ± 23 | Accepted | Default seed. |
+| 2026-12-31 | Passed pawns, by rank and halved when blocked (BC-055) | Mobility, move ordering and capture evaluation | 5,000 nodes, 5,250 for the old build | 1,614 | 711 / 282 / 621 | +19 ± 14 | Accepted | Seed 5. About 5% more CPU time per node (median of 16 alternating runs from 0.86 to 1.25 times, other programs running). |
+| 2026-12-31 | Shrinking the score evenly to half as the 50-move clock goes from 0 to 100 (BC-085) | The same build without it (BC-156) | 5,000 nodes each | 2,640 | 1042 / 528 / 1070 | -4 ± 11 | Rejected | Seed 5. 211 games ended by the 50-move rule. The code is on branch `bc-085-damping`. |
