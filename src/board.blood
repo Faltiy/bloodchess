@@ -171,14 +171,14 @@ pub fn Board.broken_invariant(b: Board) -> Option<str> {
     }
     let pawns = b.pieces_of(Color.White, PieceType.Pawn) | b.pieces_of(Color.Black, PieceType.Pawn)
     if pawns & (bitboard.RANK_1 | bitboard.RANK_8) != 0 { return .Some("pawn on a back rank") }
-    if !b.castling_possible() { return .Some("castling rights") }
-    if !b.ep_possible() { return .Some("en passant square") }
+    if !castling_possible(b) { return .Some("castling rights") }
+    if !ep_possible(b) { return .Some("en passant square") }
     if b.hash != b.compute_hash() { return .Some("hash") }
     .None
 }
 
 /// Whether every castling right still has its king and rook on their home squares.
-priv fn Board.castling_possible(b: Board) -> bool {
+priv fn castling_possible(b: Board) -> bool {
     for color in [Color.White, Color.Black] {
         let rank: u64 = if color == Color.White { 0 } else { 7 }
         let kingside = if color == Color.White { WHITE_KINGSIDE } else { BLACK_KINGSIDE }
@@ -197,7 +197,7 @@ priv fn Board.castling_possible(b: Board) -> bool {
 
 /// Whether the en passant square is `NO_SQUARE` or one the last move can have skipped: the
 /// enemy pawn stands just past it, and both the square and the one behind it are empty.
-priv fn Board.ep_possible(b: Board) -> bool {
+priv fn ep_possible(b: Board) -> bool {
     if b.ep_square.is_none() { return true }
     let white = b.side == Color.White
     let rank: u64 = if white { 5 } else { 2 }
