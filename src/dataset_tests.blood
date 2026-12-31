@@ -1,0 +1,168 @@
+namespace dataset
+
+priv const WHITE_AHEAD: str = "4k3/8/8/8/8/8/3P4/3QK3 w - - 0 20"
+priv const BLACK_AHEAD: str = "3qk3/3p4/8/8/8/8/8/4K3 w - - 0 20"
+priv const KING_WALK: str = "e1f1 e8f8 f1g1 f8g8"
+
+/// How a data generator might store scores.
+@derive(Copy, Eq)
+priv enum Signs {
+    Right
+    Flipped
+    /// From the mover's side instead of White's, so only Black's are wrong.
+    Mover
+}
+
+/// Appends a game in which White's true score is always `value`.
+priv fn add(mut out: std.bytes.Bytes, fen: str, moves: str, value: i32, signs: Signs, won: viriformat.Outcome)
+fails { board.FenError, movegen.MoveError } {
+    let b = board.Board.from_fen(fen)?
+    let r = viriformat.Recorder.new(b)
+    for text in moves.split(" ") {
+        let m = movegen.parse_uci(b, text)?
+        // Recording as White stores the number unchanged.
+        let stored = match signs {
+            .Right => value
+            .Flipped => -value
+            .Mover => if b.side == Color.White { value } else { -value }
+        }
+        r.add(Color.White, m, stored)
+        b.make_move(m)
+    }
+    viriformat.Recorder.finish(move r, won, mut out)
+}
+
+/// `pairs` games won by White and as many won by Black.
+priv fn won_games(pairs: u64, signs: Signs) -> std.bytes.Bytes fails { board.FenError, movegen.MoveError } {
+    let out = std.bytes.Bytes.new()
+    for _ in 0..pairs {
+        add(mut out, WHITE_AHEAD, KING_WALK, 700, signs, .WhiteWins)?
+        add(mut out, BLACK_AHEAD, KING_WALK, -700, signs, .BlackWins)?
+    }
+    out
+}
+
+test "a good file is counted and accepted" {
+    let data = won_games(10, .Right)?
+    add(mut data, WHITE_AHEAD, "e1f1 e8f8", 0, .Right, .Draw)?
+    let r = inspect(data)
+    assert r.fault.is_none() && r.good_bytes == data.len()
+    assert r.games == 21 && r.results == [10, 1, 10]
+    assert r.positions == 82 && r.kept == 82 && r.shortest == 2 && r.longest == 4
+    // Two different games of 4 positions; the drawn one repeats the start of the first.
+    assert r.repeated == 74
+    assert r.by_pieces == [82, 0, 0, 0, 0, 0, 0, 0]
+    assert r.judged == [20, 20] && r.agreed == [20, 20]
+    // -700 is in the second band, 0 in the middle one and 700 in the last but one.
+    assert r.band_counts[1] == [20, 20] && r.band_points[1] == [0, 0]
+    assert r.band_counts[5] == [1, 1] && r.band_points[5] == [1, 1]
+    assert r.band_counts[9] == [20, 20] && r.band_points[9] == [40, 40]
+}
+
+test "scores with a wrong sign are caught" {
+    assert inspect(won_games(10, .Flipped)?).fault == .Some(Fault.WrongDirection { to_move: Color.White })
+    // Averages over both sides would hide this one: half of the scores are right.
+    assert inspect(won_games(10, .Mover)?).fault == .Some(Fault.WrongDirection { to_move: Color.Black })
+}
+
+test "results that do not depend on the scores are caught" {
+    let data = std.bytes.Bytes.new()
+    for i in 0..20 {
+        add(mut data, WHITE_AHEAD, KING_WALK, 300, .Right, if i % 2 == 0 { .WhiteWins } else { .BlackWins })?
+    }
+    assert inspect(data).fault == .Some(Fault.WrongDirection { to_move: Color.White })
+}
+
+test "a few games are not enough to judge the signs, and the report says so" {
+    let r = inspect(won_games(9, .Flipped)?)
+    assert r.fault.is_none() && r.judged == [18, 18] && r.agreed == [0, 0]
+    assert r.to_text("x", "", 0).contains("White to move: 0 of 18 (too few to tell")
+}
+
+test "damage is reported with the place of the bad game" {
+    let good = won_games(1, .Right)?
+    let half = good.len() / 2
+    let cut = std.bytes.Bytes.new()
+    cut.push_bytes(good.view_range(0, good.len() - 1))
+    let r = inspect(cut)
+    assert r.fault == .Some(Fault.Unreadable { error: viriformat.ReadError.Truncated })
+    assert r.games == 1 && r.good_bytes == half
+    assert r.to_text("x", "", 0).contains("REJECTED: game 2, which starts at byte $half: the file ends")
+
+    // The second move of the second game now starts from an empty square.
+    good.set(half + 36, 0x14)
+    let bad = inspect(good)
+    assert bad.fault == .Some(Fault.Unreadable { error: viriformat.ReadError.IllegalMove { ply: 1 } })
+    assert bad.good_bytes == half
+}
+
+test "an empty file is refused" {
+    let r = inspect(std.bytes.Bytes.new())
+    assert r.fault == .Some(Fault.NoGames)
+    assert r.to_text("x", "", 0).contains("REJECTED: it has no games")
+}
+
+test "a finished game must have the result of its last position" {
+    let shuffle = "e1f1 e8f8 f1e1 f8e8 e1f1 e8f8 f1e1 f8e8"
+    for (fen, moves, ending, right) in [
+        ("6k1/5ppp/8/8/8/8/8/R3K3 w - - 0 30", "a1a8", rules.Outcome.Checkmate, viriformat.Outcome.WhiteWins),
+        ("r3k3/8/8/8/8/8/5PPP/6K1 b - - 0 30", "a8a1", rules.Outcome.Checkmate, viriformat.Outcome.BlackWins),
+        ("7k/5K2/8/6Q1/8/8/8/8 w - - 0 30", "g5g6", rules.Outcome.Stalemate, viriformat.Outcome.Draw),
+        ("4k3/8/8/8/8/8/4p3/4K3 w - - 0 30", "e1e2", rules.Outcome.InsufficientMaterial, viriformat.Outcome.Draw),
+        (WHITE_AHEAD, shuffle, rules.Outcome.Repetition, viriformat.Outcome.Draw),
+        ("4k3/8/8/8/8/8/3P4/3QK3 w - - 99 80", "e1f1", rules.Outcome.FiftyMoves, viriformat.Outcome.Draw),
+    ] {
+        for stored in [viriformat.Outcome.BlackWins, viriformat.Outcome.Draw, viriformat.Outcome.WhiteWins] {
+            let data = std.bytes.Bytes.new()
+            add(mut data, fen, moves, 0, .Right, stored)?
+            let want: Option<Fault> = if stored == right { .None } else { .Some(Fault.WrongResult { ending, stored }) }
+            let r = inspect(data)
+            assert r.fault == want
+            if stored != right { assert r.to_text("x", "", 0).contains("result is ${std.text.show(stored).replace("Outcome.", "")}, but") }
+        }
+    }
+}
+
+test "positions are skipped as the trainer skips them" {
+    let rook = "4k3/8/8/8/8/8/3r4/R3K2R w KQ - 0 9"
+    for (fen, text, value, want) in [
+        ("4k3/8/8/8/8/8/8/R3K2R b KQ - 0 8", "e8e7", 0i32, Option.Some(0u64)),
+        ("4k3/8/8/8/8/8/8/R3K2R w KQ - 0 9", "e1e2", 0, .None),
+        ("4k3/8/8/8/8/8/8/R3K2R w KQ - 0 9", "e1g1", 31_338, .None),
+        ("4k3/8/8/8/8/8/8/R3K2R w KQ - 0 9", "e1e2", 31_339, .Some(1)),
+        ("4k3/8/8/8/8/8/8/R3K2R w KQ - 0 9", "e1e2", -31_339, .Some(1)),
+        ("4k3/8/8/8/8/8/8/R3K3 w Q - 0 9", "e1e2", 0, .Some(2)),
+        (rook, "e1d2", 0, .Some(3)),
+        ("4k3/P7/8/8/8/8/8/R3K3 w Q - 0 9", "a7a8q", 0, .Some(3)),
+        ("4k3/8/8/3pP3/8/8/8/4K3 w - d6 0 9", "e5d6", 0, .Some(3)),
+        ("4k3/8/8/8/8/8/4r3/R3K2R w KQ - 0 9", "e1f1", 0, .Some(4)),
+    ] {
+        let b = board.Board.from_fen(fen)?
+        assert skip_reason(b, movegen.parse_uci(b, text)?, value) == want
+    }
+}
+
+test "score bands meet without gaps" {
+    assert band_of(-32_768) == 0 && band_of(-1001) == 0 && band_of(-1000) == 1
+    assert band_of(-51) == 4 && band_of(-50) == 5 && band_of(49) == 5 && band_of(50) == 6
+    assert band_of(999) == 9 && band_of(1000) == 10 && band_of(32_767) == 10
+}
+
+test "the command saves its report beside the file" {
+    provide { std.sys.Stdio.Capture, std.sys.MemFs } {
+        std.sys.Fs.write("good.vf", won_games(10, .Right)?.view_of().to_vec())?
+        std.sys.Fs.write("bad.vf", won_games(10, .Flipped)?.view_of().to_vec())?
+        assert command(["good.vf"]) == 0
+        let saved = std.sys.Fs.read_text("good.vf.report.txt")?
+        assert std.sys.Stdio.Capture.stdout_text()? == saved
+        let digest = std.enc.hex_str(std.crypto.sha256(won_games(10, .Right)?))
+        assert saved.contains("SHA-256:  $digest\n") && saved.contains("Verdict:  OK\n")
+
+        assert command(["bad.vf"]) == 1
+        assert std.sys.Fs.read_text("bad.vf.report.txt")?.contains("Verdict:  REJECTED: with White to move")
+
+        assert command(["missing.vf"]) == 2 && command([]) == 2 && command(["good.vf", "bad.vf"]) == 2
+        assert !std.sys.Fs.exists("missing.vf.report.txt")?
+        assert std.sys.Stdio.Capture.stderr_text()?.contains("cannot read missing.vf")
+    }
+}

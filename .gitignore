@@ -10,6 +10,10 @@ target/
 *.profdata
 .blood-cache/
 
+# Training data and its reports
+*.vf
+*.report.txt
+
 # OS & editor files
 .DS_Store
 Thumbs.db

@@ -42,6 +42,24 @@ Steps 5 and 6 need only a small test file, so they can run alongside steps 1 to 
 
 A Blood prototype of the SIMD output layer (`std.simd.i16x16`) matched plain code on 2,000 random inputs and on the worst case. Its speed has not been measured.
 
+## Checking a dataset
+
+```powershell
+.\bloodchess.exe check-data games.vf
+```
+
+This prints a report and saves it as `games.vf.report.txt`. Keep that file with the dataset. It includes the SHA-256 for the manifest (#101). The exit code is 0 if the file may be used, 1 if it may not, and 2 if it could not be checked.
+
+A file is rejected for:
+
+- **Damage:** a cut-off game, an impossible position or an illegal move. The report gives the byte where the good games end.
+- **A wrong result:** the last position is mate, stalemate or a draw by the rules, and the stored result differs. A game stopped earlier may have any result.
+- **Scores that do not point to the winner.** For each won game, the check asks whether most scores of at least 100 centipawns favored the winner. At least two thirds of the games must agree. White and Black to move are judged separately, because storing scores from the mover's side turns only Black's around. Fewer than 20 such games is too few to judge: the file passes, and the report says so.
+
+"Kept" positions follow the default filter of bullet's viriformat loader: from move 9 on, no mate scores, at least 4 pieces, no capture or promotion played, and not in check. If training (#164) uses another filter, change `skip_reason` in `src/dataset.blood` to match.
+
+Datasets stay outside git: `*.vf` and `*.report.txt` are ignored.
+
 ## Hardware and time
 
 Dev PC: Ryzen 5 5600X (6 cores), RTX 3060 12 GB, 32 GB RAM, about 960 GB free disk.
