@@ -1728,7 +1728,7 @@ The plan and its reasons are in [`training.md`](training.md). GitHub numbers dif
 - **Acceptance Criteria:**
   - The start-position example in the viriformat README is reproduced byte for byte.
   - Property test: random games survive write then read, including castling, en passant and all promotions.
-  - A file we wrote passes the validator in `bullet-utils`.
+  - The specification's whole example game is read and written exactly. (Checking with bullet's own tool needs Rust, so it moved to BC-147.)
 
 ### BC-144 — Reach useful search depth at 5,000 nodes before generating data (`src/search.blood`) (#161)
 - **Priority:** `P1` | **Labels:** `search`, `eval`, `testing` | **Depends on:** `BC-043`, `BC-044`, `BC-129`, `BC-046`, `BC-048`, `BC-051`
@@ -1776,6 +1776,7 @@ The plan and its reasons are in [`training.md`](training.md). GitHub numbers dif
 - **Acceptance Criteria:**
   - From a clean clone, documented steps build the trainer on Windows.
   - Training on one small file lowers the loss, and writes `quantised.bin` with the expected size.
+  - `bullet-utils viribinpack count` reports the right number of games and positions for a file written by `src/viriformat.blood`.
   - The exact bullet commit is in `Cargo.lock` and `docs/training.md`.
 
 ### BC-148 — Decide how the engine loads its weights, and add `EvalFile` (`src/nnue.blood`) (#165)
