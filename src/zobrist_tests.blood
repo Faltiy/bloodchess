@@ -1,0 +1,35 @@
+namespace zobrist
+
+test "SplitMix64 matches the reference outputs for seed 0" {
+    let rng = SplitMix64.new(0)
+    assert rng.next() == 0xE220_A839_7B1D_CDAF
+    assert rng.next() == 0x6E78_9E6A_A1B9_65F4
+    assert rng.next() == 0x06C4_5D18_8009_454F
+}
+
+test "all 793 keys are non-zero and distinct" {
+    let seen: Set<u64> = Set.new()
+    for p in 0..12u64 {
+        let piece_at = Piece.new(if p < 6 { Color.White } else { Color.Black }, PieceType.from_index(p % 6))
+        for s in 0..64u64 { assert seen.insert(piece(piece_at, Square.from_index(s))) }
+    }
+    for rights in KEYS.castling { assert seen.insert(rights) }
+    for file in 0..8u64 { assert seen.insert(en_passant(Square.new(file, 2))) }
+    assert seen.insert(black_to_move())
+    assert seen.len() == 793 && !seen.contains(0)
+}
+
+test "keys never change between runs or builds" {
+    let rng = SplitMix64.new(SEED)
+    for p in 0..12u64 {
+        for s in 0..64u64 { assert KEYS.pieces[p][s] == rng.next() }
+    }
+    for rights in 0..16u64 { assert KEYS.castling[rights] == rng.next() }
+    for file in 0..8u64 { assert KEYS.ep_file[file] == rng.next() }
+    assert KEYS.side == rng.next()
+}
+
+test "an en passant key depends only on the file" {
+    assert en_passant(Square.new(4, 2)) == en_passant(Square.new(4, 5))
+    assert en_passant(Square.new(4, 2)) != en_passant(Square.new(3, 2))
+}

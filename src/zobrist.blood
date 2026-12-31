@@ -1,0 +1,55 @@
+// Zobrist keys: one random 64-bit number per board feature. A position's hash is the XOR of
+// the keys of everything on the board, so a move updates it by XORing only what changed.
+
+namespace zobrist
+
+/// Changing the seed changes every hash, and with it node counts that depend on the hash table.
+pub const SEED: u64 = 0x424C_4F4F_4443_4853
+
+/// The SplitMix64 generator. Its outputs never repeat within 2^64 draws.
+pub struct SplitMix64 { priv state: u64 }
+
+pub fn SplitMix64.new(seed: u64) -> SplitMix64 { SplitMix64 { state: seed } }
+
+@overflow(wrap)
+pub fn SplitMix64.next(mut r: SplitMix64) -> u64 {
+    r.state += 0x9E37_79B9_7F4A_7C15
+    let z = r.state
+    z = (z ^ z >> 30) * 0xBF58_476D_1CE4_E5B9
+    z = (z ^ z >> 27) * 0x94D0_49BB_1331_11EB
+    z ^ z >> 31
+}
+
+priv struct Keys {
+    priv pieces: [[u64; 64]; 12]
+    priv castling: [u64; 16]
+    priv ep_file: [u64; 8]
+    priv side: u64
+}
+
+priv fn generate() -> Keys {
+    let rng = SplitMix64.new(SEED)
+    let keys = Keys { pieces: [[0; 64]; 12], castling: [0; 16], ep_file: [0; 8], side: 0 }
+    for piece in 0..12 {
+        for square in 0..64 { keys.pieces[piece][square] = rng.next() }
+    }
+    for rights in 0..16 { keys.castling[rights] = rng.next() }
+    for file in 0..8 { keys.ep_file[file] = rng.next() }
+    keys.side = rng.next()
+    keys
+}
+
+/// Computed at compile time, so nothing has to build the keys or pass them around.
+priv const KEYS: Keys = generate()
+
+pub fn piece(p: Piece, s: Square) -> u64 requires !p.is_none() && !s.is_none() {
+    KEYS.pieces[p.index()][s.index()]
+}
+
+pub fn castling(rights: CastlingRights) -> u64 { KEYS.castling[rights.index()] }
+
+/// The key for the file of an en passant square. `Board` decides when it counts.
+pub fn en_passant(s: Square) -> u64 requires !s.is_none() { KEYS.ep_file[s.file()] }
+
+/// Part of the hash when Black is to move.
+pub fn black_to_move() -> u64 { KEYS.side }
