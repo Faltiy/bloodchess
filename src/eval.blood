@@ -267,6 +267,23 @@ priv fn passed_score(b: board.Board, color: Color) -> (i32, i32) {
     (mg, eg)
 }
 
+/// Centipawns lost for each isolated pawn.
+priv const MG_ISOLATED: i32 = 8
+priv const EG_ISOLATED: i32 = 12
+
+/// The pawns of a color with no pawn of the same color on a file beside them, which only pieces
+/// can defend.
+priv fn isolated_pawns(b: board.Board, color: Color) -> u64 {
+    let ours = b.pieces_of(color, PieceType.Pawn)
+    let files = fill_north(fill_south(ours))
+    ours & ~(bitboard.east(files) | bitboard.west(files))
+}
+
+/// How many more isolated pawns Black has than White.
+priv fn isolated_balance(b: board.Board) -> i32 {
+    isolated_pawns(b, Color.Black).popcount().to_i32() - isolated_pawns(b, Color.White).popcount().to_i32()
+}
+
 /// The score without mobility, from the side to move's point of view, and the phase.
 priv fn piece_score(b: board.Board) -> (i32, i32) {
     let mg: i32 = 0
@@ -282,7 +299,10 @@ priv fn piece_score(b: board.Board) -> (i32, i32) {
     }
     let (white_mg, white_eg) = passed_score(b, Color.White)
     let (black_mg, black_eg) = passed_score(b, Color.Black)
-    let white = taper(mg + white_mg - black_mg, eg + white_eg - black_eg, phase)
+    mg += white_mg - black_mg
+    eg += white_eg - black_eg
+    let isolated = isolated_balance(b)
+    let white = taper(mg + MG_ISOLATED * isolated, eg + EG_ISOLATED * isolated, phase)
     (TEMPO + (if b.side == Color.White { white } else { -white }), phase)
 }
 
