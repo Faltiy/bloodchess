@@ -556,6 +556,57 @@ test "the first move tried causes most cutoffs" {
     }
 }
 
+test "a window widens towards the result until it holds it" {
+    let w = window_around(100, NARROW_FROM)
+    assert w.low == 75 && w.high == 125
+    assert !widen(mut w, 76) && !widen(mut w, 124) && w.low == 75 && w.high == 125
+    // The bounds themselves only say "at most" and "at least".
+    assert widen(mut w, 75) && w.low == 25 && w.high == 125
+    assert widen(mut w, 130) && w.low == 25 && w.high == 230
+    // A mate needs all the room there is, and there is nothing outside that.
+    assert widen(mut w, score.mated_at(4)) && w.low == -score.INF && w.high == score.INF
+    assert !widen(mut w, score.mated_at(4)) && !widen(mut w, -score.INF) && !widen(mut w, score.INF)
+    for (expected, depth) in [(100i32, NARROW_FROM - 1), (-score.mated_at(9), 20), (score.mated_at(9), 20)] {
+        let open = window_around(expected, depth)
+        assert open.low == -score.INF && open.high == score.INF
+    }
+}
+
+test "results that jump back and forth cannot keep a depth going" {
+    for expected in [-score.MATE_BOUND, -30, 0, 2_500, score.MATE_BOUND] {
+        let w = window_around(expected, 20)
+        let passes: u64 = 1
+        // Always just outside, on the other side from last time.
+        while widen(mut w, if passes % 2 == 0 { w.low } else { w.high }) {
+            passes += 1
+            assert w.low < w.high && passes < 10
+        }
+        assert w.low == -score.INF && w.high == score.INF
+    }
+}
+
+test "a depth stopped when its score drops keeps the last depth's move" {
+    provide { std.sys.Clock.Fixed, Control.Quiet } {
+        // Black's queen is lost: about a pawn less at depth 5 than at depth 4.
+        let fen = "rnb1kb1r/p3pp2/5npp/2p3P1/P1PpB3/R3Q2q/1P1PPP1P/1NB1K1NR b Kkq - 0 14"
+        let s = Searcher.new(1)
+        let b = board.Board.from_fen(fen)?
+        let before = s.run(mut b, Limits { depth: NARROW_FROM - 1 })
+        let w = window_around(before.score, NARROW_FROM)
+        s.nodes = 0
+        s.limits = Limits {}
+        let value = negamax(mut s, mut b, NARROW_FROM, 0, w.low, w.high, true)
+        assert value <= w.low && s.pv_len[0] == 0
+        let first_pass = s.nodes
+        // During that pass, at its end, and early in the next one.
+        for extra in [first_pass / 2, first_pass - 1, first_pass + 1, first_pass + 100] {
+            let t = Searcher.new(1)
+            let found = t.run(mut b, Limits { nodes: before.nodes + extra })
+            assert found.best == before.best && found.score == before.score && found.depth == NARROW_FROM - 1
+        }
+    }
+}
+
 test "searchmoves does not leave a false result behind" {
     provide { std.sys.Clock.Fixed, Control.Quiet } {
         let s = Searcher.new(1)
