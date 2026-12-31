@@ -114,3 +114,27 @@ test "insufficient material" {
         "3qk3/8/8/8/8/8/8/4K3 w - - 0 1",
     ] { assert outcome_of(fen)? == Outcome.Ongoing }
 }
+
+test "the wrong bishop cannot help a rook pawn" {
+    for (fen, drawn) in [
+        // From Stockfish issue 6481: drawn, yet a search sees a bishop and a pawn more.
+        ("8/8/8/8/p7/k7/b7/3K4 w - - 0 1", false), // The king is not in the corner yet.
+        ("8/8/8/p7/8/2k5/b7/K7 w - - 0 1", true),
+        ("6k1/8/6KP/8/8/8/8/3B4 w - - 0 1", true),
+        ("6k1/8/6KP/8/8/8/8/3B4 b - - 0 1", true),
+        ("7k/7P/6K1/8/8/8/7P/3B4 b - - 0 1", true),
+        // No bishop at all is no better.
+        ("7k/8/6KP/8/8/8/8/8 w - - 0 1", true),
+        // The right bishop, the other king in the corner, another file, another piece.
+        ("6k1/8/6KP/8/8/8/8/2B5 w - - 0 1", false),
+        ("5k2/7K/7P/8/8/8/8/3B4 w - - 0 1", false),
+        ("6k1/8/6KP/6P1/8/8/8/3B4 w - - 0 1", false),
+        ("6k1/8/6KP/8/8/8/8/3BN3 w - - 0 1", false),
+        ("6k1/p7/6KP/8/8/8/8/3B4 w - - 0 1", false),
+        ("6k1/8/6K1/8/8/8/8/3B4 w - - 0 1", false),
+    ] {
+        let b = board.Board.from_fen(fen)?
+        std.test.assert_eq(fen, is_wrong_bishop_draw(b), drawn)
+        std.test.assert_eq("$fen mirrored", is_wrong_bishop_draw(board.Board.from_fen(eval.mirror(fen))?), drawn)
+    }
+}
