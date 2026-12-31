@@ -1,0 +1,20 @@
+namespace score
+
+test "mate distance is in full moves, rounded up" {
+    // Giving mate happens on odd plies, being mated on even ones.
+    assert to_uci(MATE - 1) == "mate 1" && to_uci(MATE - 3) == "mate 2" && to_uci(MATE - 5) == "mate 3"
+    assert to_uci(mated_at(2)) == "mate -1" && to_uci(mated_at(4)) == "mate -2"
+    assert to_uci(mated_at(0)) == "mate 0"
+}
+
+test "ordinary scores are centipawns" {
+    assert to_uci(35) == "cp 35" && to_uci(-120) == "cp -120" && to_uci(DRAW) == "cp 0"
+    assert to_uci(MATE_BOUND) == "cp 28000" && to_uci(-MATE_BOUND) == "cp -28000"
+}
+
+test "limits keep their order and never collide" {
+    assert -INF < -MATE && -(-INF) == INF
+    assert mated_at(0) < mated_at(1) && mated_at(MAX_PLY) < -MATE_BOUND
+    assert is_mate(MATE - 128) && is_mate(mated_at(128)) && !is_mate(MATE_BOUND) && !is_mate(DRAW)
+    assert INF + 1 <= std.i16.MAX.to_i32() && -INF - 1 >= std.i16.MIN.to_i32()
+}

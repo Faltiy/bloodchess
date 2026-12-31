@@ -120,6 +120,47 @@ test "checkmate and stalemate leave no moves, and 218 is the most" {
     assert count("R6R/3Q4/1Q4Q1/4Q3/2Q4Q/Q4Q2/pp1Q4/kBNN1KB1 w - - 0 1")? == 218
 }
 
+/// The move read from `text`, checked to print the same way, or the error.
+priv fn parse(fen: str, text: str) -> Result<Move, MoveError> fails { board.FenError } {
+    let b = board.Board.from_fen(fen)?
+    let result = try parse_uci(mut b, text)
+    if result is .Ok(m) { assert m.to_uci() == std.text.ascii_lower_str(text) }
+    assert b.to_fen() == fen
+    result
+}
+
+test "UCI moves get the right flags" {
+    assert parse(STARTPOS, "g1f3")?.ok().unwrap_or(MOVE_NONE).flags() == FLAG_QUIET
+    assert parse(STARTPOS, "e2e4")?.ok().unwrap_or(MOVE_NONE).flags() == FLAG_DOUBLE_PUSH
+    assert parse(KIWIPETE, "e5f7")?.ok().unwrap_or(MOVE_NONE).flags() == FLAG_CAPTURE
+    assert parse(KIWIPETE, "e1g1")?.ok().unwrap_or(MOVE_NONE).flags() == FLAG_KING_CASTLE
+    assert parse(KIWIPETE, "e1c1")?.ok().unwrap_or(MOVE_NONE).flags() == FLAG_QUEEN_CASTLE
+    let ep = "4k3/8/8/3pP3/8/8/8/4K3 w - d6 0 1"
+    assert parse(ep, "e5d6")?.ok().unwrap_or(MOVE_NONE).flags() == FLAG_EN_PASSANT
+    let promote = "r3k3/1P6/8/8/8/8/8/4K3 w - - 0 1"
+    for letter in ["n", "b", "r", "q", "N", "B", "R", "Q"] {
+        let push = parse(promote, "b7b8$letter")?.ok().unwrap_or(MOVE_NONE)
+        let take = parse(promote, "b7a8$letter")?.ok().unwrap_or(MOVE_NONE)
+        assert push.is_promotion() && !push.is_capture()
+        assert take.is_promotion() && take.is_capture()
+    }
+}
+
+test "bad UCI moves are refused without trapping" {
+    for text in ["", "e", "e2", "e2e", "e2e44", "e2e4qq", "0000", "e2e9", "i2i4", "E2E4", "e2-e4",
+        "e7e8k", "e7e8p", "éé", "e2é", "e2e4\n", "    "] {
+        assert parse(STARTPOS, text)?.err() == Option.Some(MoveError.Malformed)
+    }
+    for text in ["e2e5", "e7e5", "e4e5", "e1g1", "a1a1", "e2e4q", "b1d2"] {
+        assert parse(STARTPOS, text)?.err() == Option.Some(MoveError.Illegal)
+    }
+    let promote = "r3k3/1P6/8/8/8/8/8/4K3 w - - 0 1"
+    assert parse(promote, "b7b8")?.err() == Option.Some(MoveError.MissingPromotion)
+    assert parse(promote, "b7c8")?.err() == Option.Some(MoveError.Illegal)
+    // Pinned.
+    assert parse("4r1k1/8/8/8/8/8/4N3/4K3 w - - 0 1", "e2c3")?.err() == Option.Some(MoveError.Illegal)
+}
+
 /// Compares `captures` with the same moves picked out of `pseudo_legal`, down to `depth`.
 priv fn check_captures(mut b: board.Board, depth: u64) -> bool {
     let all = MoveList.new()

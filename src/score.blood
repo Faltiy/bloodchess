@@ -1,0 +1,30 @@
+// Search scores: centipawns from the side to move's point of view, with mates near the ends.
+//
+// Blood checks overflow in release builds too, so the limits leave plenty of room: adding a
+// ply or a margin to any score stays far inside `i32`, and every score fits in an `i16`.
+
+namespace score
+
+/// Beyond every real score.
+pub const INF: i32 = 30_000
+/// Mate on the board. A mate `n` plies away scores `MATE - n`.
+pub const MATE: i32 = 29_000
+/// Scores past this, either way, are forced mates.
+pub const MATE_BOUND: i32 = 28_000
+pub const DRAW: i32 = 0
+/// The deepest line a search follows, counted from the root.
+pub const MAX_PLY: u64 = 128
+
+/// The score of being checkmated `ply` moves into the search. Later is better.
+pub fn mated_at(ply: u64) -> i32 requires ply <= 128 { ply.to_i32() - MATE }
+
+pub fn is_mate(s: i32) -> bool { s > MATE_BOUND || s < -MATE_BOUND }
+
+/// Moves until mate, counting both sides' moves as one: positive to give mate, negative to
+/// receive it, and 0 when already mated.
+pub fn mate_in(s: i32) -> i32 requires is_mate(s) {
+    if s > 0 { (MATE - s + 1) / 2 } else { -((MATE + s + 1) / 2) }
+}
+
+/// The value of a UCI `score` field: `cp 35` or `mate -2`.
+pub fn to_uci(s: i32) -> str { if is_mate(s) { "mate ${mate_in(s)}" } else { "cp $s" } }

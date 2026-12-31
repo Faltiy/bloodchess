@@ -21,6 +21,54 @@ pub fn legal(mut b: board.Board, mut out: MoveList) {
     }
 }
 
+/// Quicker than counting `legal` moves: stops at the first one.
+pub fn has_legal_move(mut b: board.Board) -> bool {
+    let all = MoveList.new()
+    pseudo_legal(b, mut all)
+    for i in 0..all.len() { if is_legal(mut b, all.at(i)) { return true } }
+    false
+}
+
+@derive(Copy, Eq, Show)
+pub enum MoveError {
+    /// Not two squares and an optional promotion letter.
+    Malformed
+    /// Not a legal move here.
+    Illegal
+    /// A pawn reaches the last rank but no piece was named.
+    MissingPromotion
+}
+
+/// Reads a move such as `e2e4`, `e1g1` or `e7e8q`, and returns it only if it is legal. The
+/// promotion letter may be uppercase, which some GUIs send.
+pub fn parse_uci(mut b: board.Board, text: str) -> Move fails { MoveError } {
+    if text.len() != 4 && text.len() != 5 { fail .Malformed }
+    for i in 0..text.len() { if text.byte(i) >= 128 { fail .Malformed } }
+    let .Some(from) = Square.from_str(text[0..2]) else { fail .Malformed }
+    let .Some(to) = Square.from_str(text[2..4]) else { fail .Malformed }
+    let kind = if text.len() == 4 { PieceType.None } else {
+        match text.byte(4) {
+            'n' | 'N' => PieceType.Knight
+            'b' | 'B' => PieceType.Bishop
+            'r' | 'R' => PieceType.Rook
+            'q' | 'Q' => PieceType.Queen
+            _ => { fail .Malformed }
+        }
+    }
+
+    let moves = MoveList.new()
+    legal(mut b, mut moves)
+    let promotes = false
+    for i in 0..moves.len() {
+        let m = moves.at(i)
+        if m.from() != from || m.to() != to { continue }
+        if m.promotion_kind() == kind { return m }
+        promotes = m.is_promotion()
+    }
+    if promotes && kind == PieceType.None { fail .MissingPromotion }
+    fail .Illegal
+}
+
 /// Whether a pseudo-legal move keeps the mover's king out of check.
 pub fn is_legal(mut b: board.Board, m: Move) -> bool {
     let us = b.side

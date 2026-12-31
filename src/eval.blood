@@ -1,0 +1,98 @@
+// Static evaluation: material plus a bonus for where each piece stands. The values are Tomasz
+// Michniewski's "Simplified Evaluation Function" with its middlegame king table,
+// https://www.chessprogramming.org/Simplified_Evaluation_Function.
+
+namespace eval
+
+/// Centipawns, indexed by `PieceType.index`. The king has no price: it is never captured.
+pub const VALUES: [i32; 6] = [100, 320, 330, 500, 900, 0]
+
+// Drawn as White sees the board, rank 8 first, so White's square `s` is entry `s ^ 56`
+// and Black's is entry `s`.
+priv const BONUS: [[i32; 64]; 6] = [
+    [
+          0,   0,   0,   0,   0,   0,   0,   0,
+         50,  50,  50,  50,  50,  50,  50,  50,
+         10,  10,  20,  30,  30,  20,  10,  10,
+          5,   5,  10,  25,  25,  10,   5,   5,
+          0,   0,   0,  20,  20,   0,   0,   0,
+          5,  -5, -10,   0,   0, -10,  -5,   5,
+          5,  10,  10, -20, -20,  10,  10,   5,
+          0,   0,   0,   0,   0,   0,   0,   0,
+    ],
+    [
+        -50, -40, -30, -30, -30, -30, -40, -50,
+        -40, -20,   0,   0,   0,   0, -20, -40,
+        -30,   0,  10,  15,  15,  10,   0, -30,
+        -30,   5,  15,  20,  20,  15,   5, -30,
+        -30,   0,  15,  20,  20,  15,   0, -30,
+        -30,   5,  10,  15,  15,  10,   5, -30,
+        -40, -20,   0,   5,   5,   0, -20, -40,
+        -50, -40, -30, -30, -30, -30, -40, -50,
+    ],
+    [
+        -20, -10, -10, -10, -10, -10, -10, -20,
+        -10,   0,   0,   0,   0,   0,   0, -10,
+        -10,   0,   5,  10,  10,   5,   0, -10,
+        -10,   5,   5,  10,  10,   5,   5, -10,
+        -10,   0,  10,  10,  10,  10,   0, -10,
+        -10,  10,  10,  10,  10,  10,  10, -10,
+        -10,   5,   0,   0,   0,   0,   5, -10,
+        -20, -10, -10, -10, -10, -10, -10, -20,
+    ],
+    [
+          0,   0,   0,   0,   0,   0,   0,   0,
+          5,  10,  10,  10,  10,  10,  10,   5,
+         -5,   0,   0,   0,   0,   0,   0,  -5,
+         -5,   0,   0,   0,   0,   0,   0,  -5,
+         -5,   0,   0,   0,   0,   0,   0,  -5,
+         -5,   0,   0,   0,   0,   0,   0,  -5,
+         -5,   0,   0,   0,   0,   0,   0,  -5,
+          0,   0,   0,   5,   5,   0,   0,   0,
+    ],
+    [
+        -20, -10, -10,  -5,  -5, -10, -10, -20,
+        -10,   0,   0,   0,   0,   0,   0, -10,
+        -10,   0,   5,   5,   5,   5,   0, -10,
+         -5,   0,   5,   5,   5,   5,   0,  -5,
+          0,   0,   5,   5,   5,   5,   0,  -5,
+        -10,   5,   5,   5,   5,   5,   0, -10,
+        -10,   0,   5,   0,   0,   0,   0, -10,
+        -20, -10, -10,  -5,  -5, -10, -10, -20,
+    ],
+    [
+        -30, -40, -40, -50, -50, -40, -40, -30,
+        -30, -40, -40, -50, -50, -40, -40, -30,
+        -30, -40, -40, -50, -50, -40, -40, -30,
+        -30, -40, -40, -50, -50, -40, -40, -30,
+        -20, -30, -30, -40, -40, -30, -30, -20,
+        -10, -20, -20, -20, -20, -20, -20, -10,
+         20,  20,   0,   0,   0,   0,  20,  20,
+         20,  30,  10,   0,   0,  10,  30,  20,
+    ],
+]
+
+/// Value and bonus of every piece on every square, positive for White and negative for Black.
+priv fn score_table() -> [[i32; 64]; 12] {
+    let t: [[i32; 64]; 12] = [[0; 64]; 12]
+    for kind in 0..6 {
+        for s in 0..64 {
+            t[kind][s] = VALUES[kind] + BONUS[kind][s ^ 56]
+            t[kind + 6][s] = -(VALUES[kind] + BONUS[kind][s])
+        }
+    }
+    t
+}
+
+priv const SCORES: [[i32; 64]; 12] = score_table()
+
+/// Centipawns from the side to move's point of view: positive means it stands better.
+pub fn evaluate(b: board.Board) -> i32 {
+    let white: i32 = 0
+    let left = b.occupied
+    while left != 0 {
+        let s = bitboard.pop_lsb(mut left)
+        white += SCORES[b.piece_at(s).index()][s.index()]
+    }
+    if b.side == Color.White { white } else { -white }
+}
