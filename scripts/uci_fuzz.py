@@ -357,6 +357,19 @@ class Scenario:
     CASES = [burst, change_right_after_stop, change_during_search, ready_during_search, finite, finite, endless,
              searchmoves, options, garbage, handshakes, play_long_game]
 
+    def write_until_exit(self):
+        """The engine notices a closed stdout only when it writes, and one write is not enough: on
+        Linux, a process being started by another scenario holds a copy of the pipe for a moment."""
+        p = self.engine.p
+        end = time.monotonic() + self.engine.timeout
+        while p.poll() is None and time.monotonic() < end:
+            try:
+                p.stdin.write(b"isready\n")
+                p.stdin.flush()
+            except OSError:
+                return
+            time.sleep(0.02)
+
     def finish(self):
         """Ends the engine, half of the time during a search."""
         if self.rng.random() < 0.5:
@@ -372,12 +385,7 @@ class Scenario:
         else:
             self.engine.close_stdout()
             if way == "closed stdout":
-                # The engine notices at its next write, which a search may already have caused.
-                try:
-                    p.stdin.write(b"isready\n")
-                    p.stdin.flush()
-                except OSError:
-                    pass
+                self.write_until_exit()
             else:
                 p.stdin.close()
         try:
