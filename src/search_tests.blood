@@ -199,7 +199,7 @@ test "a cleared table gives the same search again, a kept one a quicker search" 
         let b = board.Board.from_fen(KIWIPETE)?
         let first = s.run(mut b, Limits { depth: 4 })
         let kept = s.run(mut b, Limits { depth: 4 })
-        s.table.clear()
+        s.clear()
         let again = s.run(mut b, Limits { depth: 4 })
         assert first.nodes == again.nodes && first.best == again.best && first.score == again.score
         assert kept.nodes < first.nodes && kept.best == first.best
@@ -225,7 +225,8 @@ priv fn poison(mut s: Searcher, mut b: board.Board, depth: u64, mut t: std.Tape)
 test "colliding hashes never lead to an illegal move" (seed: u64, mut t: std.Tape) {
     provide { std.sys.Clock.Fixed, Control.Quiet } {
         let s = Searcher.new(1)
-        let b = board.Board.from_fen(if t.pick(2) == 0 { KIWIPETE } else { "8/2p5/3p4/KP5r/1R3p1k/8/4P1P1/8 w - - 0 1" })?
+        // Few pieces, since this runs in the slow interpreter, but every kind of special move.
+        let b = board.Board.from_fen(if t.pick(2) == 0 { "r3k2r/1P6/8/3pP3/8/8/5PPP/R3K2R w KQkq d6 0 1" } else { "8/2p5/3p4/KP5r/1R3p1k/8/4P1P1/8 w - - 0 1" })?
         let fen = b.to_fen()
         // As in the search to come, so that none of it counts as outdated.
         s.table.new_search()
@@ -234,6 +235,26 @@ test "colliding hashes never lead to an illegal move" (seed: u64, mut t: std.Tap
         assert movegen.parse_uci(b, found.best.to_uci())? == found.best
         assert b.to_fen() == fen && b.broken_invariant() == Option.None
         for i in 0..s.line.len() { b.make_move(movegen.parse_uci(b, s.line[i].to_uci())?) }
+    }
+}
+
+test "the first move tried causes most cutoffs" {
+    provide { std.sys.Clock.Fixed, Control.Quiet } {
+        let s = Searcher.new(1)
+        let cutoffs: u64 = 0
+        let first: u64 = 0
+        // Together, because a single shallow search can be far from typical.
+        for fen in [
+            KIWIPETE, "r4rk1/1pp1qppp/p1np1n2/2b1p1B1/2B1P1b1/P1NP1N2/1PP1QPPP/R4RK1 w - - 0 10",
+            "r1bqk2r/pp1nbppp/2p1pn2/3p4/2PP4/2NBPN2/PP3PPP/R1BQK2R w KQkq - 0 7",
+        ] {
+            s.clear()
+            let b = board.Board.from_fen(fen)?
+            let _ = s.run(mut b, Limits { depth: 4 })
+            cutoffs += s.cutoffs
+            first += s.first_cutoffs
+        }
+        assert cutoffs > 1000 && first * 100 >= cutoffs * 85
     }
 }
 

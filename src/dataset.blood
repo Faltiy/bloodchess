@@ -1,0 +1,295 @@
+// Checks a file of training games and describes what is in it, before a net learns from it.
+//
+// Reading a file replays every game, which finds damage. It cannot find a score with the wrong
+// sign, because the games are still legal. For that, the scores are compared with who won.
+
+namespace dataset
+
+// The trainer's default filter (`Filter::default` in the viriformat crate). A position is
+// skipped for the first of these reasons that applies, in this order.
+priv const MIN_PLY: u64 = 16
+priv const MAX_SCORE: i32 = 31_339
+priv const MIN_PIECES: u64 = 4
+priv const SKIP_REASONS: [str; 5] = [
+    "in the first 8 moves", "mate score", "under 4 pieces", "capture or promotion played", "in check"
+]
+
+/// Upper ends of the score bands, in centipawns for White. The last band has none.
+priv const BAND_ENDS: [i32; 10] = [-1000, -600, -300, -150, -50, 50, 150, 300, 600, 1000]
+
+/// A score this large names a likely winner.
+priv const CLEAR_SCORE: i32 = 100
+/// Fewer games than this say nothing about the direction of the scores.
+pub const MIN_JUDGED: u64 = 20
+
+/// Why a file must not be used.
+@derive(Copy, Eq, Show)
+pub enum Fault {
+    NoGames
+    Unreadable { error: viriformat.ReadError }
+    /// The last position is mate or a draw by the rules, and the stored result says otherwise.
+    WrongResult { ending: rules.Outcome, stored: viriformat.Outcome }
+    /// With this side to move, scores do not point to the winner.
+    WrongDirection { to_move: Color }
+}
+
+/// What the games before any fault contain. "Kept" positions are those the trainer will use.
+/// Pairs are indexed by the side to move, results by `viriformat.Outcome`: Black, draw, White.
+pub struct Report {
+    pub fault: Option<Fault>
+    /// Where the good games end: the start of the bad game, or the end of the file.
+    pub good_bytes: u64
+    pub games: u64
+    pub results: [u64; 3]
+    pub positions: u64
+    pub shortest: u64
+    pub longest: u64
+    pub skipped: [u64; 5]
+    pub kept: u64
+    /// Kept positions that already appeared earlier in the file.
+    pub repeated: u64
+    /// Kept positions with 2 to 5 pieces, 6 to 9, and so on.
+    pub by_pieces: [u64; 8]
+    pub band_counts: [[u64; 2]; 11]
+    /// Half points White went on to score from those positions.
+    pub band_points: [[u64; 2]; 11]
+    /// Won games with clear scores, and those where most of these scores favored the winner.
+    pub judged: [u64; 2]
+    pub agreed: [u64; 2]
+}
+
+priv fn empty() -> Report {
+    Report {
+        fault: .None, good_bytes: 0, games: 0, results: [0; 3], positions: 0, shortest: 0, longest: 0
+        skipped: [0; 5], kept: 0, repeated: 0, by_pieces: [0; 8]
+        band_counts: [[0; 2]; 11], band_points: [[0; 2]; 11], judged: [0; 2], agreed: [0; 2]
+    }
+}
+
+/// Reads all games in `data`, stopping at the first bad one.
+pub fn inspect(data: [u8]) -> Report {
+    let r = empty()
+    let seen: Vec<u64> = []
+    let at: u64 = 0
+    while r.fault.is_none() {
+        match try viriformat.read_game(data, mut at) {
+            .Ok(.Some(g)) => {
+                r.fault = add_game(mut r, mut seen, g)
+                if r.fault.is_none() { r.good_bytes = at }
+            }
+            .Ok(.None) => {
+                r.good_bytes = at
+                break
+            }
+            .Err(error) => { r.fault = .Some(Fault.Unreadable { error }) }
+        }
+    }
+    std.slice.sort_u64(mut seen)
+    for i in 1..std.num.max(seen.len(), 1) { if seen[i] == seen[i - 1] { r.repeated += 1 } }
+    if r.fault.is_none() { r.fault = overall_fault(r) }
+    r
+}
+
+priv fn overall_fault(r: Report) -> Option<Fault> {
+    if r.games == 0 { return .Some(Fault.NoGames) }
+    for side in [Color.White, Color.Black] {
+        let i = side.index()
+        // Correct scores agree in nearly every game, flipped ones in almost none, and scores
+        // that have nothing to do with the result in about half.
+        if r.judged[i] >= MIN_JUDGED && r.agreed[i] * 3 < r.judged[i] * 2 {
+            return .Some(Fault.WrongDirection { to_move: side })
+        }
+    }
+    .None
+}
+
+/// Counts one game, unless its result is wrong.
+priv fn add_game(mut r: Report, mut seen: Vec<u64>, g: viriformat.Game) -> Option<Fault> {
+    let last = g.start.clone()
+    for s in g.steps {
+        last.make_move(s.played)
+        last.compact_history()
+    }
+    let ending = rules.outcome(mut last)
+    let expected = match ending {
+        .Ongoing => g.outcome // Stopped early, so any result is possible.
+        .Checkmate => if last.side == Color.White { viriformat.Outcome.BlackWins } else { viriformat.Outcome.WhiteWins }
+        _ => viriformat.Outcome.Draw
+    }
+    if expected != g.outcome { return .Some(Fault.WrongResult { ending, stored: g.outcome }) }
+
+    let half_points: u64 = match g.outcome {
+        .BlackWins => 0
+        .Draw => 1
+        .WhiteWins => 2
+    }
+    let length = g.steps.len()
+    r.shortest = if r.games == 0 { length } else { std.num.min(r.shortest, length) }
+    r.longest = std.num.max(r.longest, length)
+    r.games += 1
+    r.results[half_points] += 1
+    r.positions += length
+
+    // Clear scores for White minus those for Black.
+    let lean: [i64; 2] = [0; 2]
+    let b = g.start.clone()
+    for s in g.steps {
+        let value = s.score.to_i32()
+        if skip_reason(b, s.played, value) is .Some(reason) {
+            r.skipped[reason] += 1
+        } else {
+            let side = b.side.index()
+            r.kept += 1
+            r.by_pieces[(b.occupied.popcount() - 2) / 4] += 1
+            let band = band_of(value)
+            r.band_counts[band][side] += 1
+            r.band_points[band][side] += half_points
+            if value >= CLEAR_SCORE { lean[side] += 1 }
+            if value <= -CLEAR_SCORE { lean[side] -= 1 }
+            seen.push(b.hash)
+        }
+        b.make_move(s.played)
+        b.compact_history()
+    }
+    if g.outcome != viriformat.Outcome.Draw {
+        for side in 0..2 {
+            if lean[side] == 0 { continue }
+            r.judged[side] += 1
+            if (lean[side] > 0) == (g.outcome == viriformat.Outcome.WhiteWins) { r.agreed[side] += 1 }
+        }
+    }
+    .None
+}
+
+/// Why the trainer will skip this position, as an index into `SKIP_REASONS`.
+priv fn skip_reason(b: board.Board, played: Move, value: i32) -> Option<u64> {
+    let ply = (b.fullmove.to_u64() - 1) * 2 + b.side.index()
+    if ply < MIN_PLY { return .Some(0) }
+    if value >= MAX_SCORE || value <= -MAX_SCORE { return .Some(1) }
+    if b.occupied.popcount() < MIN_PIECES { return .Some(2) }
+    if played.is_capture() || played.is_promotion() { return .Some(3) }
+    if b.in_check(b.side) { return .Some(4) }
+    .None
+}
+
+priv fn band_of(value: i32) -> u64 {
+    for i in 0..10 { if value < BAND_ENDS[i] { return i } }
+    10
+}
+
+/// The report as text. `name` and `digest` identify the file it is about.
+pub fn Report.to_text(r: Report, name: str, digest: str, size: u64) -> str {
+    let out = "Dataset:  $name\nSHA-256:  $digest\nSize:     $size bytes\n"
+    match r.fault {
+        .None => out.push("Verdict:  OK\n")
+        .Some(f) => out.push("Verdict:  REJECTED: ${describe(f, r)}\n")
+    }
+    out.push("\nGames:                ${r.games}\n")
+    if r.games == 0 { return out }
+    out.push("White wins:           ${share(r.results[2], r.games)}\n")
+    out.push("Draws:                ${share(r.results[1], r.games)}\n")
+    out.push("Black wins:           ${share(r.results[0], r.games)}\n")
+    out.push("White's score:        ${percent(r.results[2] * 2 + r.results[1], r.games * 2)}\n")
+    let average = std.text.fmt_f64_fixed(r.positions.to_f64() / r.games.to_f64(), 1)
+    out.push("Moves by either side: $average per game, from ${r.shortest} to ${r.longest}\n")
+
+    out.push("\nPositions:            ${r.positions}\n")
+    out.push("Kept for training:    ${share(r.kept, r.positions)}\n")
+    out.push("Repeated among those: ${share(r.repeated, r.kept)}\n")
+    out.push("Skipped, by the first reason that applies:\n")
+    for i in 0..5 { out.push("  ${share(r.skipped[i], r.positions)} ${SKIP_REASONS[i]}\n") }
+
+    out.push("\nKept positions by number of pieces:\n")
+    for i in 0..8 {
+        column(mut out, "${i * 4 + 2} to ${std.num.min(i * 4 + 5, 32)}", 10)
+        out.push("  ${share(r.by_pieces[i], r.kept)}\n")
+    }
+
+    out.push("\nKept positions by score in centipawns, and White's result from them. Both are from\n")
+    out.push("White's side, so both result columns must rise from top to bottom.\n")
+    out.push("           Score   Positions   Share   White to move   Black to move\n")
+    for i in 0..11 {
+        let label = if i == 0 {
+            "under ${BAND_ENDS[0]}"
+        } else if i == 10 {
+            "${BAND_ENDS[9]} and up"
+        } else {
+            "${BAND_ENDS[i - 1]} to ${BAND_ENDS[i] - 1}"
+        }
+        let count = r.band_counts[i][0] + r.band_counts[i][1]
+        column(mut out, label, 16)
+        column(mut out, "$count", 12)
+        column(mut out, percent(count, r.kept), 8)
+        for side in 0..2 { column(mut out, percent(r.band_points[i][side], r.band_counts[i][side] * 2), 16) }
+        out.push("\n")
+    }
+
+    out.push("\nWon games where most clear scores favored the winner:\n")
+    for side in 0..2 {
+        out.push(if side == 0 { "  White to move: " } else { "  Black to move: " })
+        out.push("${r.agreed[side]} of ${r.judged[side]}")
+        if r.judged[side] < MIN_JUDGED { out.push(" (too few to tell whether the signs are right)") }
+        out.push("\n")
+    }
+    out
+}
+
+priv fn describe(f: Fault, r: Report) -> str {
+    let place = "game ${r.games + 1}, which starts at byte ${r.good_bytes}"
+    match f {
+        .NoGames => "it has no games"
+        .Unreadable { error } => {
+            let what = match error {
+                .Truncated => "the file ends in the middle of the game"
+                .BadPosition => "the start position is impossible"
+                .BadOutcome => "the stored result is not 0, 1 or 2"
+                .IllegalMove { ply } => "move ${ply + 1} is illegal"
+            }
+            "$place: $what"
+        }
+        .WrongResult { ending, stored } => {
+            let text = "the stored result is ${std.text.show(stored)}, but the game ends in ${std.text.show(ending)}"
+            "$place: ${text.replace("Outcome.", "")}"
+        }
+        .WrongDirection { to_move } => {
+            let side = if to_move == Color.White { "White" } else { "Black" }
+            "with $side to move, the scores do not point to the winner; look for a wrong sign"
+        }
+    }
+}
+
+priv fn percent(part: u64, whole: u64) -> str {
+    if whole == 0 { return "-" }
+    "${std.text.fmt_f64_fixed(part.to_f64() * 100.0 / whole.to_f64(), 1)}%"
+}
+
+priv fn share(part: u64, whole: u64) -> str { "$part (${percent(part, whole)})" }
+
+priv fn column(mut out: str, text: str, width: u64) { std.text.push_pad_start(mut out, text, width, std.text.Char(32)) }
+
+/// `check-data FILE`: prints the report and saves it as `FILE.report.txt`. Returns 0 if the file
+/// may be used, 1 if it may not, and 2 if it could not be checked.
+pub fn command(args: [str]) -> u8 needs { std.sys.Stdio, std.sys.Fs } {
+    if args.len != 1 {
+        std.sys.Stdio.eprintln("usage: bloodchess check-data FILE")
+        return 2
+    }
+    let path = args[0]
+    let data = std.bytes.Bytes.new()
+    std.sys.Fs.read_into(path, mut data) catch { std.sys.IoError { .. } => {
+        std.sys.Stdio.eprintln("bloodchess: cannot read $path")
+        return 2
+    } }
+    let r = inspect(data)
+    let text = r.to_text(path, std.enc.hex_str(std.crypto.sha256(data)), data.len())
+    let saved = "$path.report.txt"
+    std.sys.write_text(saved, text) catch { std.sys.IoError { .. } => {
+        std.sys.Stdio.eprintln("bloodchess: cannot write $saved")
+        return 2
+    } }
+    // The report is saved by now, so this does not change the verdict.
+    if (try std.sys.Stdio.write_out(text)).is_err() {
+        std.sys.Stdio.eprintln("bloodchess: cannot write to stdout; the report is in $saved")
+    }
+    if r.fault.is_none() { 0 } else { 1 }
+}

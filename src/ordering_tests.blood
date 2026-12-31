@@ -1,0 +1,92 @@
+namespace ordering
+
+priv fn list(b: board.Board, moves: [str]) -> MoveList fails { movegen.MoveError } {
+    let l = MoveList.new()
+    for m in moves { l.push(movegen.parse_uci(b, m)?) }
+    l
+}
+
+test "moves are tried group by group" {
+    // White can take on d5 with pawn, knight or queen, take a knight on b8 and promote on a8.
+    let b = board.Board.from_fen("1n2k3/P7/8/3r4/4P3/2N5/3Q4/4K3 w - - 0 1")?
+    let o = Ordering.new()
+    let last = Move.new(Square.from_index(43), Square.from_index(35), FLAG_QUIET)
+    let l = list(b, ["e1f1", "e1e2", "e1f2", "e1d1"])?
+    o.learn(b, l, 0, 5, 3, last)
+    o.learn(b, l, 1, 5, 3, MOVE_NONE)
+    o.learn(b, l, 2, 5, 3, MOVE_NONE)
+    let order = list(b, [
+        "d2h6", "a7b8q", "a7a8q", "e4d5", "c3d5", "d2d5", "e1f2", "e1e2", "e1f1", "d2e3", "e1d1", "a7b8n", "a7a8r",
+    ])?
+    // One bad result for the last quiet move.
+    adjust(mut o, history_slot(Color.White, order.at(10)), -10)
+    let hint = order.at(0)
+    let counter = o.counter(b, last)
+    let before = std.i32.MAX
+    for i in 0..order.len() {
+        let rating = o.rate(b, order.at(i), 5, hint, counter)
+        assert rating < before || (i == 12 && rating == before)
+        before = rating
+    }
+    // Another ply has its own killers.
+    assert o.rate(b, l.at(2), 6, hint, counter) < COUNTER
+}
+
+test "a losing capture goes after quiet moves and before underpromotions" {
+    let b = board.Board.startpos()
+    let o = Ordering.new()
+    let worst = TACTICAL - PieceType.King.index().to_i32()
+    let best = TACTICAL + 32 * PieceType.Queen.index().to_i32()
+    // A king taking a pawn rates lowest of all captures.
+    assert is_unproven(best) && !is_unproven(HINT) && !is_unproven(KILLER + 1) && !is_unproven(demoted(best))
+    assert demoted(best) < -MAX_HISTORY && demoted(worst) > UNDERPROMOTION
+    assert o.rate(b, MOVE_NONE, 0, MOVE_NONE, MOVE_NONE) == HINT
+}
+
+test "a killer is not stored twice" {
+    let b = board.Board.startpos()
+    let o = Ordering.new()
+    let l = list(b, ["e2e4", "d2d4"])?
+    o.learn(b, l, 0, 2, 1, MOVE_NONE)
+    o.learn(b, l, 1, 2, 1, MOVE_NONE)
+    o.learn(b, l, 1, 2, 1, MOVE_NONE)
+    assert o.killers[4] == l.at(1) && o.killers[5] == l.at(0)
+}
+
+test "history rewards the cutoff and punishes the quiet moves before it" {
+    let b = board.Board.from_fen("4k3/8/8/3p4/4P3/8/8/4K3 w - - 0 1")?
+    let o = Ordering.new()
+    let l = list(b, ["e4d5", "e1e2", "e1d1", "e1f1"])?
+    o.learn(b, l, 2, 0, 3, MOVE_NONE)
+    for (i, want) in [(0u64, 0i32), (1, -144), (2, 144), (3, 0)] {
+        assert o.history[history_slot(Color.White, l.at(i))] == want
+    }
+    assert o.history[history_slot(Color.Black, l.at(2))] == 0
+}
+
+test "history never passes its limit" {
+    let b = board.Board.startpos()
+    let o = Ordering.new()
+    let l = list(b, ["e2e4", "d2d4"])?
+    for _ in 0..2_000 { o.learn(b, l, 1, 0, 127, MOVE_NONE) }
+    let good = o.history[history_slot(Color.White, l.at(1))]
+    let bad = o.history[history_slot(Color.White, l.at(0))]
+    assert good > MAX_HISTORY - 100 && good <= MAX_HISTORY && bad < 100 - MAX_HISTORY && bad >= -MAX_HISTORY
+    assert MAX_HISTORY < COUNTER && -MAX_HISTORY > UNDERPROMOTION
+    // One surprise is enough to start back.
+    o.learn(b, l, 0, 0, 10, MOVE_NONE)
+    assert o.history[history_slot(Color.White, l.at(0))] > bad + 1_600
+}
+
+test "a new search drops killers and halves history, a new game drops everything" {
+    let b = board.Board.startpos()
+    let o = Ordering.new()
+    let l = list(b, ["e2e4"])?
+    let last = Move.new(Square.from_index(52), Square.from_index(51), FLAG_QUIET)
+    o.learn(b, l, 0, 0, 2, last)
+    o.new_search()
+    assert o.killers[0].is_none() && o.history[history_slot(Color.White, l.at(0))] == 32
+    assert o.counter(b, last) == l.at(0)
+    o.clear()
+    assert o.counter(b, last).is_none() && o.history[history_slot(Color.White, l.at(0))] == 0
+}

@@ -79,10 +79,13 @@ flowchart LR
 | `src/score.blood` | Score limits, mate distances, UCI score text | Overflow checks stay on |
 | `src/tt.blood` | Transposition table: 16-byte entries, one per slot, any size from 1 to 1024 MB | `std.u64.mul_hi` indexing (no `%`) |
 | `src/eval.blood` | Material, piece-square bonuses and mobility, tapered from middlegame to endgame | Pure `Copy` arithmetic |
-| `src/search.blood` | Iterative deepening, alpha-beta, quiescence search, move ordering | `needs { std.sys.Clock, Control }`, so tests can fake time and `stop` |
+| `src/see.blood` | What a series of captures on one square wins or loses | Fixed-size array, no heap |
+| `src/ordering.blood` | Which moves to try first: MVV-LVA, killers, countermoves, history, losing captures | Scores bounded by construction, so no overflow |
+| `src/search.blood` | Iterative deepening, alpha-beta, quiescence search | `needs { std.sys.Clock, Control }`, so tests can fake time and `stop` |
 | `src/san.blood` | Moves in algebraic notation (`Nxf7+`), written strictly and read forgivingly | Not on a hot path; no UCI command uses it |
 | `src/epd.blood` | EPD test positions: `bm`, `am`, `id`, `ce`, and `c0` point lists | Parses text; reading the file is up to the caller |
 | `src/viriformat.blood` | Training games to bytes and back, in the format the bullet trainer reads | `std.bytes`, typed read errors |
+| `src/dataset.blood` | The `check-data` command: accepts or rejects a file of training games and reports what is in it | `needs { std.sys.Fs }`, tested on an in-memory file system |
 | `src/uci.blood` | UCI commands, options, output and time per move | `needs { std.sys.Stdio, std.sys.Clock }` |
 | `src/link.blood` | Reads stdin on a second task, so commands are heard during a search | `scope` / `fork`, `std.sync.Channel` |
 | `src/main.blood` | Entry point. `provide { std.sys.Host }` is allowed only in roots (`main` and tests) and is lazy | `pub fn main() -> u8` |
@@ -167,6 +170,8 @@ python scripts/match.py new.exe old.exe --tc 8+0.08          # needs an idle one
 ### 4.7 UCI Edge Cases
 
 - **Bad moves:** `position ... moves` stops before the first move that is malformed or illegal, keeps the moves before it, ignores the rest, and says so in an `info string`. A bad FEN leaves the old position in place. The message goes to stdout because GUIs log `info string` but often discard stderr.
+- **One `stop` per search:** a search reads no further than the first `stop`, so a later one still ends the search it was meant for. Before, quick `go infinite` / `stop` pairs could leave the engine thinking forever.
+- **Hostile input:** `scripts/uci_fuzz.py` plays random scenarios with garbage, damaged FENs, impossible clocks, 1,000-ply games and broken pipes. It checks for crashes, silence over 2 seconds, illegal moves and wrong positions. Setting `Hash` to 1024 MB may take longer than that, because the table is cleared first.
 - **Shutting down:** `quit`, end of input, a closed stdout and Ctrl+C each end a running search in under 100 ms (`scripts/shutdown_test.py`). A closed stdout is noticed at the next write. Ctrl+C is left to the operating system: the engine has no files to save, so it needs no handler.
 - **End of input with a limited search:** the search finishes first, so commands can be piped in from a file.
 
@@ -253,5 +258,9 @@ One row per tested change, rejected ones included. All matches use `scripts/matc
 |---|---|---|---|---|---|---|---|---|
 | 2026-12-30 | Tapered PeSTO tables (BC-054) | One middlegame table | 10,000 nodes | 206 | 136 / 17 / 53 | +148 ± 50 | Accepted | Seed 1. About 16% fewer nodes per second (2.60 M against 3.11 M, median of 12 alternating runs, other programs running), which a node limit does not count. |
 | 2026-12-30 | 10 centipawns for the side to move (BC-054) | Tapered tables without it | 3,000 nodes | 856 | 425 / 104 / 327 | +40 ± 22 | Accepted | Seed 2. |
+| 2026-12-30 | Killers, countermoves and history (BC-043) | Captures first, quiet moves as generated | 10,000 nodes | 140 | 89 / 18 / 33 | +147 ± 50 | Accepted | Default seed. About 5% fewer nodes per second in fixed-depth runs on a busy computer, which a node limit does not count. |
 | 2026-12-30 | Mobility of knights, bishops, rooks and queens (BC-055) | Tapered tables and tempo | 5,000 nodes, 6,100 for the old build | 3,856 | 1603 / 621 / 1632 | -3 ± 10 | Rejected | Seed 3. Safe squares above a usual number, with the linear weights of Fruit 2.1. It needs about 22% more CPU time per node (median of 16 alternating runs from 0.93 to 1.68 times, other programs running), so the old build got 22% more nodes. The code is on branch `bc-055-mobility`. |
 | 2026-12-31 | The same mobility, limited to ±100 and skipped when it cannot matter (BC-055) | Tapered tables and tempo | 5,000 nodes each | 936 | 448 / 135 / 353 | +35 ± 20 | Accepted | Seed 4. CPU time per node is 0.98 times the old build's (median of 16 alternating runs from 0.90 to 1.33, other programs running), so no extra nodes were given. |
+| 2026-12-31 | Capture evaluation: skip losing captures in quiescence search, try them last elsewhere (BC-044) | The search with legal moves only | 10,000 nodes | 224 | 130 / 36 / 58 | +116 ± 41 | Accepted | Default seed. About 20% fewer nodes per second on a busy computer, which a node limit does not count, but 33% fewer nodes to the same depth. |
+| 2026-12-31 | Only the second half of that: losing captures last | Skipping them in quiescence search alone | 10,000 nodes | 444 | 187 / 81 / 176 | +9 ± 24 | Undecided | Default seed. Stopped after 3.5 minutes. Kept, since it does no harm. |
+| 2026-12-31 | Both halves again, allowing for speed | The search with legal moves only | 10,000 nodes, 12,500 for the old build | 654 | 313 / 113 / 228 | +45 ± 23 | Accepted | Default seed. |

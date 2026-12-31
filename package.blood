@@ -4,6 +4,6 @@ Package {
     name: "bloodchess"
     src: "src"
     entry: "main"
-    caps: [.Stdio, .Clock, .Process, .Scheduler, .Env]
+    caps: [.Stdio, .Clock, .Process, .Scheduler, .Env, .Fs]
     test_caps: [.Stdio, .Clock, .Process, .Scheduler]
 }
