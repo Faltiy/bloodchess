@@ -191,6 +191,23 @@ test "isolated pawns count against their owner" {
     assert isolated_balance(board.Board.from_fen("4k3/pp6/8/8/8/8/P6P/4K3 w - - 0 1")?) == -2
 }
 
+/// Open and half-open files for White's rooks, then for Black's.
+priv fn both_rook_files(b: board.Board) -> (i32, i32, i32, i32) {
+    let (white_open, white_half) = rook_files(b, Color.White)
+    let (black_open, black_half) = rook_files(b, Color.Black)
+    (white_open, white_half, black_open, black_half)
+}
+
+test "rooks count by the pawns on their file" {
+    // White: a1 behind its own pawn, d1 open, h1 against a black pawn. Black: h8 behind its own.
+    let b = board.Board.from_fen("4k2r/7p/8/8/8/8/P7/R2RK2R w - - 0 1")?
+    assert both_rook_files(b) == (1, 1, 0, 0)
+    // The pawn may also be behind the rook.
+    let behind = board.Board.from_fen("4k3/8/8/r7/R7/8/P6p/4K3 w - - 0 1")?
+    assert both_rook_files(behind) == (0, 0, 0, 1)
+    assert both_rook_files(board.Board.startpos()) == (0, 0, 0, 0)
+}
+
 test "mobility is limited" {
     // Ten knights with 68 squares together, where 40 is usual: 28 more, at 4 each.
     let b = board.Board.from_fen("7k/8/2N2N2/8/2NNNN2/2NNNN2/8/7K b - - 0 1")?
