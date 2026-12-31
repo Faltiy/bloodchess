@@ -69,6 +69,8 @@ pub struct Searcher {
     pub only: Vec<Move>
     /// Kept between searches of one game. `Searcher.clear` starts a new one.
     pub table: tt.Table
+    /// Off only in tests: which stored scores get used depends on the order moves are searched in.
+    priv reuse_scores: bool
     priv ordering: ordering.Ordering
     priv limits: Limits
     priv start_ns: u64
@@ -109,6 +111,7 @@ pub fn Searcher.new(hash_mb: u64) -> Searcher {
     Searcher {
         only: []
         table: tt.Table.new(hash_mb)
+        reuse_scores: true
         ordering: ordering.Ordering.new()
         limits: Limits {}
         start_ns: 0
@@ -248,7 +251,7 @@ needs { std.sys.Clock, Control } {
     if s.table.probe(b.hash) is .Some(known) {
         hint = known.best
         if ply > 0 && known.depth.to_u64() >= depth && settles(known, ply, alpha, beta)
-            && b.halfmove_clock < NEAR_FIFTY {
+            && b.halfmove_clock < NEAR_FIFTY && s.reuse_scores {
             return known.score_at(ply)
         }
     }
