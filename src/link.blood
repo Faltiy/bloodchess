@@ -1,0 +1,188 @@
+// Keeping up with the GUI while a search runs.
+//
+// Reading stdin blocks, so a second task does it and puts each line in a queue. The main task
+// takes lines from there, and a running search looks into it now and then. Because `stop` waits
+// in the same queue as `go`, one sent right behind the other is never lost.
+
+namespace uci
+
+priv struct Traffic {
+    /// Lines that arrived during a search and are not for it, oldest first.
+    pending: Vec<str>
+    /// The current search has no limit of its own.
+    infinite: bool
+    stop: bool
+    quit: bool
+    output: Writer
+    /// Why writing no longer works.
+    lost: Option<Ending>
+}
+
+/// Shared by the reading task and the main task.
+pub linear struct Link {
+    priv inbox: std.sync.Channel<str>
+    priv traffic: std.sync.Mutex<Traffic>
+}
+
+/// Why the engine stopped.
+@derive(Copy, Eq, Show)
+pub enum Ending {
+    /// `quit`, or the end of input.
+    Finished
+    /// The GUI closed its end of stdout. Not an error.
+    OutputClosed
+    WriteFailed
+    ReadFailed
+    LineTooLong { max: u64 }
+}
+
+pub fn Link.new() -> Link {
+    Link {
+        inbox: std.sync.Channel.unbounded<str>()
+        traffic: std.sync.Mutex.new(Traffic {
+            pending: [], infinite: false, stop: false, quit: false, output: Writer.new(), lost: .None
+        })
+    }
+}
+
+pub fn Link.close(move l: Link) {
+    let Link { inbox, traffic } = move l
+    std.sync.Channel.release(move inbox)
+    let _ = std.sync.Mutex.into_inner(move traffic)
+}
+
+/// Writes `text` at once. After a failure this does nothing, and `lost` says why.
+pub fn Link.send(l: Link, text: str) needs { std.sys.Stdio } {
+    l.traffic.with { mut t =>
+        if t.lost.is_none() {
+            t.output.buf.push_str(text)
+            let open = t.output.send() catch { std.sys.IoError { .. } => {
+                t.lost = .Some(.WriteFailed)
+                true
+            } }
+            if !open { t.lost = .Some(.OutputClosed) }
+        }
+    }
+}
+
+pub fn Link.lost(l: Link) -> Option<Ending> { l.traffic.with { mut t => t.lost } }
+
+/// The next command, waiting for one if needed. `None` after `quit` or the end of input.
+pub fn Link.next(l: Link) -> Option<str> {
+    let quit = l.traffic.with { mut t => t.quit }
+    if quit { return .None }
+    let kept: Option<str> = l.traffic.with { mut t => (try t.pending.remove(0)).ok() }
+    if kept.is_some() { return kept }
+    let line = l.inbox.recv() catch { std.sync.ChannelClosed { .. } => { return .None } }
+    if line == "quit" { return .None }
+    .Some(line)
+}
+
+/// Call before each search. Forgets a `stop` meant for the last one.
+priv fn begin_search(l: Link, infinite: bool) {
+    l.traffic.with { mut t =>
+        t.infinite = infinite
+        t.stop = false
+    }
+}
+
+/// Handles a line that arrives during a search. Anything but `stop`, `quit` and `isready`
+/// waits until the search is over.
+priv fn Link.receive(l: Link, line: str) needs { std.sys.Stdio } {
+    if line == "isready" {
+        l.send("readyok\n")
+        return
+    }
+    l.traffic.with { mut t =>
+        match line {
+            "stop" | "ponderhit" => { t.stop = true }
+            "quit" => {
+                t.stop = true
+                t.quit = true
+            }
+            _ => t.pending.push(line.clone())
+        }
+    }
+}
+
+/// Whether the search should end: it was told to, nobody is listening any more, or it has no
+/// limit and input has ended, so nothing could ever stop it.
+priv fn Link.should_stop(l: Link) -> bool needs { std.sys.Stdio } {
+    let ended = false
+    while true {
+        match l.inbox.try_recv() {
+            .Ok(line) => l.receive(line)
+            .Err(e) => {
+                ended = e == std.sync.TryRecvError.Closed
+                break
+            }
+        }
+    }
+    l.traffic.with { mut t => t.stop || t.lost.is_some() || ended && t.infinite }
+}
+
+/// Holds back the answer to an infinite search that finished by itself.
+priv fn wait_for_stop(l: Link) needs { std.sys.Stdio } {
+    while !l.should_stop() {
+        let line = l.inbox.recv() catch { std.sync.ChannelClosed { .. } => { return } }
+        l.receive(line)
+    }
+}
+
+/// Lets a search hear the GUI and report to it.
+priv layer Listening(link: Link): search.Control needs { std.sys.Stdio } {
+    fn stop_requested() -> bool { link.should_stop() }
+    fn report(p: search.Progress, line: [Move]) { link.send(info_line(p, line)) }
+}
+
+/// Puts lines from stdin into the queue until `quit`, the end of input or an error. Windows
+/// programs may begin their output with a byte order mark, which is not part of the command.
+priv fn read_lines(queue: std.sync.Sink<str>) -> Ending needs { std.sys.Stdio } {
+    // This is how the other side sees the end.
+    defer std.sync.Sink.close(queue)
+    let input = Reader.new()
+    let first = true
+    try {
+        while input.next()? is .Some(line) {
+            let text = if first && line.starts_with("\u{FEFF}") { line[3..line.len()].trim().clone() } else { line }
+            first = false
+            let quit = text == "quit"
+            let _ = queue.send(move text)
+            if quit { break }
+        }
+        Ending.Finished
+    } catch {
+        std.sys.IoError { .. } => Ending.ReadFailed
+        std.io.TooLong { max } => Ending.LineTooLong { max }
+    }
+}
+
+/// Answers commands until `quit`, end of input or a closed stdout. Silent until asked.
+pub fn serve() -> Ending
+needs { std.sys.Stdio, std.sys.Clock, std.sys.Process, std.tasks.Tasks } {
+    let link = Link.new()
+    let queue = link.inbox.sink()
+    let ending = scope {
+        let reader = fork { read_lines(queue) }
+        let session = Session.new()
+        while link.next() is .Some(line) {
+            session.handle(line, link)
+            if link.lost().is_some() { break }
+        }
+        // The reader may be waiting for input that never comes, and it cannot be woken.
+        if link.lost() is .Some(why) { std.sys.Process.exit(exit_code(why)) }
+        reader.join_ok()
+    }
+    std.sync.Sink.release(move queue)
+    let lost = link.lost()
+    Link.close(move link)
+    lost ?? ending
+}
+
+/// The process's exit status.
+pub fn exit_code(e: Ending) -> u8 {
+    match e {
+        .Finished | .OutputClosed => 0
+        .WriteFailed | .ReadFailed | .LineTooLong { .. } => 1
+    }
+}

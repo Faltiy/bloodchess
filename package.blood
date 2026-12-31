@@ -3,6 +3,6 @@ Package {
     name: "bloodchess"
     src: "src"
     entry: "main"
-    caps: [.Stdio, .Clock]
-    test_caps: [.Stdio, .Clock]
+    caps: [.Stdio, .Clock, .Process, .Scheduler]
+    test_caps: [.Stdio, .Clock, .Process, .Scheduler]
 }

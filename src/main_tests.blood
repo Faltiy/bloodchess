@@ -1,35 +1,191 @@
-priv fn reply_to(input: str) -> str needs { std.sys.Stdio, std.sys.Stdio.CaptureControl, std.test.Asserts } fails { std.Malformed } {
+/// A GUI in memory: input is fed in advance and output kept. The clock stands still.
+layer FakeGui = { std.sys.Stdio.Capture, std.sys.Clock.Fixed, std.sys.Process.Test, std.tasks.PoolTasks }
+
+priv fn reply_to(input: str) -> str needs { FakeGui, std.test.Asserts } fails { std.Malformed } {
     std.sys.Stdio.Capture.feed_text(input)
     assert run() == 0
     assert std.sys.Stdio.Capture.stderr_text()? == ""
     std.sys.Stdio.Capture.stdout_text()?
 }
 
-test "engine is silent without input" {
-    provide { std.sys.Stdio.Capture } { assert reply_to("")? == "" }
+/// The last word that follows `bestmove`.
+priv fn best_of(input: str) -> str needs { FakeGui, std.test.Asserts } fails { std.Malformed } {
+    let best = ""
+    for line in reply_to(input)?.lines() {
+        if line.starts_with("bestmove ") { best = line[9..line.len()].clone() }
+    }
+    best
 }
 
-test "uci command prints the banner once" {
-    provide { std.sys.Stdio.Capture } {
-        assert reply_to("uci\n")? == "id name bloodchess 0.0.1\nid author Faltiy\nuciok\n"
+test "engine is silent without input" {
+    provide { FakeGui } { assert reply_to("")? == "" }
+}
+
+test "handshake" {
+    provide { FakeGui } {
+        let want = "id name bloodchess 0.0.1\nid author Faltiy\noption name Move Overhead type spin default 30 min 0 max 5000\nuciok\nreadyok\n"
+        assert reply_to("uci\nisready\nquit\n")? == want
     }
 }
 
+test "a byte order mark before the first command is skipped" {
+    provide { FakeGui } { assert reply_to("\u{FEFF}isready\n")? == "readyok\n" }
+}
+
 test "unknown and blank lines are ignored" {
-    provide { std.sys.Stdio.Capture } {
-        assert reply_to("\r\nhello\r\nuci now\r\n  isready \r\n")? == "readyok\n"
+    provide { FakeGui } {
+        assert reply_to("\r\nhello\r\nuci now\r\nstop\nponderhit\n  isready \r\n")? == "readyok\n"
     }
 }
 
 test "quit stops before later commands" {
-    provide { std.sys.Stdio.Capture } { assert reply_to("isready\nquit\nuci\n")? == "readyok\n" }
+    provide { FakeGui } { assert reply_to("isready\nquit\nuci\n")? == "readyok\n" }
 }
 
 test "an overlong line is reported on stderr" {
-    provide { std.sys.Stdio.Capture } {
+    provide { FakeGui } {
         let line: Vec<u8> = Vec.filled(1_048_577, 'a')
         std.sys.Stdio.Capture.feed(line)
         assert run() == 1
         assert std.sys.Stdio.Capture.stderr_text()?.contains("longer than 1048576 bytes")
+    }
+}
+
+test "a closed stdout ends the engine without an error" {
+    provide { FakeGui } {
+        std.sys.Stdio.Capture.feed_text("isready\nisready\n")
+        provide { ClosedStdout } { assert run() == 0 }
+        assert std.sys.Stdio.Capture.stderr_text()? == ""
+    }
+}
+
+/// Reads as usual, but every write finds the pipe closed.
+priv layer ClosedStdout: std.sys.Stdio needs { std.sys.Stdio } {
+    fn write_out(_bytes: [u8]) fails { std.sys.IoError } { fail std.sys.io(std.sys.IoKind.BrokenPipe, "") }
+    ..
+}
+
+test "each depth gives one info line and then a move" {
+    for depth in 1..=4 {
+        provide { FakeGui } {
+            let lines = reply_to("position startpos\ngo depth $depth\n")?.lines()
+            assert lines.len() == depth + 1
+            for i in 0..depth {
+                assert lines[i].starts_with("info depth ${i + 1} seldepth ")
+                for part in [" score cp ", " nodes ", " nps ", " time 0 ", " pv "] {
+                    assert lines[i].contains(part)
+                }
+            }
+            let first = lines[depth - 1].split(" pv ")[1].split(" ")[0].clone()
+            assert lines[depth] == "bestmove $first"
+        }
+    }
+}
+
+test "positions with castling, en passant and promotion moves" {
+    provide { FakeGui } {
+        let castled = "position startpos moves e2e4 e7e5 g1f3 b8c6 f1c4 f8c5 e1g1\nd\n"
+        assert reply_to(castled)?.contains("Fen: r1bqk1nr/pppp1ppp/2n5/2b1p3/2B1P3/5N2/PPPP1PPP/RNBQ1RK1 b kq - 5 4\n")
+    }
+    provide { FakeGui } {
+        let ep = "position startpos moves e2e4 a7a6 e4e5 d7d5 e5d6\nd\n"
+        assert reply_to(ep)?.contains("Fen: rnbqkbnr/1pp1pppp/p2P4/8/8/8/PPPP1PPP/RNBQKBNR b KQkq - 0 3\n")
+    }
+    provide { FakeGui } {
+        let promoted = "position  fen  k7/7P/8/8/8/8/8/K7\tw - - 0 1  moves h7h8Q\nd\n"
+        assert reply_to(promoted)?.contains("Fen: k6Q/8/8/8/8/8/8/K7 b - - 0 1\n")
+    }
+}
+
+test "a game longer than the board's history" {
+    provide { FakeGui } {
+        let line = "position startpos moves"
+        for _ in 0..500 { line.push(" g1f3 g8f6 f3g1 f6g8") }
+        let reply = reply_to("$line\nd\ngo depth 1\n")?
+        assert reply.contains(" w KQkq - 2000 1001\n") && reply.contains("bestmove ")
+    }
+}
+
+test "bad positions are reported and leave a usable board" {
+    provide { FakeGui } {
+        let reply = reply_to("position startpos moves e2e4\nposition fen 8/8/8/8/8/8/8/8 w - - 0 1\nd\n")?
+        assert reply.contains("info string position ignored, bad FEN: FenError.KingCount\n")
+        assert reply.contains("Fen: rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq e3 0 1\n")
+    }
+    provide { FakeGui } {
+        let reply = reply_to("position startpos moves e2e4 e2e4 e7e5\nd\nposition\nposition fen\nposition x\n")?
+        assert reply.contains("info string stopped before move e2e4: MoveError.Illegal\n")
+        assert reply.contains(" b KQkq e3 0 1\n")
+    }
+}
+
+test "ucinewgame goes back to the starting position" {
+    provide { FakeGui } {
+        assert reply_to("position startpos moves e2e4\nucinewgame\nd\n")?.contains("PPPPPPPP/RNBQKBNR w KQkq - 0 1\n")
+    }
+}
+
+test "finished games answer bestmove 0000" {
+    for fen in ["R5k1/5ppp/8/8/8/8/8/4K3 b - - 0 1", "7k/5K2/6Q1/8/8/8/8/8 b - - 0 1"] {
+        provide { FakeGui } { assert reply_to("position fen $fen\ngo depth 3\n")? == "bestmove 0000\n" }
+    }
+}
+
+test "searchmoves" {
+    provide { FakeGui } { assert best_of("go depth 2 searchmoves a2a3\n")? == "a2a3" }
+    provide { FakeGui } {
+        let best = best_of("go searchmoves a2a3 h2h3 a2a3 e2e5 junk depth 3\n")?
+        assert best == "a2a3" || best == "h2h3"
+    }
+    provide { FakeGui } { assert best_of("go depth 2 searchmoves e2e5 junk\n")? == "0000" }
+    // The restriction ends with the command.
+    provide { FakeGui } {
+        let queen = "position fen 4k3/8/8/3q4/4P3/8/8/4K3 w - - 0 1"
+        assert best_of("$queen\ngo depth 2 searchmoves e1e2\ngo depth 2\n")? == "e4d5"
+    }
+}
+
+test "stop, isready and quit during a search" {
+    provide { FakeGui } {
+        let reply = reply_to("go infinite\nisready\nd\nstop\n")?
+        // `isready` is answered at once; `d` waits for the search to end.
+        let ready = reply.find("readyok")?
+        let best = reply.find("bestmove ")?
+        assert ready < best && best < reply.find("Fen: ")?
+    }
+    provide { FakeGui } {
+        let reply = reply_to("go infinite\nd\nquit\n")?
+        assert reply.contains("bestmove ") && !reply.contains("Fen: ")
+    }
+}
+
+test "input ending during a search" {
+    // With a limit the search finishes, so commands can be piped in from a file.
+    provide { FakeGui } { assert reply_to("go depth 4\n")?.contains("info depth 4 ") }
+    // Without one it would never end.
+    provide { FakeGui } { assert best_of("go infinite\n")? != "" }
+    provide { FakeGui } { assert best_of("go\n")? != "" }
+    provide { FakeGui } {
+        assert best_of("position fen R5k1/5ppp/8/8/8/8/8/4K3 b - - 0 1\ngo infinite\n")? == "0000"
+    }
+}
+
+test "perft and eval" {
+    provide { FakeGui } {
+        for command in ["perft 3", "go perft 3"] {
+            assert reply_to("$command\n")?.contains("\nNodes: 8902\nTime: 0 ms\n")
+        }
+    }
+    provide { FakeGui } { assert reply_to("eval\nperft x\nperft 0\nperft 99\n")? == "cp 0\n" }
+}
+
+test "movetime stops by the clock" {
+    provide { std.sys.Stdio.Capture, std.sys.Clock.Test, std.sys.Process.Test, std.tasks.PoolTasks } {
+        std.sys.Clock.Test.set_step(std.time.millis(1))
+        std.sys.Stdio.Capture.feed_text("go movetime 20\ngo wtime 1 btime 1\ngo wtime -50 btime 9\n")
+        assert run() == 0
+        let bests: u64 = 0
+        for line in std.sys.Stdio.Capture.stdout_text()?.lines() { if line.starts_with("bestmove ") { bests += 1 } }
+        assert bests == 3
     }
 }

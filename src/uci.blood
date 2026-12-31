@@ -1,4 +1,4 @@
-// UCI input, output and the command loop. BC-034 adds the full command set to `serve`.
+// UCI input, output and commands. `link.blood` connects them to a running search.
 
 namespace uci
 
@@ -39,21 +39,278 @@ pub fn Writer.send(mut w: Writer) -> bool needs { std.sys.Stdio } fails { std.sy
 }
 
 pub fn banner() -> str {
-    "id name $ENGINE_NAME $ENGINE_VERSION\nid author $ENGINE_AUTHOR\nuciok\n"
+    let out = "id name $ENGINE_NAME $ENGINE_VERSION\nid author $ENGINE_AUTHOR\n"
+    out.push("option name Move Overhead type spin default $DEFAULT_OVERHEAD min 0 max $MAX_OVERHEAD\n")
+    out.push("uciok\n")
+    out
 }
 
-/// Answers commands until `quit`, end of input or a closed stdout. Silent until asked, and
-/// ignores commands it does not know, as UCI requires.
-pub fn serve() needs { std.sys.Stdio } fails { std.sys.IoError, std.io.TooLong } {
-    let input = Reader.new()
-    let out = Writer.new()
-    while input.next()? is .Some(line) {
-        match line {
-            "uci" => out.buf.push_str(banner())
-            "isready" => out.buf.push_str("readyok\n")
-            "quit" => { return }
-            _ => { continue }
-        }
-        if !out.send()? { return }
+/// Milliseconds kept back from every move for the GUI and the connection.
+priv const DEFAULT_OVERHEAD: u64 = 30
+priv const MAX_OVERHEAD: u64 = 5000
+
+/// The engine's side of a conversation: the current position and everything set by commands.
+pub struct Session {
+    priv board: board.Board
+    priv searcher: search.Searcher
+    priv overhead_ms: u64
+}
+
+pub fn Session.new() -> Session {
+    Session {
+        board: board.Board.startpos()
+        searcher: search.Searcher.new()
+        overhead_ms: DEFAULT_OVERHEAD
     }
+}
+
+/// Carries out one command and answers through `link`. Commands and options it does not know
+/// are ignored, as UCI requires.
+pub fn Session.handle(mut s: Session, line: str, link: Link) needs { std.sys.Stdio, std.sys.Clock } {
+    let words = split_words(line)
+    if words.is_empty() { return }
+    match words[0] {
+        "uci" if words.len() == 1 => link.send(banner())
+        "isready" => link.send("readyok\n")
+        "ucinewgame" => { s.board = board.Board.startpos() }
+        "position" => {
+            if s.set_position(words) is .Some(problem) { link.send("info string $problem\n") }
+        }
+        "setoption" => set_option(mut s, words)
+        "go" => {
+            if words.len() == 3 && words[1] == "perft" { s.perft(words[2], link) } else { s.go(words, link) }
+        }
+        "perft" if words.len() == 2 => s.perft(words[1], link)
+        "d" => link.send(describe(s.board))
+        "eval" => link.send("${score.to_uci(eval.evaluate(s.board))}\n")
+        _ => {}
+    }
+}
+
+/// Splits on any run of spaces and tabs.
+priv fn split_words(line: str) -> Vec<str> {
+    line.replace("\t", " ").split(" ").filter { w => !w.is_empty() }
+}
+
+/// `position startpos|fen <fen> [moves ...]`. Returns what was wrong, if anything. A bad FEN
+/// leaves the old position; a bad move stops at the position before it.
+priv fn Session.set_position(mut s: Session, words: Vec<str>) -> Option<str> {
+    if words.len() < 2 { return .None }
+    let moves_at = words.len()
+    for i in 1..words.len() {
+        if words[i] == "moves" {
+            moves_at = i
+            break
+        }
+    }
+    match words[1] {
+        "startpos" => { s.board = board.Board.startpos() }
+        "fen" => {
+            let fen = std.text.join(words.slice(2, moves_at), " ")
+            match try board.Board.from_fen(fen) {
+                .Ok(b) => { s.board = b }
+                .Err(e) => { return .Some("position ignored, bad FEN: $e") }
+            }
+        }
+        _ => { return .None }
+    }
+    for i in moves_at + 1..words.len() {
+        match try movegen.parse_uci(mut s.board, words[i]) {
+            .Ok(m) => {
+                s.board.make_move(m)
+                s.board.compact_history()
+            }
+            .Err(e) => { return .Some("stopped before move ${words[i]}: $e") }
+        }
+    }
+    .None
+}
+
+/// `setoption name <words> [value <words>]`. Names ignore case and extra spaces. Numbers
+/// outside the allowed range are moved into it, and anything unusable is ignored.
+priv fn set_option(mut s: Session, words: Vec<str>) {
+    let name = ""
+    let value = ""
+    let in_value = false
+    for i in 1..words.len() {
+        if i == 1 && words[i] == "name" { continue }
+        if !in_value && words[i] == "value" {
+            in_value = true
+            continue
+        }
+        if in_value { push_word(mut value, words[i]) } else { push_word(mut name, words[i]) }
+    }
+    match std.text.ascii_lower_str(name) {
+        "move overhead" => {
+            if number(value) is .Some(n) { s.overhead_ms = std.num.min(n, MAX_OVERHEAD) }
+        }
+        _ => {}
+    }
+}
+
+priv fn push_word(mut text: str, word: str) {
+    if !text.is_empty() { text.push(" ") }
+    text.push(word)
+}
+
+/// A whole number. Negative ones count as 0, since GUIs send them for an overrun clock, and
+/// ones too large to hold count as the largest.
+priv fn number(text: str) -> Option<u64> {
+    let digits = if text.starts_with("-") { text[1..text.len()] } else { text[0..text.len()] }
+    if digits.is_empty() { return .None }
+    let n: u64 = 0
+    for i in 0..digits.len() {
+        let c = digits.byte(i)
+        if c < '0' || c > '9' { return .None }
+        n = n.saturating_mul(10).saturating_add((c - '0').to_u64())
+    }
+    .Some(if text.starts_with("-") { 0 } else { n })
+}
+
+/// What a `go` command asks for.
+pub struct Go {
+    pub limits: search.Limits
+    /// Answer only after `stop`: `infinite`, `ponder`, or no limit at all.
+    pub infinite: bool
+    pub searchmoves: Vec<str>
+}
+
+priv fn is_go_keyword(word: str) -> bool {
+    match word {
+        "searchmoves" | "ponder" | "wtime" | "btime" | "winc" | "binc" | "movestogo" | "depth"
+            | "nodes" | "mate" | "movetime" | "infinite" => true
+        _ => false
+    }
+}
+
+/// Reads the words after `go`. A limit without a usable number is ignored.
+pub fn parse_go(words: Vec<str>, side: Color, overhead_ms: u64) -> Go {
+    let go = Go { limits: search.Limits {}, infinite: false, searchmoves: [] }
+    let clock: Option<u64> = .None
+    let increment: u64 = 0
+    let moves_to_go: u64 = 0
+    let limited = false
+    let i: u64 = 1
+    while i < words.len() {
+        let key = words[i].clone()
+        i += 1
+        match key {
+            "infinite" | "ponder" => {
+                go.infinite = true
+                continue
+            }
+            "searchmoves" => {
+                while i < words.len() && !is_go_keyword(words[i]) {
+                    go.searchmoves.push(words[i].clone())
+                    i += 1
+                }
+                continue
+            }
+            _ => {}
+        }
+        if !is_go_keyword(key) || i >= words.len() { continue }
+        let .Some(n) = number(words[i]) else { continue }
+        i += 1
+        match key {
+            "wtime" => { if side == Color.White { clock = .Some(n) } }
+            "btime" => { if side == Color.Black { clock = .Some(n) } }
+            "winc" => { if side == Color.White { increment = n } }
+            "binc" => { if side == Color.Black { increment = n } }
+            "movestogo" => { moves_to_go = n }
+            "depth" => {
+                go.limits.depth = std.num.max(n, 1)
+                limited = true
+            }
+            // Mate in `n` moves is at most `2n - 1` plies away; one more sees that it is mate.
+            "mate" => {
+                go.limits.depth = std.num.max(n.saturating_mul(2), 1)
+                limited = true
+            }
+            "nodes" => {
+                go.limits.nodes = n
+                limited = true
+            }
+            "movetime" => {
+                go.limits.soft_ms = n
+                go.limits.hard_ms = n
+                limited = true
+            }
+            _ => {}
+        }
+    }
+    if clock is .Some(left) {
+        let (soft, hard) = share_of_clock(left, increment, moves_to_go, overhead_ms)
+        go.limits.soft_ms = std.num.min(go.limits.soft_ms, soft)
+        go.limits.hard_ms = std.num.min(go.limits.hard_ms, hard)
+        limited = true
+    }
+    if !limited { go.infinite = true }
+    go
+}
+
+/// How long to think, as the soft and hard limits in milliseconds. Plans for 30 more moves
+/// unless told how many are left. A depth usually takes several times longer than the one
+/// before, so a new one is started only in the first half of the share.
+pub fn share_of_clock(left: u64, increment: u64, moves_to_go: u64, overhead_ms: u64) -> (u64, u64) {
+    let usable = left.saturating_sub(overhead_ms)
+    let moves = if moves_to_go == 0 { 30 } else { std.num.min(moves_to_go, 30) }
+    let share = (usable / moves).saturating_add(increment / 4 * 3)
+    let hard = std.num.min(share.saturating_mul(3), usable / 5 * 4)
+    (std.num.min(share / 2, hard), hard)
+}
+
+priv fn Session.go(mut s: Session, words: Vec<str>, link: Link) needs { std.sys.Stdio, std.sys.Clock } {
+    let go = parse_go(words, s.board.side, s.overhead_ms)
+    s.searcher.only.clear()
+    for text in go.searchmoves {
+        match try movegen.parse_uci(mut s.board, text) {
+            .Ok(m) => { if !s.searcher.only.contains(m) { s.searcher.only.push(m) } }
+            .Err(_) => {}
+        }
+    }
+    let nothing_allowed = !go.searchmoves.is_empty() && s.searcher.only.is_empty()
+
+    begin_search(link, go.infinite)
+    let best = MOVE_NONE
+    if !nothing_allowed {
+        provide { Listening(link) } { best = s.searcher.run(mut s.board, go.limits).best }
+    }
+    // UCI forbids answering an infinite search before it is told to stop.
+    if go.infinite { wait_for_stop(link) }
+    link.send("bestmove ${best.to_uci()}\n")
+}
+
+/// The `info` line for a finished depth.
+pub fn info_line(p: search.Progress, line: [Move]) -> str {
+    let nps = p.nodes.saturating_mul(1000) / std.num.max(p.time_ms, 1)
+    let out = "info depth ${p.depth} seldepth ${p.seldepth} score ${score.to_uci(p.score)}"
+    out.push(" nodes ${p.nodes} nps $nps time ${p.time_ms} pv")
+    for m in line { out.push(" ${m.to_uci()}") }
+    out.push("\n")
+    out
+}
+
+/// Counts positions for debugging. Does not listen for `stop`.
+priv fn Session.perft(mut s: Session, depth: str, link: Link) needs { std.sys.Stdio, std.sys.Clock } {
+    let .Some(n) = number(depth) else { return }
+    if n == 0 || n > 20 { return }
+    let start = std.sys.Clock.now()
+    link.send(movegen.perft_divide(mut s.board, n))
+    let ms = std.sys.Clock.now().saturating_sub(start) / 1_000_000
+    link.send("Time: $ms ms\n")
+}
+
+/// The board as text, with what a FEN and the hash say about it.
+pub fn describe(b: board.Board) -> str {
+    let out = ""
+    for row in 0..8 {
+        out.push("${8 - row} ")
+        for file in 0..8 {
+            out.push(" ")
+            out.push_byte(b.piece_at(Square.new(file, 7 - row)).to_char() & 127)
+        }
+        out.push("\n")
+    }
+    out.push("   a b c d e f g h\n\nFen: ${b.to_fen()}\nKey: ${b.hash}\n")
+    out
 }

@@ -4,7 +4,7 @@
 namespace search
 
 /// What the search asks of whoever started it.
-pub shareable service Control {
+pub service Control {
     /// Whether to give up now. Asked every 1,024 positions.
     fn stop_requested() -> bool;
     /// Called after each finished depth with the best line so far.
@@ -40,7 +40,7 @@ pub struct Limits {
 
 @derive(Copy)
 pub struct Found {
-    /// Always legal, or `MOVE_NONE` if there is no legal move.
+    /// Always legal, or `MOVE_NONE` if no move is both legal and allowed by `only`.
     pub best: Move
     pub score: i32
     /// The last depth searched completely.
@@ -51,6 +51,8 @@ pub struct Found {
 /// Everything a search writes to, allocated once and reused. Move lists live here and not in
 /// the recursive calls, because Windows gives a thread only 1 MB of stack.
 pub struct Searcher {
+    /// If not empty, the only moves to consider at the root. Kept until changed.
+    pub only: Vec<Move>
     priv limits: Limits
     priv start_ns: u64
     priv nodes: u64
@@ -74,6 +76,7 @@ pub fn Searcher.new() -> Searcher {
         scores.push(MoveScores.new())
     }
     Searcher {
+        only: []
         limits: Limits {}
         start_ns: 0
         nodes: 0
@@ -107,9 +110,16 @@ needs { std.sys.Clock, Control } {
         return Found { best: MOVE_NONE, score: value, depth: 0, nodes: 0 }
     }
     // Something legal to play even if the search is stopped at once.
-    s.line.push(legal.at(0))
+    let found = Found { best: MOVE_NONE, score: score.DRAW, depth: 0, nodes: 0 }
+    for i in 0..legal.len() {
+        if s.allows(legal.at(i)) {
+            found.best = legal.at(i)
+            break
+        }
+    }
+    if found.best.is_none() { return found }
+    s.line.push(found.best)
 
-    let found = Found { best: legal.at(0), score: score.DRAW, depth: 0, nodes: 0 }
     let last = std.num.min(limits.depth, score.MAX_PLY - 1)
     for depth in 1..=last {
         let value = negamax(mut s, mut b, depth, 0, -score.INF, score.INF)
@@ -131,6 +141,8 @@ needs { std.sys.Clock, Control } {
     found.nodes = s.nodes
     found
 }
+
+priv fn Searcher.allows(s: Searcher, m: Move) -> bool { s.only.is_empty() || s.only.contains(m) }
 
 priv fn Searcher.elapsed_ms(s: Searcher) -> u64 needs { std.sys.Clock } {
     std.sys.Clock.now().saturating_sub(s.start_ns) / 1_000_000
@@ -175,6 +187,7 @@ needs { std.sys.Clock, Control } {
     let low = alpha
     for i in 0..s.moves[ply].len() {
         let m = s.next_move(ply, i)
+        if ply == 0 && !s.allows(m) { continue }
         b.make_move(m)
         if b.in_check(us) {
             b.unmake_move(m)

@@ -1,6 +1,6 @@
 # bloodchess — Project Writeup
 
-> **Status:** Draft v0.2 (Milestone 0 — Scaffolded)  
+> **Status:** Milestone 2 — playable over UCI  
 > **Repository:** `Faltiy/bloodchess` (private)  
 > **Target Language:** [Blood](https://github.com/anomalyco/blood) (`v0.0.27`, pre-alpha)  
 > **Primary Target:** Native Windows `x86_64-pc-windows-msvc` (with WSL2 Linux as fallback)  
