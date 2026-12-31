@@ -83,6 +83,8 @@ pub struct Searcher {
     pub table: tt.Table
     /// Off only in tests: which stored scores get used depends on the order moves are searched in.
     priv reuse_scores: bool
+    /// Off only in tests: which moves come late also depends on that order.
+    priv trust_order: bool
     priv ordering: ordering.Ordering
     priv limits: Limits
     priv start_ns: u64
@@ -99,6 +101,8 @@ pub struct Searcher {
     /// and the score it reaches at least. Otherwise `MOVE_NONE`.
     priv rising: Move
     priv rising_score: i32
+    /// While a null move cutoff is being confirmed. See `pass`.
+    priv verifying: bool
     /// Cutoffs in `negamax`, and how many of them the first legal move caused.
     priv cutoffs: u64
     priv first_cutoffs: u64
@@ -124,6 +128,7 @@ pub fn Searcher.new(hash_mb: u64) -> Searcher {
         only: []
         table: tt.Table.new(hash_mb)
         reuse_scores: true
+        trust_order: true
         ordering: ordering.Ordering.new()
         limits: Limits {}
         start_ns: 0
@@ -135,6 +140,7 @@ pub fn Searcher.new(hash_mb: u64) -> Searcher {
         root_score: score.DRAW
         rising: MOVE_NONE
         rising_score: score.DRAW
+        verifying: false
         cutoffs: 0
         first_cutoffs: 0
         played: Vec.filled(score.MAX_PLY, MOVE_NONE)
@@ -164,6 +170,7 @@ needs { std.sys.Clock, Control } {
     s.stopped = false
     s.line.clear()
     s.rising = MOVE_NONE
+    s.verifying = false
     s.cutoffs = 0
     s.first_cutoffs = 0
     s.table.new_search()
@@ -271,9 +278,26 @@ needs { std.sys.Clock, Control } {
     // The last depth's best line is a better guide at the root than the table.
     if ply == 0 { hint = s.line[0] }
 
+    let checked = b.in_check(b.side)
+    // Whether late quiet moves may be skipped, and what the best of them could hope for.
+    let may_skip = false
+    let hope = score.INF
+    if !is_pv && !checked && !s.verifying && !score.is_mate(beta) {
+        let static_eval = eval.evaluate(b)
+        may_skip = depth <= MAX_SKIP_DEPTH && s.trust_order
+        hope = static_eval + HOPE_BASE + HOPE_MARGIN * depth.to_i32()
+        // So far ahead that a few more plies are unlikely to lose it all.
+        if depth <= MAX_STANDING_DEPTH && static_eval - STANDING_MARGIN * depth.to_i32() >= beta { return static_eval }
+        if depth >= MIN_NULL_DEPTH && static_eval >= beta && may_pass(s, b, ply) {
+            let value = pass(mut s, mut b, depth, ply, beta, static_eval)
+            if s.stopped { return 0 }
+            if value >= beta { return value }
+        }
+    }
+
     s.moves[ply].clear()
     movegen.legal(b, mut s.moves[ply])
-    if s.moves[ply].is_empty() { return if b.in_check(b.side) { score.mated_at(ply) } else { score.DRAW } }
+    if s.moves[ply].is_empty() { return if checked { score.mated_at(ply) } else { score.DRAW } }
     s.rate_moves(b, ply, hint)
 
     let best = -score.INF
@@ -281,17 +305,38 @@ needs { std.sys.Clock, Control } {
     let low = alpha
     let clock_draws = s.clock_draws
     for i in 0..s.moves[ply].len() {
+        // `drop_quiets` may have made the list shorter.
+        if i >= s.moves[ply].len() { break }
         let m = s.next_move(b, ply, i)
+        // Near the leaves, quiet moves are not worth a look if the position is far too bad for
+        // them to help, or if many better-looking moves have failed. Checks stay: without them
+        // even a mate in two can be missed. The first move is always searched, so skipping
+        // cannot make a position look like mate.
+        if may_skip && best > -score.MATE_BOUND && m.is_quiet() && (hope <= alpha || i >= MANY_BASE + depth * depth) {
+            if hope <= alpha && hope > best { best = hope }
+            s.drop_quiets(b, ply, i)
+            may_skip = false
+            if i >= s.moves[ply].len() { break }
+            m = s.next_move(b, ply, i)
+        }
         if ply == 0 && !s.allows(m) { continue }
         s.played[ply] = m
         b.make_move(m)
         let first = best == -score.INF
         // With good ordering the first move is usually the best one, and to show that the others
-        // are no better is quicker than to find out how good they are.
-        let value = if first || !is_pv {
+        // are no better is quicker than to find out how good they are. Quiet moves far down the
+        // list are not even searched to the full depth, unless that makes them look good.
+        let value = if first {
             -negamax(mut s, mut b, depth - 1, ply + 1, -beta, -low, is_pv)
         } else {
-            -negamax(mut s, mut b, depth - 1, ply + 1, -low - 1, -low, false)
+            let less = if checked || !s.trust_order || !m.is_quiet() || b.in_check(b.side) { 0 } else {
+                reduction(depth, i, s.scores[ply].at(i), is_pv)
+            }
+            let v = -negamax(mut s, mut b, depth - 1 - less, ply + 1, -low - 1, -low, false)
+            if less > 0 && v > low && !s.stopped {
+                v = -negamax(mut s, mut b, depth - 1, ply + 1, -low - 1, -low, false)
+            }
+            v
         }
         // This one is better after all, so its value matters.
         if !first && is_pv && !s.stopped && value > low && value < beta {
@@ -332,6 +377,86 @@ needs { std.sys.Clock, Control } {
         }
     }
     best
+}
+
+/// Takes the quiet moves that give no check, from position `from` on, off this ply's list.
+priv fn Searcher.drop_quiets(mut s: Searcher, b: board.Board, ply: u64, from: u64) {
+    let c = checks.Checks.of(b)
+    let kept = from
+    for i in from..s.moves[ply].len() {
+        let m = s.moves[ply].at(i)
+        if m.is_quiet() && !c.given_by(b, m) { continue }
+        s.moves[ply].swap(kept, i)
+        s.scores[ply].swap(kept, i)
+        kept += 1
+    }
+    s.moves[ply].truncate(kept)
+}
+
+/// Late move reductions: plies to take off, by depth and by how many moves came before.
+priv const REDUCTIONS: [[u8; 64]; 64] = reduction_table()
+
+priv fn reduction_table() -> [[u8; 64]; 64] {
+    let t: [[u8; 64]; 64] = [[0; 64]; 64]
+    for depth in 1..64 {
+        for tried in 1..64 {
+            t[depth][tried] = (0.75 + std.f64.ln(depth.to_f64()) * std.f64.ln(tried.to_f64()) / 2.25).to_u8()
+        }
+    }
+    t
+}
+
+/// How much less deep to search a quiet move that was tried after `tried` others. `rating` is
+/// what `Ordering.rate` gave it. At least one ply is always left.
+priv fn reduction(depth: u64, tried: u64, rating: i32, is_pv: bool) -> u64 {
+    if depth < 3 || tried < 3 { return 0 }
+    let less = REDUCTIONS[std.num.min(depth, 63)][std.num.min(tried, 63)].to_i32()
+    if is_pv { less -= 1 }
+    // Killers and countermoves have refuted something similar. For the rest, history decides.
+    less -= if ordering.is_refutation(rating) { 1 } else { rating / 8_192 }
+    std.num.clamp(less, 0, depth.to_i32() - 2).to_u64()
+}
+
+// Futility pruning and late move pruning.
+priv const MAX_SKIP_DEPTH: u64 = 6
+priv const HOPE_BASE: i32 = 100
+priv const HOPE_MARGIN: i32 = 80
+priv const MANY_BASE: u64 = 4
+
+// Reverse futility pruning: centipawns per ply that the side to move must be ahead of beta.
+priv const MAX_STANDING_DEPTH: u64 = 6
+priv const STANDING_MARGIN: i32 = 80
+
+priv const MIN_NULL_DEPTH: u64 = 3
+/// From this depth on, a cutoff by passing must be confirmed by a search without passing.
+priv const VERIFIED_DEPTH: u64 = 12
+
+/// Whether passing here can tell anything. Not twice in a row, which would only search the same
+/// position again. Not with only king and pawns: there, having to move is often what loses.
+priv fn may_pass(s: Searcher, b: board.Board, ply: u64) -> bool {
+    if s.last_move(ply).is_none() { return false }
+    let us = b.side
+    b.color_mask(us) & ~(b.pieces_of(us, PieceType.Pawn) | b.pieces_of(us, PieceType.King)) != 0
+}
+
+/// Null move pruning: lets the opponent move twice and searches less deep. If that still scores
+/// at least `beta`, a real move would too. Otherwise the result is below `beta` and says nothing.
+priv fn pass(mut s: Searcher, mut b: board.Board, depth: u64, ply: u64, beta: i32, static_eval: i32) -> i32
+needs { std.sys.Clock, Control } {
+    let extra = std.num.min((static_eval - beta) / 200, 3).to_u64()
+    let left = depth.saturating_sub(3 + depth / 4 + extra)
+    s.played[ply] = MOVE_NONE
+    b.make_null_move()
+    let value = -negamax(mut s, mut b, left, ply + 1, -beta, -beta + 1, false)
+    b.unmake_null_move()
+    if s.stopped || value < beta { return value }
+    // A mate found after passing is not proven with a real move.
+    if score.is_mate(value) { value = beta }
+    if depth < VERIFIED_DEPTH { return value }
+    s.verifying = true
+    let confirmed = negamax(mut s, mut b, left, ply, beta - 1, beta, false)
+    s.verifying = false
+    if confirmed >= beta { value } else { confirmed }
 }
 
 /// The table does not know how close the 50-move rule is, so from here on its scores are not

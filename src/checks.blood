@@ -1,0 +1,37 @@
+// Which quiet moves give check, told without making them. The search uses it to keep quiet
+// checks when it skips the other quiet moves.
+
+namespace checks
+
+/// What the side to move needs to check the enemy king. Worth computing once per position.
+@derive(Copy)
+pub struct Checks {
+    priv king: Square
+    /// Where a piece of each kind attacks the king from. Indexed by `PieceType.index`.
+    priv from: [u64; 6]
+    /// The pieces that uncover a check by leaving their line to the king.
+    priv shields: u64
+}
+
+pub fn Checks.of(b: board.Board) -> Checks {
+    let them = b.side.flip()
+    let king = b.king_square(them)
+    let bishop = attacks.bishop(king, b.occupied)
+    let rook = attacks.rook(king, b.occupied)
+    Checks {
+        king
+        // A pawn attacks the king from where a pawn of the king's color would attack.
+        from: [attacks.pawn(them, king), attacks.knight(king), bishop, rook, bishop | rook, 0]
+        shields: b.king_threats(them).blockers & b.color_mask(b.side)
+    }
+}
+
+/// Whether the quiet move `m` gives check. `b` is the position `Checks.of` was given.
+pub fn Checks.given_by(c: Checks, b: board.Board, m: Move) -> bool requires m.is_quiet() {
+    if bitboard.has(c.from[b.piece_at(m.from()).kind().index()], m.to()) { return true }
+    if bitboard.has(c.shields, m.from()) && !bitboard.has(attacks.line(c.king, m.from()), m.to()) { return true }
+    if !m.is_castle() { return false }
+    // The rook lands between the king's two squares and looks past where the king stood.
+    let rook = Square.from_index((m.from().index() + m.to().index()) / 2)
+    bitboard.has(attacks.rook(rook, b.occupied & ~bitboard.of(m.from())), c.king)
+}

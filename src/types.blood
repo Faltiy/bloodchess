@@ -282,6 +282,9 @@ pub fn MoveList.swap(mut l: MoveList, i: u64, j: u64) requires i < l.count && j 
 
 pub fn MoveList.clear(mut l: MoveList) { l.count = 0 }
 
+/// Keeps only the first `n` moves.
+pub fn MoveList.truncate(mut l: MoveList, n: u64) requires n <= l.count { l.count = n }
+
 /// Ordering scores for a `MoveList`, matched by index. Kept apart so that callers which do not
 /// sort, such as perft, do not pay for them.
 pub struct MoveScores { priv scores: [i32; 256] }

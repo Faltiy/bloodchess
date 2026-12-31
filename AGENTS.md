@@ -32,7 +32,7 @@ Club-level UCI chess engine written from scratch in **Blood** (`v0.0.27`).
 - `bloodchess bench` must print the node count in `bench.txt`; the gate and CI check it. A refactor or speedup keeps the number. A change to the search or evaluation moves it: put the new number in `bench.txt` in the same commit. After merging `main` into such a branch, run `bench` again instead of picking a side.
 
 ## Style
-- `blood-lint.json` turns off `unwired_export`, because a few tested functions wait for later issues: null moves (#48), the pawn hash, `movegen.is_legal` (#74). Turn it on now and then to look for dead code.
+- `blood-lint.json` turns off `unwired_export`, because a few tested functions wait for later issues: the pawn hash, `movegen.is_legal` (#74). Turn it on now and then to look for dead code.
 - Prefer plain magic bitboards over `pdep`/`pext`.
 - Make lookup tables computed constants (`priv const T: [u64; 64] = build()`), not startup state. Past 50 million steps, put `@budget(max_steps: ..)` on the builder.
 
