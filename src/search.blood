@@ -216,23 +216,19 @@ needs { std.sys.Clock, Control } {
     // The last depth's best line is a better guide at the root than the table.
     if ply == 0 { hint = s.line[0] }
 
-    let us = b.side
     s.moves[ply].clear()
-    movegen.pseudo_legal(b, mut s.moves[ply])
+    movegen.legal(b, mut s.moves[ply])
+    if s.moves[ply].is_empty() { return if b.in_check(b.side) { score.mated_at(ply) } else { score.DRAW } }
     s.rate_moves(b, ply, hint)
 
     let best = -score.INF
     let best_move = MOVE_NONE
     let low = alpha
     for i in 0..s.moves[ply].len() {
-        let m = s.next_move(ply, i)
+        let m = s.next_move(b, ply, i)
         if ply == 0 && !s.allows(m) { continue }
         s.played[ply] = m
         b.make_move(m)
-        if b.in_check(us) {
-            b.unmake_move(m)
-            continue
-        }
         let value = -negamax(mut s, mut b, depth - 1, ply + 1, -beta, -low)
         b.unmake_move(m)
         if s.stopped { return 0 }
@@ -252,8 +248,6 @@ needs { std.sys.Clock, Control } {
             }
         }
     }
-    // Only a position without a legal move leaves `best` unset.
-    if best == -score.INF { return if b.in_check(us) { score.mated_at(ply) } else { score.DRAW } }
     let bound = if best >= beta { tt.Bound.Lower } else if best > alpha { tt.Bound.Exact } else { tt.Bound.Upper }
     // With `searchmoves` the root's result is not the position's true value.
     if ply > 0 || s.only.is_empty() { s.table.store(b.hash, best_move, best, depth, bound, ply) }
@@ -294,7 +288,7 @@ needs { std.sys.Clock, Control } {
     let low = alpha
     s.moves[ply].clear()
     if checked {
-        movegen.pseudo_legal(b, mut s.moves[ply])
+        movegen.legal(b, mut s.moves[ply])
     } else {
         best = eval.evaluate(b)
         if best >= beta { return best }
@@ -304,10 +298,13 @@ needs { std.sys.Clock, Control } {
     s.rate_moves(b, ply, MOVE_NONE)
 
     for i in 0..s.moves[ply].len() {
-        let m = s.next_move(ply, i)
+        let m = if checked { s.next_move(b, ply, i) } else { s.best_left(ply, i) }
+        // A capture that loses material is unlikely to beat stopping here.
+        if !checked && !see.at_least(b, m, 0) { continue }
         s.played[ply] = m
         b.make_move(m)
-        if b.in_check(us) {
+        // Trying a capture is quicker than testing beforehand whether it is legal.
+        if !checked && b.in_check(us) {
             b.unmake_move(m)
             continue
         }
@@ -349,9 +346,20 @@ priv fn Searcher.rate_moves(mut s: Searcher, b: board.Board, ply: u64, hint: Mov
 /// The move that led to this ply, or `MOVE_NONE` at the root.
 priv fn Searcher.last_move(s: Searcher, ply: u64) -> Move { if ply == 0 { MOVE_NONE } else { s.played[ply - 1] } }
 
+/// Like `best_left`, but puts off captures that lose material until the quiet moves are done.
+/// Judging a capture takes time, so it waits until the capture's turn comes.
+priv fn Searcher.next_move(mut s: Searcher, b: board.Board, ply: u64, i: u64) -> Move {
+    loop {
+        let m = s.best_left(ply, i)
+        let rating = s.scores[ply].at(i)
+        if !ordering.is_unproven(rating) || see.at_least(b, m, 0) { return m }
+        s.scores[ply].set(i, ordering.demoted(rating))
+    }
+}
+
 /// Moves the best-rated move from position `i` on to position `i` and returns it. Sorting
 /// one step at a time pays off because a cutoff often comes within a few moves.
-priv fn Searcher.next_move(mut s: Searcher, ply: u64, i: u64) -> Move {
+priv fn Searcher.best_left(mut s: Searcher, ply: u64, i: u64) -> Move {
     let top = i
     for j in i + 1..s.moves[ply].len() {
         if s.scores[ply].at(j) > s.scores[ply].at(top) { top = j }

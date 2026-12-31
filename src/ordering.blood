@@ -2,7 +2,7 @@
 // once one is good enough, so the earlier a good move is tried, the less there is to search.
 //
 // In order: the hinted move, captures and queen promotions, two killers, the countermove, the
-// other quiet moves by history, and underpromotions.
+// other quiet moves by history, captures that lose material, and underpromotions.
 
 namespace ordering
 
@@ -10,6 +10,7 @@ priv const HINT: i32 = 1 << 30
 priv const TACTICAL: i32 = 1 << 24
 priv const KILLER: i32 = 1 << 20
 priv const COUNTER: i32 = 1 << 19
+priv const LOSING: i32 = -(1 << 19)
 priv const UNDERPROMOTION: i32 = -(1 << 20)
 
 /// History scores stay within this distance of zero, so they never reach another group.
@@ -83,6 +84,13 @@ pub fn Ordering.rate(o: Ordering, b: board.Board, m: Move, ply: u64, hint: Move,
     if m == counter { return COUNTER }
     o.history[history_slot(b.side, m)]
 }
+
+/// Whether `rating` puts a move among the captures and queen promotions that may turn out to
+/// lose material. The hinted move is not one: it earned its place.
+pub fn is_unproven(rating: i32) -> bool { rating >= TACTICAL && rating < HINT }
+
+/// The new rating for such a move once it is known to lose material.
+pub fn demoted(rating: i32) -> i32 { rating - TACTICAL + LOSING }
 
 /// Learns from the quiet move `tried[n]` causing a cutoff `depth` plies deep. The quiet moves
 /// before it were tried in vain, so they lose what it gains.
