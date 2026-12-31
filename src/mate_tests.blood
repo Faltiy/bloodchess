@@ -1,0 +1,207 @@
+// Checks that the search never announces a mate that is not there. Each pruning method guards
+// against that by itself; this tests them together, and with scores left over in the table.
+//
+// `Truth` comes from trying every move, without any of the search's code. See `mates_within`.
+
+namespace search
+
+@derive(Copy)
+priv enum Truth {
+    /// The side to move mates in this many moves, and no sooner.
+    Mates(u64)
+    /// The side to move is mated in this many moves, and can hold out no longer.
+    Mated(u64)
+    /// Neither side can force mate within this many moves.
+    Nothing(u64)
+}
+
+priv const MATE_CASES: [(str, Truth); 40] = [
+    // Few pieces, with stalemate and zugzwang close by. In the second, only a waiting move mates.
+    ("6k1/5ppp/8/8/8/8/8/R3K3 w - - 0 1", .Mates(1))
+    ("kbK5/pp6/1P6/8/8/8/8/R7 w - - 0 1", .Mates(2))
+    ("k7/8/1K6/8/8/8/8/2Q5 w - - 0 1", .Mates(1))
+    ("7k/8/5K2/8/8/8/8/Q7 w - - 0 1", .Mates(2))
+    ("7k/8/5K2/8/8/8/8/R7 w - - 0 1", .Mates(2))
+    ("8/8/8/8/8/1k6/7r/K7 b - - 0 1", .Mates(1))
+    ("r5rk/5p1p/5R2/4B3/8/8/7P/7K w - - 0 1", .Mates(3))
+    ("7k/7p/8/8/4b3/5r2/5P1P/R5RK b - - 0 1", .Mates(3))
+    ("r6k/6pp/7N/8/2Q5/8/8/6K1 w - - 0 1", .Mates(2))
+    ("6br/5Ppk/7p/8/8/8/8/K7 w - - 0 1", .Mates(1))
+    ("7k/8/6K1/8/8/8/8/R7 b - - 0 1", .Mated(1))
+    ("8/8/8/8/8/5K2/4Q3/7k b - - 0 1", .Mated(1))
+    // Mate on the hundredth ply counts, one move later does not.
+    ("7k/8/5K2/8/8/8/8/Q7 w - - 97 100", .Mates(2))
+    ("7k/8/5K2/8/8/8/8/Q7 w - - 98 100", .Nothing(4))
+    // With Kc2 and Nc1 against Ka1 and a3, whoever has to move spoils their game: Black must
+    // allow Nb3 mate, but White would have to let the king out. Passing would mate.
+    ("8/8/8/8/8/p7/2K5/k1N5 b - - 0 1", .Mated(1))
+    ("8/8/8/8/8/p7/2K5/k1N5 w - - 0 1", .Nothing(4))
+    ("8/8/8/8/p7/8/2K5/k1N5 b - - 0 1", .Nothing(4))
+    ("8/8/8/p7/8/8/2K5/k1N5 w - - 0 1", .Nothing(4))
+    ("8/8/8/8/p7/3N4/2K5/k7 w - - 0 1", .Mates(3))
+    ("8/8/8/p7/8/3N4/2K5/k7 w - - 0 1", .Nothing(4))
+    // Full boards.
+    ("r1bqkb1r/pppp1ppp/2n2n2/4p2Q/2B1P3/8/PPPP1PPP/RNB1K1NR w KQkq - 4 4", .Mates(1))
+    ("r2qkb1r/pp2nppp/3p4/2pNN1B1/2BnP3/3P4/PPP2PPP/R2bK2R w KQkq - 1 1", .Mates(2))
+    ("1rb4r/pkPp3p/1b1P3n/1Q6/N3Pp2/8/P1P3PP/7K w - - 1 1", .Mates(2))
+    ("4kb1r/p2n1ppp/4q3/4p1B1/4P3/1Q6/PPP2PPP/2KR4 w k - 1 1", .Mates(2))
+    ("r1b2k1r/ppp1bppp/8/1B1Q4/5q2/2P5/PPP2PPP/R3R1K1 w - - 1 1", .Mates(2))
+    ("5rkr/pp2Rp2/1b1p1Pb1/3P2Q1/2n3P1/2p5/P4P2/4R1K1 w - - 1 1", .Mates(2))
+    ("1r1kr3/Nbppn1pp/1b6/8/6Q1/3B1P2/Pq3P1P/3RR1K1 w - - 1 1", .Mates(2))
+    ("r1b1kb1r/pppp1ppp/5q2/4n3/3KP3/2N3PN/PPP4P/R1BQ1B1R b kq - 0 1", .Mates(3))
+    ("r3k2r/ppp2Npp/1b5n/4p2b/2B1P2q/BQP2P2/P5PP/RN5K w kq - 1 1", .Mates(3))
+    ("r1b3kr/ppp1Bp1p/1b6/n2P4/2p3q1/2Q2N2/P4PPP/RN2R1K1 w - - 1 1", .Mates(3))
+    ("r2n1rk1/1ppb2pp/1p1p4/3Ppq1n/2B3P1/2P4P/PP1N1P1K/R2Q1RN1 b - - 0 1", .Mates(3))
+    ("3q1r1k/2p4p/1p1pBrp1/p2Pp3/2PnP3/5PP1/PP1Q2K1/5R1R w - - 1 1", .Mates(3))
+    ("6k1/ppp2ppp/8/2n2K1P/2P2P1P/2Bpr3/PP4r1/4RR2 b - - 0 1", .Mates(3))
+    // Mate is threatened, but there is a defense or only a perpetual check.
+    ("6k1/5ppp/8/8/8/8/r4PPP/1R4K1 b - - 0 1", .Nothing(2))
+    ("6k1/6p1/8/7Q/8/8/qr6/7K w - - 0 1", .Nothing(2))
+    ("r1bqkbnr/pppp1ppp/2n5/4p2Q/2B1P3/8/PPPP1PPP/RNB1K1NR b KQkq - 3 3", .Nothing(2))
+    ("6k1/5p1p/5QpP/8/8/8/q4PP1/6K1 b - - 0 1", .Nothing(2))
+    ("8/8/8/8/8/2k5/2p5/2K5 b - - 0 1", .Nothing(4))
+    (KIWIPETE, .Nothing(2))
+    ("r4rk1/1pp1qppp/p1np1n2/2b1p1B1/2B1P1b1/P1NP1N2/1PP1QPPP/R4RK1 w - - 0 10", .Nothing(2))
+]
+
+/// Whether the side to move can force mate in `moves` moves or fewer.
+priv fn mates_within(mut b: board.Board, moves: u64) -> bool {
+    if moves == 0 || b.halfmove_clock >= 100 { return false }
+    let them = b.side.flip()
+    let list = MoveList.new()
+    movegen.legal(b, mut list)
+    // Checks first, since they mate most often.
+    for checks in [true, false] {
+        // The last move has to be a check.
+        if !checks && moves == 1 { break }
+        for i in 0..list.len() {
+            b.make_move(list.at(i))
+            let mates = b.in_check(them) == checks && mated_within(mut b, moves - 1)
+            b.unmake_move(list.at(i))
+            if mates { return true }
+        }
+    }
+    false
+}
+
+/// Whether the side to move is mated now, or in `moves` moves or fewer whatever it plays.
+priv fn mated_within(mut b: board.Board, moves: u64) -> bool {
+    let list = MoveList.new()
+    movegen.legal(b, mut list)
+    if list.is_empty() { return b.in_check(b.side) }
+    if moves == 0 || b.halfmove_clock >= 100 { return false }
+    for i in 0..list.len() {
+        b.make_move(list.at(i))
+        let mated = mates_within(mut b, moves)
+        b.unmake_move(list.at(i))
+        if !mated { return false }
+    }
+    true
+}
+
+priv fn is_true(fen: str, truth: Truth) -> bool fails { board.FenError } {
+    let b = board.Board.from_fen(fen)?
+    match truth {
+        .Mates(n) => mates_within(mut b, n) && !mates_within(mut b, n - 1)
+        .Mated(n) => mated_within(mut b, n) && !mated_within(mut b, n - 1)
+        .Nothing(n) => !mates_within(mut b, n) && !mated_within(mut b, n)
+    }
+}
+
+/// Collects each announced mate: the plies it takes, then the line. An odd number means that the
+/// side to move gives mate.
+priv layer Announced: Control, Seen {
+    let text: std.sync.Shared<std.sync.Mutex<str>> = std.sync.Shared.new_mutex<str>("")
+    fn stop_requested() -> bool { false }
+    fn report(p: Progress, line: [Move]) {
+        if score.is_mate(p.score) {
+            let shown = p
+            shown.depth = score.mate_plies(p.score)
+            record(text, shown, line)
+        }
+    }
+    fn all() -> str { recorded(text) }
+}
+
+/// What is wrong with an announced mate, or `None`.
+priv fn lie(truth: Truth, value: i32) -> Option<str> {
+    let n = score.mate_in(value)
+    let (wins, loses) = match truth {
+        .Mates(k) => (k.to_i32(), std.i32.MAX)
+        .Mated(k) => (std.i32.MAX, k.to_i32())
+        .Nothing(k) => (k.to_i32() + 1, k.to_i32() + 1)
+    }
+    if n > 0 && n < wins || n <= 0 && -n < loses { .Some("announced mate $n") } else { .None }
+}
+
+/// Checks that a line from `Announced` is legal and ends in mate exactly when it says.
+priv fn assert_ends_in_mate(fen: str, text: str) needs { std.test.Asserts } fails { board.FenError } {
+    let b = board.Board.from_fen(fen)?
+    let words = text.split(" ")
+    let played: u64 = 0
+    for w in 1..words.len() {
+        let m = (try movegen.parse_uci(b, words[w])).ok() ?? MOVE_NONE
+        if m.is_none() { break }
+        b.make_move(m)
+        played += 1
+    }
+    let mated = b.in_check(b.side) && !movegen.has_legal_move(b)
+    std.test.assert_eq("$fen, line $text", if mated { "$played:" } else { "no mate" }, words[0])
+}
+
+/// Searches one position, checks every mate announced, and returns whether the shortest was found.
+priv fn check_mates(mut s: Searcher, fen: str, truth: Truth, nodes: u64) -> bool
+needs { std.sys.Clock, std.test.Asserts } fails { board.FenError } {
+    provide { Announced } {
+        let b = board.Board.from_fen(fen)?
+        // Going on after a mate gives more chances to be wrong.
+        let found = s.run(mut b, Limits { nodes, stop_at_mate: false })
+        let where = "$fen, $nodes nodes"
+        for text in Seen.all().lines() {
+            assert_ends_in_mate(fen, text)?
+            let plies = (try std.num.parse_u64(text.split(":")[0])).ok() ?? 0
+            let value = if plies % 2 == 1 { -score.mated_at(plies) } else { score.mated_at(plies) }
+            std.test.assert_eq(where, lie(truth, value) ?? "", "")
+        }
+        if !score.is_mate(found.score) { return false }
+        // The last depth may have been cut short, so it was not reported.
+        std.test.assert_eq(where, lie(truth, found.score) ?? "", "")
+        match truth {
+            .Mates(n) => score.mate_in(found.score) == n.to_i32()
+            .Mated(n) => score.mate_in(found.score) == -n.to_i32()
+            .Nothing(_) => false
+        }
+    }
+}
+
+/// Goes through all cases twice with one table of the smallest size, never cleared, and
+/// returns how many mates were found at their shortest.
+priv fn count_mates(nodes: u64) -> u64
+needs { std.sys.Clock, std.test.Asserts } fails { board.FenError } {
+    let s = Searcher.new(1)
+    let solved: u64 = 0
+    for _ in 0..2 {
+        for (fen, truth) in MATE_CASES { if check_mates(mut s, fen, truth, nodes)? { solved += 1 } }
+    }
+    solved
+}
+
+test "announced mates are real" {
+    provide { std.sys.Clock.Fixed } { assert count_mates(2_000)? >= 35 }
+}
+
+// The floors leave some room for changes that find mates a little later. All cases together have
+// 58 mates to find: 29, twice.
+@tag("slow")
+test "announced mates are real, with more time" {
+    provide { std.sys.Clock.Fixed } {
+        for (nodes, least) in [(500u64, 20u64), (10_000, 38), (100_000, 48)] {
+            assert count_mates(nodes)? >= least
+        }
+    }
+}
+
+@tag("slow")
+test "the known mate distances are right" {
+    for (fen, truth) in MATE_CASES { std.test.assert_eq(fen, is_true(fen, truth)?, true) }
+}
