@@ -1,51 +1,35 @@
-test "uci banner identifies engine" {
-    let banner = uci_banner()
-    assert banner.contains("id name bloodchess")
-    assert banner.contains("id author Faltiy")
-    assert banner.ends_with("uciok\n")
+priv fn reply_to(input: str) -> str needs { std.sys.Stdio, std.sys.Stdio.CaptureControl, std.test.Asserts } fails { std.Malformed } {
+    std.sys.Stdio.Capture.feed_text(input)
+    assert run() == 0
+    assert std.sys.Stdio.Capture.stderr_text()? == ""
+    std.sys.Stdio.Capture.stdout_text()?
 }
 
 test "engine is silent without input" {
-    provide { std.sys.Stdio.Capture } {
-        assert run() == 0
-        assert std.sys.Stdio.Capture.stdout_text()? == ""
-        assert std.sys.Stdio.Capture.stderr_text()? == ""
-    }
+    provide { std.sys.Stdio.Capture } { assert reply_to("")? == "" }
 }
 
 test "uci command prints the banner once" {
     provide { std.sys.Stdio.Capture } {
-        std.sys.Stdio.Capture.feed_text("uci\n")
-        assert run() == 0
-        assert std.sys.Stdio.Capture.stdout_text()? == uci_banner()
+        assert reply_to("uci\n")? == "id name bloodchess 0.0.1\nid author Faltiy\nuciok\n"
     }
 }
 
-test "commands accept CRLF and unknown input is ignored" {
+test "unknown and blank lines are ignored" {
     provide { std.sys.Stdio.Capture } {
-        std.sys.Stdio.Capture.feed([255, 254, '\n'])
-        std.sys.Stdio.Capture.feed_text("\r\nhello\r\nisready\r\n")
-        assert run() == 0
-        assert std.sys.Stdio.Capture.stdout_text()? == "readyok\n"
+        assert reply_to("\r\nhello\r\nuci now\r\n  isready \r\n")? == "readyok\n"
     }
 }
 
 test "quit stops before later commands" {
+    provide { std.sys.Stdio.Capture } { assert reply_to("isready\nquit\nuci\n")? == "readyok\n" }
+}
+
+test "an overlong line is reported on stderr" {
     provide { std.sys.Stdio.Capture } {
-        std.sys.Stdio.Capture.feed_text("quit\nuci\n")
-        assert run() == 0
-        assert std.sys.Stdio.Capture.stdout_text()? == ""
-    }
-}
-
-// `BrokenPipe` and `Full` read as end of input, so these call `send` directly.
-test "send reports a closed stdout as false" {
-    provide { std.sys.Stdio.BrokenPipe } { assert !send("uciok\n")? }
-}
-
-test "send still fails on other write errors" {
-    provide { std.sys.Stdio.Full } {
-        let failed = try { let _ = send("uciok\n")?; false } catch { std.sys.IoError { .. } => true }
-        assert failed
+        let line: Vec<u8> = Vec.filled(1_048_577, 'a')
+        std.sys.Stdio.Capture.feed(line)
+        assert run() == 1
+        assert std.sys.Stdio.Capture.stderr_text()?.contains("longer than 1048576 bytes")
     }
 }

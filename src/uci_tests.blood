@@ -1,0 +1,111 @@
+namespace uci
+
+/// Hands stdin over one byte per read, the worst a pipe can do.
+priv layer OneByteReads: std.sys.Stdio needs { std.sys.Stdio } {
+    fn read_in(mut into: std.bytes.Bytes) -> u64 fails { std.sys.IoError } {
+        std.sys.Stdio.read_in_max(mut into, 1)?
+    }
+    fn read_in_max(mut into: std.bytes.Bytes, max_bytes: u64) -> u64 fails { std.sys.IoError } {
+        std.sys.Stdio.read_in_max(mut into, std.num.min(max_bytes, 1))?
+    }
+    ..
+}
+
+priv fn read_all() -> Vec<str> needs { std.sys.Stdio } fails { std.sys.IoError, std.io.TooLong } {
+    let r = Reader.new()
+    let lines: Vec<str> = []
+    while r.next()? is .Some(line) { lines.push(line.clone()) }
+    assert_at_end(mut r)?
+    lines
+}
+
+/// End of input must stay the end.
+priv fn assert_at_end(mut r: Reader) needs { std.sys.Stdio } fails { std.sys.IoError, std.io.TooLong } {
+    assert r.next()?.is_none()
+}
+
+priv fn long_position() -> str {
+    let s = "position startpos moves"
+    for _ in 0..150 { s.push(" g1f3 g8f6 f3g1 f6g8") }
+    s
+}
+
+test "one chunk with several lines, LF and CRLF, and no final newline" {
+    provide { std.sys.Stdio.Capture } {
+        std.sys.Stdio.Capture.feed_text("uci\r\nisready\n\n  go depth 3\t\r\nquit")
+        let lines = read_all()?
+        assert lines.len() == 5
+        assert lines[0] == "uci" && lines[1] == "isready" && lines[2] == ""
+        assert lines[3] == "go depth 3" && lines[4] == "quit"
+    }
+}
+
+test "one-byte reads give the same lines" {
+    provide { std.sys.Stdio.Capture } {
+        let position = long_position()
+        std.sys.Stdio.Capture.feed_text("uci\r\n$position\r\nposition é\nquit\n")
+        provide { OneByteReads } {
+            let lines = read_all()?
+            assert lines.len() == 4
+            assert lines[0] == "uci" && lines[1] == position
+            assert lines[2] == "position é" && lines[3] == "quit"
+        }
+    }
+}
+
+test "a 600-move position line is not cut" {
+    provide { std.sys.Stdio.Capture } {
+        let position = long_position()
+        std.sys.Stdio.Capture.feed_text("$position\nisready\n")
+        let lines = read_all()?
+        assert lines.len() == 2 && lines[0] == position && lines[1] == "isready"
+        assert lines[0].split(" ").len() == 603
+    }
+}
+
+test "bytes that are not UTF-8 do not lose the line or the next one" {
+    provide { std.sys.Stdio.Capture } {
+        std.sys.Stdio.Capture.feed(['g', 'o', ' ', 255, 0, 0xC3, '\n', 'u', 'c', 'i', '\n'])
+        let lines = read_all()?
+        assert lines.len() == 2
+        assert lines[0].starts_with("go \u{FFFD}") && lines[1] == "uci"
+    }
+}
+
+test "no input is end of input" {
+    provide { std.sys.Stdio.Capture } { assert read_all()?.is_empty() }
+}
+
+test "send writes the buffer once and empties it" {
+    provide { std.sys.Stdio.Capture } {
+        let out = Writer.new()
+        out.buf.push_str("info depth ")
+        out.buf.push_u64(7)
+        out.buf.push_str(" score cp ")
+        out.buf.push_i64(-31)
+        out.buf.push_str("\n")
+        assert std.sys.Stdio.Capture.stdout_text()? == ""
+        assert out.send()? && out.buf.is_empty()
+        assert std.sys.Stdio.Capture.stdout_text()? == "info depth 7 score cp -31\n"
+        assert out.send()?
+        assert std.sys.Stdio.Capture.stdout_text()? == "info depth 7 score cp -31\n"
+    }
+}
+
+// `BrokenPipe` and `Full` read as end of input, so these use the writer directly.
+test "send reports a closed stdout as false" {
+    provide { std.sys.Stdio.BrokenPipe } {
+        let out = Writer.new()
+        out.buf.push_str("uciok\n")
+        assert !out.send()? && out.buf.is_empty()
+    }
+}
+
+test "send still fails on other write errors" {
+    provide { std.sys.Stdio.Full } {
+        let out = Writer.new()
+        out.buf.push_str("uciok\n")
+        let failed = try { let _ = out.send()?; false } catch { std.sys.IoError { .. } => true }
+        assert failed
+    }
+}
