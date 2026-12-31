@@ -290,7 +290,7 @@ needs { std.sys.Clock, Control } {
     if checked {
         movegen.legal(b, mut s.moves[ply])
     } else {
-        best = eval.evaluate(b)
+        best = eval.evaluate_within(b, alpha, beta)
         if best >= beta { return best }
         if best > low { low = best }
         movegen.captures(b, mut s.moves[ply])
