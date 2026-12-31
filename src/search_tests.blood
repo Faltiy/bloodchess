@@ -34,6 +34,14 @@ test "forced mates, for both colors" {
     }
 }
 
+test "checks are searched deeper" {
+    provide { std.sys.Clock.Fixed, Control.Quiet } {
+        // Two rooks drive the king to the edge: Rb6, Ra7 and Rb8 mate, five plies without a capture.
+        let found = solve("8/8/5k2/R7/1R6/8/8/7K w - - 0 1", 3)?
+        assert found.best.to_uci() == "b4b6" && score.to_uci(found.score) == "mate 3"
+    }
+}
+
 test "a certain mate ends the search, for the winner and the loser" {
     provide { std.sys.Clock.Fixed, Control.Quiet } {
         for (fen, mate) in [
@@ -416,8 +424,9 @@ test "a slow machine does not change a search limited by nodes" {
 
 /// The value of a position by alpha-beta alone: every move gets the full window, and nothing is
 /// stored. Slower than the real search, but there is little to get wrong.
-priv fn plain_value(mut s: Searcher, mut b: board.Board, depth: u64, ply: u64, alpha: i32, beta: i32) -> i32
+priv fn plain_value(mut s: Searcher, mut b: board.Board, asked: u64, ply: u64, alpha: i32, beta: i32) -> i32
 needs { std.sys.Clock, Control } {
+    let depth = if ply > 0 && b.in_check(b.side) { asked + 1 } else { asked }
     if depth == 0 { return quiesce(mut s, mut b, ply, alpha, beta) }
     let list = MoveList.new()
     movegen.legal(b, mut list)

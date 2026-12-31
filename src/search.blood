@@ -253,13 +253,18 @@ priv fn Searcher.is_draw(mut s: Searcher, mut b: board.Board, ply: u64) -> bool 
     expired
 }
 
-/// The value of the position for the side to move, `depth` plies deep. At most `alpha` means
+/// The value of the position for the side to move, `asked` plies deep. At most `alpha` means
 /// "no better than this", at least `beta` means "at least this good".
 ///
 /// `is_pv` says that the position may be on the best line, so its exact value matters. All
 /// others are searched with `beta == alpha + 1`, which only asks which side of it they are on.
-priv fn negamax(mut s: Searcher, mut b: board.Board, depth: u64, ply: u64, alpha: i32, beta: i32, is_pv: bool) -> i32
+priv fn negamax(mut s: Searcher, mut b: board.Board, asked: u64, ply: u64, alpha: i32, beta: i32, is_pv: bool) -> i32
 needs { std.sys.Clock, Control } {
+    // A check is searched one ply deeper: there are few ways out of it, and stopping there can hide
+    // what it leads to. The depth still never grows from one ply to the next, and repetitions and
+    // `MAX_PLY` end long series of checks.
+    let checked = b.in_check(b.side)
+    let depth = if checked && ply > 0 { asked + 1 } else { asked }
     if depth == 0 { return quiesce(mut s, mut b, ply, alpha, beta) }
     s.pv_len[ply] = 0
     s.enter(ply)
@@ -278,7 +283,6 @@ needs { std.sys.Clock, Control } {
     // The last depth's best line is a better guide at the root than the table.
     if ply == 0 { hint = s.line[0] }
 
-    let checked = b.in_check(b.side)
     // Whether late quiet moves may be skipped, and what the best of them could hope for.
     let may_skip = false
     let hope = score.INF
