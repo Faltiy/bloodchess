@@ -166,14 +166,19 @@ needs { std.sys.Clock, Control } {
 
     let last = std.num.min(limits.depth, score.MAX_PLY - 1)
     for depth in 1..=last {
-        negamax(mut s, mut b, depth, 0, -score.INF, score.INF)
-        // An unfinished depth still counts if it got through at least one move. The previous
-        // best goes first, so the result is that move or one found to be better.
-        if s.pv_len[0] > 0 {
-            s.line.clear()
-            for i in 0..s.pv_len[0] { s.line.push(s.pv[i]) }
-            found.best = s.line[0]
-            found.score = s.root_score
+        let window = Window.around(found.score, depth)
+        loop {
+            let value = negamax(mut s, mut b, depth, 0, window.low, window.high)
+            // An unfinished depth still counts if it got through at least one move. The previous
+            // best goes first, so the result is that move or one found to be better. A search
+            // that finds every move too bad has no line, and leaves the last one in place.
+            if s.pv_len[0] > 0 {
+                s.line.clear()
+                for i in 0..s.pv_len[0] { s.line.push(s.pv[i]) }
+                found.best = s.line[0]
+                found.score = s.root_score
+            }
+            if s.stopped || !window.widen(value) { break }
         }
         if s.stopped { break }
         found.depth = depth
@@ -185,6 +190,46 @@ needs { std.sys.Clock, Control } {
     }
     found.nodes = s.nodes
     found
+}
+
+/// The scores a search from the root expects. A narrow range makes for more cutoffs, but if the
+/// true score lies outside it, the depth has to be searched again.
+@derive(Copy)
+priv struct Window {
+    low: i32
+    high: i32
+    margin: i32
+}
+
+/// Scores of shallower depths jump around too much to go by.
+priv const NARROW_FROM: u64 = 5
+priv const FIRST_MARGIN: i32 = 25
+/// Beyond this, guessing again costs more than it saves.
+priv const LAST_MARGIN: i32 = 400
+
+priv const OPEN: Window = Window { low: -score.INF, high: score.INF, margin: 0 }
+
+/// The window for a depth, given the score of the one before.
+priv fn Window.around(expected: i32, depth: u64) -> Window {
+    if depth < NARROW_FROM || score.is_mate(expected) { return OPEN }
+    Window { low: expected - FIRST_MARGIN, high: expected + FIRST_MARGIN, margin: FIRST_MARGIN }
+}
+
+/// Makes room for a result that fell outside. Returns whether to search again. The margin
+/// doubles each time until everything is allowed, so this ends however the results jump.
+priv fn Window.widen(mut w: Window, value: i32) -> bool {
+    if value > w.low && value < w.high { return false }
+    // Nothing lies outside these.
+    if w.low == -score.INF && w.high == score.INF { return false }
+    w.margin *= 2
+    if w.margin > LAST_MARGIN || score.is_mate(value) {
+        w = OPEN
+    } else if value <= w.low {
+        w.low = value - w.margin
+    } else {
+        w.high = value + w.margin
+    }
+    true
 }
 
 priv fn Searcher.allows(s: Searcher, m: Move) -> bool { s.only.is_empty() || s.only.contains(m) }
