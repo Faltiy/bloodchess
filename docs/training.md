@@ -6,7 +6,7 @@ Search is not trained. It stays hand-written, and its margins are tuned later by
 
 ## The loop
 
-1. **Play.** The engine plays itself at 5,000 nodes per move from random openings, saving each move, its score and the game result.
+1. **Play.** The engine plays itself at 5,000 nodes per move from random openings, saving each move, its score and the game result. `Limits.for_training` in `src/search.blood` sets the limit: the depth in progress is finished, so a move can take more than 5,000.
 2. **Check.** Every file is replayed and summarized before use.
 3. **Train.** bullet fits the net to a mix of search score and game result, on the GPU.
 4. **Test.** The new net plays the old one. Only a win in games counts, not a lower loss.

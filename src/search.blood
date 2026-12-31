@@ -33,6 +33,9 @@ pub struct Progress {
 @derive(Copy)
 pub struct Limits {
     pub depth: u64 = 127
+    /// After this many positions, do not start another depth.
+    pub soft_nodes: u64 = std.u64.MAX
+    /// After this many, stop in the middle of one.
     pub nodes: u64 = std.u64.MAX
     /// After this long, do not start another depth.
     pub soft_ms: u64 = std.u64.MAX
@@ -40,10 +43,19 @@ pub struct Limits {
     pub hard_ms: u64 = std.u64.MAX
 }
 
+/// For training games: finishes the depth during which `soft_nodes` is reached, so scores come
+/// from whole depths. Eight times as many is the most it may take, in case one depth explodes.
+/// Without a time limit, the result does not depend on how busy the machine is.
+pub fn Limits.for_training(soft_nodes: u64) -> Limits {
+    Limits { soft_nodes, nodes: soft_nodes.saturating_mul(8) }
+}
+
 @derive(Copy)
 pub struct Found {
     /// Always legal, or `MOVE_NONE` if no move is both legal and allowed by `only`.
     pub best: Move
+    /// What the search that chose `best` found it to be worth, even if its depth was cut short.
+    /// A draw score if the search ended before any move was judged.
     pub score: i32
     /// The last depth searched completely.
     pub depth: u64
@@ -65,6 +77,8 @@ pub struct Searcher {
     priv stopped: bool
     /// The best line of the last finished depth, or of a better move found since.
     priv line: Vec<Move>
+    /// The score of the root's best move so far in this depth. Belongs to row 0 of `pv`.
+    priv root_score: i32
     /// Cutoffs in `negamax`, and how many of them the first legal move caused.
     priv cutoffs: u64
     priv first_cutoffs: u64
@@ -96,6 +110,7 @@ pub fn Searcher.new(hash_mb: u64) -> Searcher {
         seldepth: 0
         stopped: false
         line: Vec.with_capacity(score.MAX_PLY)
+        root_score: score.DRAW
         cutoffs: 0
         first_cutoffs: 0
         played: Vec.filled(score.MAX_PLY, MOVE_NONE)
@@ -148,22 +163,22 @@ needs { std.sys.Clock, Control } {
 
     let last = std.num.min(limits.depth, score.MAX_PLY - 1)
     for depth in 1..=last {
-        let value = negamax(mut s, mut b, depth, 0, -score.INF, score.INF)
+        negamax(mut s, mut b, depth, 0, -score.INF, score.INF)
         // An unfinished depth still counts if it got through at least one move. The previous
         // best goes first, so the result is that move or one found to be better.
         if s.pv_len[0] > 0 {
             s.line.clear()
             for i in 0..s.pv_len[0] { s.line.push(s.pv[i]) }
             found.best = s.line[0]
+            found.score = s.root_score
         }
         if s.stopped { break }
-        found.score = value
         found.depth = depth
         let time_ms = s.elapsed_ms()
         let nodes = s.nodes
         let hashfull = s.table.permille_used()
-        Control.report(Progress { depth, seldepth: s.seldepth, score: value, nodes, time_ms, hashfull }, s.line)
-        if time_ms >= limits.soft_ms { break }
+        Control.report(Progress { depth, seldepth: s.seldepth, score: found.score, nodes, time_ms, hashfull }, s.line)
+        if time_ms >= limits.soft_ms || nodes >= limits.soft_nodes { break }
     }
     found.nodes = s.nodes
     found
@@ -239,6 +254,7 @@ needs { std.sys.Clock, Control } {
                 low = value
                 best_move = m
                 s.extend_line(ply, m)
+                if ply == 0 { s.root_score = value }
                 if low >= beta {
                     s.cutoffs += 1
                     if first { s.first_cutoffs += 1 }
