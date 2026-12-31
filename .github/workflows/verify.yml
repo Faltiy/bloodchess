@@ -49,6 +49,11 @@ jobs:
           test -z "$(./bloodchess < /dev/null)"
           printf 'uci\nquit\n' | ./bloodchess | grep -x uciok
           test "$(./bloodchess --version)" = "$(printf 'uci\nquit\n' | ./bloodchess | sed -n 's/^id name //p')"
+      - name: Bench signature
+        run: |
+          got=$(./bloodchess bench | sed -n 's/^Nodes searched *: //p')
+          echo "bench: $got nodes, bench.txt says $(cat bench.txt)"
+          test "$got" = "$(cat bench.txt)"
       - name: Shutdown test
         run: python3 scripts/shutdown_test.py ./bloodchess
       - name: UCI fuzz test
