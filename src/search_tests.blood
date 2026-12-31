@@ -76,6 +76,24 @@ test "the 50-move rule is seen coming" {
     }
 }
 
+test "draws by the 50-move rule are forgotten once the clock is lower" {
+    provide { std.sys.Clock.Fixed, Control.Quiet } {
+        // Both are quiet mates in two, out of reach when the clock runs out first.
+        for placement in ["7k/8/5K2/8/8/8/8/Q7", "7k/8/5K2/8/8/8/8/R7"] {
+            for clock in [0u64, 97, 98, 99] {
+                let s = Searcher.new(1)
+                let late = board.Board.from_fen("$placement w - - $clock 100")?
+                s.run(mut late, Limits { depth: 6 })
+                for depth in 3..=5 {
+                    let early = board.Board.from_fen("$placement w - - 0 100")?
+                    let found = s.run(mut early, Limits { depth })
+                    std.test.assert_eq("$placement after clock $clock, depth $depth", score.to_uci(found.score), "mate 2")
+                }
+            }
+        }
+    }
+}
+
 test "finished games have no best move" {
     provide { std.sys.Clock.Fixed, Control.Quiet } {
         let mated = solve("R5k1/5ppp/8/8/8/8/8/4K3 b - - 0 1", 5)?
@@ -161,6 +179,72 @@ test "an unfinished depth does not lose the move already found" {
             let s = Searcher.new(1)
             let found = s.run(mut b, Limits { nodes: first + 1 + extra * 7 })
             assert found.best.to_uci() == "e4d5"
+        }
+    }
+}
+
+test "a soft node limit finishes the depth it is reached in" {
+    provide { std.sys.Clock.Fixed, Control.Quiet } {
+        let b = board.Board.from_fen(KIWIPETE)?
+        for depth in 2..=3 {
+            let before = solve(KIWIPETE, depth - 1)?.nodes
+            let whole = solve(KIWIPETE, depth)?
+            // The limit falls just after the previous depth, or exactly at the end of this one.
+            for soft_nodes in [before + 1, whole.nodes] {
+                let s = Searcher.new(1)
+                let found = s.run(mut b, Limits { soft_nodes })
+                assert found.depth == depth && found.nodes == whole.nodes
+                assert found.best == whole.best && found.score == whole.score
+            }
+        }
+    }
+}
+
+test "the limits for training games stop a depth that takes too long" {
+    provide { std.sys.Clock.Fixed, Control.Quiet } {
+        let b = board.Board.from_fen(KIWIPETE)?
+        let s = Searcher.new(1)
+        // Depth 1 alone takes more than eight times as many.
+        let found = s.run(mut b, Limits.for_training(2))
+        assert found.nodes == 16 && found.depth == 0 && !found.best.is_none()
+        assert Limits.for_training(std.u64.MAX).nodes == std.u64.MAX
+    }
+}
+
+test "the score always belongs to the move it is given with" {
+    provide { std.sys.Clock.Fixed, Control.Quiet } {
+        let b = board.Board.from_fen("6k1/5ppp/8/8/8/8/r4PPP/1R4K1 b - - 0 1")?
+        let changes: u64 = 0
+        let last = Found { best: MOVE_NONE, score: 0, depth: 0, nodes: 0 }
+        for nodes in 1..200 {
+            let s = Searcher.new(1)
+            let found = s.run(mut b, Limits { nodes })
+            // Within one depth, another move only takes over by scoring more.
+            if last.depth > 0 && found.depth == last.depth && found.best != last.best {
+                changes += 1
+                assert found.score > last.score
+            }
+            last = found
+        }
+        assert changes == 2
+    }
+}
+
+test "a slow machine does not change a search limited by nodes" {
+    for limits in [Limits { nodes: 5000 }, Limits.for_training(1500)] {
+        let seen: Vec<Found> = []
+        for step in [0u64, 1, 977] {
+            provide { std.sys.Clock.Test, Control.Quiet } {
+                std.sys.Clock.Test.set_step(std.time.millis(step.to_i64()))
+                let b = board.Board.from_fen(KIWIPETE)?
+                let s = Searcher.new(1)
+                // The second search starts from what the first one left in the tables.
+                for _ in 0..2 { seen.push(s.run(mut b, limits)) }
+            }
+        }
+        for i in 2..seen.len() {
+            let (a, b) = (seen[i], seen[i - 2])
+            assert a.best == b.best && a.score == b.score && a.depth == b.depth && a.nodes == b.nodes
         }
     }
 }
