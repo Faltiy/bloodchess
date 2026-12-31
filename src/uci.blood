@@ -76,7 +76,7 @@ pub fn Session.handle(mut s: Session, line: str, link: Link) needs { std.sys.Std
         "isready" => link.send("readyok\n")
         "ucinewgame" => {
             s.board = board.Board.startpos()
-            s.searcher.table.clear()
+            s.searcher.clear()
         }
         "position" => {
             if s.set_position(words) is .Some(problem) { link.send("info string $problem\n") }
