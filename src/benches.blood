@@ -13,3 +13,13 @@ pub fn bench_smoke(mut b: std.perf.Bencher) -> u64 {
     }
     acc
 }
+
+/// 64 queen lookups per step, over changing blockers.
+pub fn bench_queen_attacks(mut b: std.perf.Bencher) -> u64 {
+    let acc: u64 = 0
+    let occ: u64 = 0x0042_1800_0018_4200
+    while b.step() {
+        for i in 0..64u64 { acc = acc ^ attacks.queen(Square.from_index(i), occ ^ acc) }
+    }
+    acc
+}

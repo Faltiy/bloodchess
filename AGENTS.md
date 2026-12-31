@@ -30,6 +30,7 @@ Club-level UCI chess engine written from scratch in **Blood** (`v0.0.27`).
 ## Style
 - `blood-lint.json` turns off `unwired_export`, because M1 modules are built before the UCI loop uses them. Remove it once BC-034 (#34) connects them.
 - Prefer plain magic bitboards over `pdep`/`pext`.
+- Make lookup tables computed constants (`priv const T: [u64; 64] = build()`), not startup state. Past 50 million steps, put `@budget(max_steps: ..)` on the builder.
 
 ## Verification Gate
 Run `scripts/verify.ps1`, which locates the MSVC libraries and runs these four in parallel:

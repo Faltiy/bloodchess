@@ -1,0 +1,285 @@
+// Attack tables. Every table is a `const` that the compiler computes, so there is no startup work,
+// nothing to pass around, and lookups never touch the heap.
+//
+// Sliding pieces use plain magic bitboards: multiplying the relevant blockers by a magic number
+// gathers them into the top bits, which index a table of precomputed attacks.
+
+namespace attacks
+
+priv const NORTH: u64 = 0
+priv const SOUTH: u64 = 1
+priv const EAST: u64 = 2
+priv const WEST: u64 = 3
+priv const NORTH_EAST: u64 = 4
+priv const SOUTH_WEST: u64 = 5
+priv const NORTH_WEST: u64 = 6
+priv const SOUTH_EAST: u64 = 7
+
+/// Moves every square one step. Directions 0 to 3 are the rook's and 4 to 7 the bishop's, and
+/// `dir ^ 1` is the opposite of `dir`.
+priv fn step(bb: u64, dir: u64) -> u64 {
+    match dir {
+        NORTH => bitboard.north(bb)
+        SOUTH => bitboard.south(bb)
+        EAST => bitboard.east(bb)
+        WEST => bitboard.west(bb)
+        NORTH_EAST => bitboard.north_east(bb)
+        SOUTH_WEST => bitboard.south_west(bb)
+        NORTH_WEST => bitboard.north_west(bb)
+        _ => bitboard.south_east(bb)
+    }
+}
+
+/// Squares seen from `s` along `dir`, up to and including the first blocker in `occ`.
+priv fn ray(s: Square, occ: u64, dir: u64) -> u64 {
+    let out: u64 = 0
+    let at = step(bitboard.of(s), dir)
+    while at != 0 {
+        out = out | at
+        if at & occ != 0 { break }
+        at = step(at, dir)
+    }
+    out
+}
+
+/// Rook attacks by walking each ray. Slow; the magic tables are built from it.
+pub fn rook_slow(s: Square, occ: u64) -> u64 {
+    ray(s, occ, NORTH) | ray(s, occ, SOUTH) | ray(s, occ, EAST) | ray(s, occ, WEST)
+}
+
+/// Bishop attacks by walking each ray. Slow; the magic tables are built from it.
+pub fn bishop_slow(s: Square, occ: u64) -> u64 {
+    ray(s, occ, NORTH_EAST) | ray(s, occ, SOUTH_WEST) | ray(s, occ, NORTH_WEST) | ray(s, occ, SOUTH_EAST)
+}
+
+/// The ray without its last square: a piece on the edge blocks nothing behind it.
+priv fn ray_mask(s: Square, dir: u64) -> u64 {
+    let out: u64 = 0
+    let at = step(bitboard.of(s), dir)
+    while step(at, dir) != 0 {
+        out = out | at
+        at = step(at, dir)
+    }
+    out
+}
+
+/// Squares whose occupancy can change a rook's attacks from `s`.
+pub fn rook_mask(s: Square) -> u64 {
+    ray_mask(s, NORTH) | ray_mask(s, SOUTH) | ray_mask(s, EAST) | ray_mask(s, WEST)
+}
+
+/// Squares whose occupancy can change a bishop's attacks from `s`.
+pub fn bishop_mask(s: Square) -> u64 {
+    ray_mask(s, NORTH_EAST) | ray_mask(s, SOUTH_WEST) | ray_mask(s, NORTH_WEST) | ray_mask(s, SOUTH_EAST)
+}
+
+/// The subset of `mask` after `subset`. Starting from 0 this visits every subset and returns to 0.
+@overflow(wrap)
+pub fn next_subset(subset: u64, mask: u64) -> u64 { (subset - mask) & mask }
+
+// Leapers
+
+priv fn knight_table() -> [u64; 64] {
+    let t: [u64; 64] = [0; 64]
+    for i in 0..64 {
+        let bb = bitboard.of(Square.from_index(i))
+        let near = bitboard.east(bb) | bitboard.west(bb)
+        let far = bitboard.east(bitboard.east(bb)) | bitboard.west(bitboard.west(bb))
+        t[i] = near << 16 | near >> 16 | far << 8 | far >> 8
+    }
+    t
+}
+
+priv fn king_table() -> [u64; 64] {
+    let t: [u64; 64] = [0; 64]
+    for i in 0..64 {
+        for dir in 0..8 { t[i] = t[i] | step(bitboard.of(Square.from_index(i)), dir) }
+    }
+    t
+}
+
+priv fn pawn_table() -> [[u64; 64]; 2] {
+    let t: [[u64; 64]; 2] = [[0; 64]; 2]
+    for i in 0..64 {
+        let bb = bitboard.of(Square.from_index(i))
+        t[0][i] = bitboard.north_east(bb) | bitboard.north_west(bb)
+        t[1][i] = bitboard.south_east(bb) | bitboard.south_west(bb)
+    }
+    t
+}
+
+priv const KNIGHT: [u64; 64] = knight_table()
+priv const KING: [u64; 64] = king_table()
+priv const PAWN: [[u64; 64]; 2] = pawn_table()
+
+pub fn knight(s: Square) -> u64 { KNIGHT[s.index()] }
+
+pub fn king(s: Square) -> u64 { KING[s.index()] }
+
+/// Squares a pawn of color `c` on `s` attacks, not the squares it moves to.
+pub fn pawn(c: Color, s: Square) -> u64 { PAWN[c.index()][s.index()] }
+
+// Lines between squares, indexed by `a * 64 + b`
+
+priv fn between_table() -> [u64; 4096] {
+    let t: [u64; 4096] = [0; 4096]
+    for a in 0..64 {
+        let from = Square.from_index(a)
+        for dir in 0..8 {
+            let passed: u64 = 0
+            let at = step(bitboard.of(from), dir)
+            while at != 0 {
+                t[a * 64 + at.trailing_zeros()] = passed
+                passed = passed | at
+                at = step(at, dir)
+            }
+        }
+    }
+    t
+}
+
+priv fn line_table() -> [u64; 4096] {
+    let t: [u64; 4096] = [0; 4096]
+    for a in 0..64 {
+        let from = Square.from_index(a)
+        for dir in 0..8 {
+            let line = bitboard.of(from) | ray(from, 0, dir) | ray(from, 0, dir ^ 1)
+            let at = step(bitboard.of(from), dir)
+            while at != 0 {
+                t[a * 64 + at.trailing_zeros()] = line
+                at = step(at, dir)
+            }
+        }
+    }
+    t
+}
+
+priv const BETWEEN: [u64; 4096] = between_table()
+priv const LINE: [u64; 4096] = line_table()
+
+/// Squares strictly between `a` and `b`; empty if they share no rank, file or diagonal.
+pub fn between(a: Square, b: Square) -> u64 { BETWEEN[a.index() * 64 + b.index()] }
+
+/// The whole rank, file or diagonal through `a` and `b`, edge to edge and including both; empty
+/// if they share none or are the same square.
+pub fn line(a: Square, b: Square) -> u64 { LINE[a.index() * 64 + b.index()] }
+
+// Sliders
+
+/// How to find one square's attacks in a slider table.
+@derive(Copy)
+priv struct Magic { mask: u64, magic: u64, shift: u64, offset: u64 }
+
+pub const ROOK_TABLE_SIZE: u64 = 102_400
+pub const BISHOP_TABLE_SIZE: u64 = 5_248
+
+// Found by `scripts/find_magics.blood` from a fixed seed. Index is the square.
+priv const ROOK_NUMBERS: [u64; 64] = [
+    0x0080_0020_4000_8010, 0x2080_1080_4000_2002, 0x2380_1000_0C80_2000, 0x1A00_1020_0886_0040,
+    0x0180_0800_0281_2400, 0x2200_0410_0200_0801, 0x5200_0082_0008_0104, 0x4100_0048_8900_0822,
+    0x0000_8000_2080_4000, 0x0021_0040_0021_0081, 0x4300_8010_0020_0080, 0x0129_0010_0500_0820,
+    0x18C4_8004_0181_8800, 0x0872_0024_4200_8810, 0x0C31_0021_0044_2200, 0x2015_0000_9042_0100,
+    0x0001_2680_0640_018D, 0x0140_2200_4100_8201, 0x0301_8280_1000_2000, 0x8A29_0100_1000_0821,
+    0x0028_0080_0400_8008, 0x8012_0101_0004_0008, 0x3B40_3400_060B_0810, 0x0100_0200_0881_0054,
+    0x0208_8004_8020_4000, 0x0820_5000_4000_2000, 0x0020_0901_0020_4010, 0x0082_0022_0010_400A,
+    0x0405_0013_0004_4800, 0x0440_0400_8002_0080, 0x8001_2804_0082_1021, 0x0100_044E_0014_1081,
+    0x0040_01C1_8280_0020, 0x1800_40E0_0240_1000, 0x10C0_8010_0480_2000, 0x8010_0008_0180_3080,
+    0x0208_0080_0880_0402, 0x0000_8002_0080_0400, 0x1912_0200_0101_0004, 0x0008_0100_A200_0044,
+    0x0100_8040_0020_8000, 0x0380_8040_0101_0028, 0x0000_1000_2000_8080, 0x0301_0010_0009_0022,
+    0x0000_8801_0011_003C, 0x5082_4010_0408_0120, 0x0110_4802_0144_0010, 0x9A00_2448_8502_0004,
+    0x2040_3201_0080_4200, 0x0014_2100_4004_8100, 0x0001_0040_1020_0100, 0x4088_2200_1040_0A00,
+    0x0000_8018_000C_0180, 0x4262_0010_0804_0200, 0x80A2_5018_2289_0400, 0x0148_0041_0084_0200,
+    0x0080_0080_1820_4105, 0x0502_1882_4022_0102, 0x4180_4220_100A_0082, 0x0001_0204_2010_0009,
+    0x0881_0008_0010_0205, 0x0412_0008_0110_0402, 0x0000_0082_0108_1004, 0x0086_1031_0084_0042,
+]
+
+priv const BISHOP_NUMBERS: [u64; 64] = [
+    0x4408_2808_0800_3020, 0x0020_0212_2053_0A00, 0x0084_4808_890B_0004, 0x0004_1046_0404_0400,
+    0x0021_1041_1208_1008, 0x0412_0242_A060_0000, 0x1281_00C8_0440_0000, 0x8000_8628_0114_2010,
+    0x1000_2020_01DD_0100, 0x8040_2004_0482_9308, 0x808C_0800_F400_8000, 0x3102_2806_1042_0004,
+    0x4048_0405_0400_8041, 0x8030_8104_2044_2020, 0x8510_C201_1002_1200, 0x0040_0041_0801_1002,
+    0x0C10_6042_5411_0400, 0x0843_0CA0_4401_0A02, 0x8641_0002_0204_0100, 0x0004_0000_9022_0082,
+    0x1124_0082_20A0_0080, 0x0001_0002_1002_0160, 0x0000_4004_0C02_2880, 0x0080_204A_0D04_0280,
+    0x4202_200C_4818_10A0, 0x1094_2040_0488_0094, 0x0100_4800_1004_9010, 0x0410_0400_4044_0008,
+    0x0011_0010_8100_4002, 0x9102_1080_0410_0080, 0x5020_8094_0104_1000, 0x880C_0040_A22D_0408,
+    0x1084_2240_8088_1000, 0x1004_0120_00A8_0281, 0x0103_1402_2010_0080, 0x200D_8200_8008_0080,
+    0x8004_0440_107C_0100, 0x1081_0802_00A2_8A01, 0x9108_1801_0400_8098, 0x0888_0040_4880_8A10,
+    0x2209_0120_6000_9000, 0x0082_0082_2084_0804, 0x2000_C024_0440_1001, 0x0288_8060_110C_4804,
+    0x0210_0120_1200_0100, 0x0420_2200_4202_0041, 0x0024_2104_0402_0920, 0x0044_4100_4100_0203,
+    0x0804_440A_2940_0044, 0x5102_9401_0812_0000, 0x0002_0030_9410_0080, 0x1000_1684_8404_2080,
+    0x1A95_0269_2101_0000, 0x0180_0404_0802_1800, 0x0040_0481_0202_0900, 0x0403_8408_1681_0000,
+    0x000A_0101_0101_2010, 0x0408_0100_5202_2080, 0x0080_6100_241A_0814, 0x0000_0C00_0020_880D,
+    0x0022_1000_9020_2210, 0x8240_1140_8588_1080, 0x1040_2020_4132_4080, 0x0042_2212_0204_0300,
+]
+
+priv fn rook_magics() -> [Magic; 64] {
+    let t: [Magic; 64] = [Magic { mask: 0, magic: 0, shift: 0, offset: 0 }; 64]
+    let offset: u64 = 0
+    for i in 0..64 {
+        let mask = rook_mask(Square.from_index(i))
+        t[i] = Magic { mask, magic: ROOK_NUMBERS[i], shift: 64 - mask.popcount(), offset }
+        offset += 1 << mask.popcount()
+    }
+    t
+}
+
+priv fn bishop_magics() -> [Magic; 64] {
+    let t: [Magic; 64] = [Magic { mask: 0, magic: 0, shift: 0, offset: 0 }; 64]
+    let offset: u64 = 0
+    for i in 0..64 {
+        let mask = bishop_mask(Square.from_index(i))
+        t[i] = Magic { mask, magic: BISHOP_NUMBERS[i], shift: 64 - mask.popcount(), offset }
+        offset += 1 << mask.popcount()
+    }
+    t
+}
+
+priv const ROOK_MAGICS: [Magic; 64] = rook_magics()
+priv const BISHOP_MAGICS: [Magic; 64] = bishop_magics()
+
+/// Wrapping is needed for the multiply. It also masks the shift count, so that never traps.
+@inline
+@overflow(wrap)
+priv fn Magic.slot(m: Magic, occ: u64) -> u64 { m.offset + ((occ & m.mask) * m.magic >> m.shift) }
+
+@budget(max_steps: 400_000_000)
+priv fn rook_table() -> [u64; 102_400] {
+    let t: [u64; 102_400] = [0; 102_400]
+    for i in 0..64 {
+        let s = Square.from_index(i)
+        let m = ROOK_MAGICS[i]
+        let occ: u64 = 0
+        while true {
+            t[m.slot(occ)] = rook_slow(s, occ)
+            occ = next_subset(occ, m.mask)
+            if occ == 0 { break }
+        }
+    }
+    t
+}
+
+priv fn bishop_table() -> [u64; 5_248] {
+    let t: [u64; 5_248] = [0; 5_248]
+    for i in 0..64 {
+        let s = Square.from_index(i)
+        let m = BISHOP_MAGICS[i]
+        let occ: u64 = 0
+        while true {
+            t[m.slot(occ)] = bishop_slow(s, occ)
+            occ = next_subset(occ, m.mask)
+            if occ == 0 { break }
+        }
+    }
+    t
+}
+
+priv const ROOK: [u64; 102_400] = rook_table()
+priv const BISHOP: [u64; 5_248] = bishop_table()
+
+/// Squares a rook on `s` attacks, including the first blocker of either color on each ray.
+pub fn rook(s: Square, occ: u64) -> u64 { ROOK[ROOK_MAGICS[s.index()].slot(occ)] }
+
+/// Squares a bishop on `s` attacks, including the first blocker of either color on each ray.
+pub fn bishop(s: Square, occ: u64) -> u64 { BISHOP[BISHOP_MAGICS[s.index()].slot(occ)] }
+
+pub fn queen(s: Square, occ: u64) -> u64 { rook(s, occ) | bishop(s, occ) }
