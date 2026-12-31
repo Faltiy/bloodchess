@@ -28,6 +28,7 @@ Club-level UCI chess engine written from scratch in **Blood** (`v0.0.27`).
 - Benchmarks are `pub fn bench_*(mut b: std.perf.Bencher) -> u64` in `src/benches.blood`, with no `needs`, `fails`, `requires` or type parameters. Run them with `blood bench`.
 
 ## Style
+- `blood-lint.json` turns off `unwired_export`, because M1 modules are built before the UCI loop uses them. Remove it once BC-034 (#34) connects them.
 - Prefer plain magic bitboards over `pdep`/`pext`.
 
 ## Verification Gate
