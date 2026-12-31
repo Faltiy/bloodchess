@@ -82,6 +82,7 @@ flowchart LR
 | `src/see.blood` | What a series of captures on one square wins or loses | Fixed-size array, no heap |
 | `src/ordering.blood` | Which moves to try first: MVV-LVA, killers, countermoves, history, losing captures | Scores bounded by construction, so no overflow |
 | `src/search.blood` | Iterative deepening, alpha-beta, quiescence search | `needs { std.sys.Clock, Control }`, so tests can fake time and `stop` |
+| `src/timing.blood` | Stretches or shrinks the planned time after each depth | Pure `Copy` arithmetic, tested without a clock |
 | `src/bench.blood` | The `bench` command: 24 fixed positions and the node count that `bench.txt` records | Same count on every run and machine |
 | `src/san.blood` | Moves in algebraic notation (`Nxf7+`), written strictly and read forgivingly | Not on a hot path; no UCI command uses it |
 | `src/epd.blood` | EPD test positions: `bm`, `am`, `id`, `ce`, and `c0` point lists | Parses text; reading the file is up to the caller |
@@ -186,6 +187,18 @@ python scripts/match.py new.exe old.exe --tc 8+0.08          # needs an idle one
 - **Different number:** the engine plays differently. Test it with a match (section 4.6) and update `bench.txt` in the same commit.
 
 Each position gets a new 16 MB table and new search state, whatever `Hash` is set to. The same count does not prove that nothing changed: a rare case may not come up in these positions. `bench` does not listen for `stop`.
+
+### 4.9 Time per Move
+
+`uci.share_of_clock` plans a move from the clock: a thirtieth of what is left (or the share given by `movestogo`) plus three quarters of the increment, after taking off `Move Overhead`.
+
+- **Soft limit:** no new depth starts after half the share, because the next depth usually takes several times as long as the last.
+- **Hard limit:** the search stops in the middle of a depth after three shares, and never uses more than four fifths of the clock.
+- **Adapting (`timing.blood`):** after each depth the soft limit is scaled. It is 160% right after the best move changed and falls to 70% once the move has stayed the same for six more depths. A score that dropped by 10 to 110 centipawns since the last depth adds up to as much again. The hard limit does not move.
+- **Forced moves:** with one legal move, the answer comes after depth 1.
+- Only play by the clock adapts. `movetime`, `depth`, `nodes`, `infinite` and `ponder` do exactly what was asked.
+
+`Move Overhead` (30 ms) covers the GUI and the connection, not a computer with no processor time to spare. With every core busy, Windows let the engine answer up to 80 ms late, which loses games at 1+0.01. Raise the option in that case.
 
 ## 5. Development Environment & Toolchain
 

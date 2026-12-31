@@ -1,0 +1,35 @@
+// How long a move is worth thinking about, judged after each finished depth. `uci.share_of_clock`
+// makes the plan; this stretches or shrinks it.
+
+namespace timing
+
+/// What the finished depths of one search have shown so far.
+@derive(Copy)
+pub struct Pace {
+    priv best: Move
+    priv value: i32
+    /// How many depths in a row have kept `best`.
+    priv steady: u64
+}
+
+pub fn Pace.new() -> Pace { Pace { best: MOVE_NONE, value: score.DRAW, steady: 0 } }
+
+/// Percent of the planned time, by how many depths in a row have kept the same best move.
+priv const BY_STEADINESS: [u64; 7] = [160, 130, 110, 100, 90, 80, 70]
+
+/// A drop up to this many centipawns is ordinary: scores swing between odd and even depths.
+priv const USUAL_DROP: i32 = 10
+/// Beyond this, a further drop adds no more time.
+priv const LARGEST_DROP: i32 = 110
+
+/// Takes in the result of a finished depth. Returns how much of the planned time to use, in
+/// percent: more while the best move keeps changing or its score is falling, less once the
+/// choice looks settled.
+pub fn Pace.after_depth(mut p: Pace, best: Move, value: i32) -> u64 {
+    // There is nothing to compare the first depth with.
+    let drop = if p.best.is_none() { 0 } else { std.num.clamp(p.value - value, USUAL_DROP, LARGEST_DROP) - USUAL_DROP }
+    p.steady = if best == p.best { std.num.min(p.steady + 1, BY_STEADINESS.len() - 1) } else { 0 }
+    p.best = best
+    p.value = value
+    BY_STEADINESS[p.steady] * (100 + drop.to_u64()) / 100
+}

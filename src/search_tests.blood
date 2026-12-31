@@ -313,6 +313,49 @@ test "time limits" {
     }
 }
 
+test "a forced move is played at once, but only by the clock" {
+    provide { std.sys.Clock.Fixed, Control.Quiet } {
+        // The king has one square.
+        let b = board.Board.from_fen("7k/8/6K1/8/8/8/8/R7 b - - 0 1")?
+        let s = Searcher.new(1)
+        let quick = s.run(mut b, Limits { depth: 4, adapt: true })
+        assert quick.depth == 1 && quick.best.to_uci() == "h8g8"
+        assert s.run(mut b, Limits { depth: 4 }).depth == 4
+        // One move left by `searchmoves` is just as forced.
+        let start = board.Board.startpos()
+        s.only.push(movegen.parse_uci(start, "e2e4")?)
+        assert s.run(mut start, Limits { depth: 4, adapt: true }).depth == 1
+    }
+}
+
+/// How many milliseconds a search takes when every look at the clock takes one.
+priv fn time_taken(fen: str, limits: Limits) -> u64 fails { board.FenError } {
+    provide { std.sys.Clock.Test, Control.Quiet } {
+        std.sys.Clock.Test.set_step(std.time.millis(1))
+        let b = board.Board.from_fen(fen)?
+        let s = Searcher.new(1)
+        let start = std.sys.Clock.now()
+        s.run(mut b, limits)
+        (std.sys.Clock.now() - start) / 1_000_000
+    }
+}
+
+test "adapted time stays within the hard limit" {
+    for fen in [STARTPOS, KIWIPETE] {
+        for hard_ms in [0u64, 1, 20, 60] {
+            // The clock is also read before the search, at its start and after it.
+            assert time_taken(fen, Limits { soft_ms: 50, hard_ms, adapt: true })? <= hard_ms + 3
+        }
+    }
+}
+
+test "an obvious move is played sooner" {
+    // Taking the queen is best at every depth.
+    let fen = "4k3/8/8/3q4/4P3/8/8/4K3 w - - 0 1"
+    let plain = time_taken(fen, Limits { soft_ms: 30, hard_ms: 180 })?
+    assert time_taken(fen, Limits { soft_ms: 30, hard_ms: 180, adapt: true })? < plain
+}
+
 priv layer StopAtOnce: Control {
     fn stop_requested() -> bool { true }
     fn report(_p: Progress, _line: [Move]) { () }

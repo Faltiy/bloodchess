@@ -1,0 +1,41 @@
+namespace timing
+
+priv const A: Move = Move.new(Square.new(4, 1), Square.new(4, 3), FLAG_QUIET)
+priv const B: Move = Move.new(Square.new(3, 1), Square.new(3, 3), FLAG_QUIET)
+
+test "a settled choice takes less and less time" {
+    let p = Pace.new()
+    let last: u64 = 1000
+    for _ in 0..7 {
+        let percent = p.after_depth(A, 20)
+        assert percent < last
+        last = percent
+    }
+    // It never goes below that, however deep the search gets.
+    for _ in 0..200 { assert p.after_depth(A, 20) == last }
+    assert last == 70
+}
+
+test "a new best move starts over" {
+    let p = Pace.new()
+    let first = p.after_depth(A, 20)
+    for _ in 0..5 { p.after_depth(A, 20) }
+    assert p.after_depth(B, 20) == first
+}
+
+test "a falling score takes more time, up to twice as much" {
+    let usual = percent_after_change(0)
+    assert percent_after_change(-10) == usual && percent_after_change(300) == usual
+    assert percent_after_change(-60) == usual * 3 / 2
+    assert percent_after_change(-110) == usual * 2 && percent_after_change(-900) == usual * 2
+    // From giving mate to being mated.
+    let p = Pace.new()
+    p.after_depth(A, score.MATE)
+    assert p.after_depth(A, -score.MATE) == usual * 2
+}
+
+priv fn percent_after_change(change: i32) -> u64 {
+    let p = Pace.new()
+    p.after_depth(A, 20)
+    p.after_depth(A, 20 + change)
+}

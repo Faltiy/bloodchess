@@ -41,6 +41,9 @@ pub struct Limits {
     pub soft_ms: u64 = std.u64.MAX
     /// After this long, stop in the middle of one.
     pub hard_ms: u64 = std.u64.MAX
+    /// For play by the clock: `soft_ms` is a plan, stretched up to `hard_ms` for hard choices and
+    /// cut short for easy ones. See `timing.blood`.
+    pub adapt: bool = false
 }
 
 /// For training games: finishes the depth during which `soft_nodes` is reached, so scores come
@@ -158,15 +161,17 @@ needs { std.sys.Clock, Control } {
     }
     // Something legal to play even if the search is stopped at once.
     let found = Found { best: MOVE_NONE, score: score.DRAW, depth: 0, nodes: 0 }
+    let choices: u64 = 0
     for i in 0..legal.len() {
         if s.allows(legal.at(i)) {
-            found.best = legal.at(i)
-            break
+            if choices == 0 { found.best = legal.at(i) }
+            choices += 1
         }
     }
     if found.best.is_none() { return found }
     s.line.push(found.best)
 
+    let pace = timing.Pace.new()
     let last = std.num.min(limits.depth, score.MAX_PLY - 1)
     for depth in 1..=last {
         negamax(mut s, mut b, depth, 0, -score.INF, score.INF)
@@ -184,7 +189,14 @@ needs { std.sys.Clock, Control } {
         let nodes = s.nodes
         let hashfull = s.table.permille_used()
         Control.report(Progress { depth, seldepth: s.seldepth, score: found.score, nodes, time_ms, hashfull }, s.line)
-        if time_ms >= limits.soft_ms || nodes >= limits.soft_nodes { break }
+        let soft_ms = limits.soft_ms
+        if limits.adapt {
+            // Thinking cannot change a forced move.
+            if choices == 1 { break }
+            let percent = pace.after_depth(found.best, found.score)
+            soft_ms = std.num.min(soft_ms.saturating_mul(percent) / 100, limits.hard_ms)
+        }
+        if time_ms >= soft_ms || nodes >= limits.soft_nodes { break }
     }
     found.nodes = s.nodes
     found
