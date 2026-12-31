@@ -132,6 +132,7 @@ flowchart LR
 |---|---|
 | Subtle `make_move` / `unmake_move` corruption | **Property test:** generate random legal move sequences; assert FEN + Zobrist + occupancies match byte-for-byte after unmake |
 | Illegal castling, pins, en passant discovery checks | Standard **Perft** suite (`startpos` d1–d6, Kiwipete d1–d5, Pos 3–6) |
+| Move rules that our own tests also get wrong | `scripts/diff_fuzz.py`: compares positions, legal moves and perft 1 to 3 with Stockfish on 10,000 positions from random games, and shrinks any mismatch to a short example |
 | Zobrist incremental update drift | Debug invariant comparing incremental hash vs. full recompute after every move |
 | Hidden heap allocations slowing down search | `@budget(max_heap_allocs: 0)` wrapper test around `perft` and `search` |
 | Brittle UCI parsing / clock timeout bugs | Effect-mocked unit tests using `provide { ... }` for fake `Stdio` and deterministic `Clock` |
