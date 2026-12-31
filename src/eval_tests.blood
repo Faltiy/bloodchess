@@ -44,26 +44,51 @@ test "a mirrored position scores exactly the same" {
 }
 
 test "the score is for the side to move" {
-    assert eval_of("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1")? == 0
+    assert eval_of("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1")? == TEMPO
     let white_up = "4k3/8/8/8/8/8/8/Q3K3"
     assert eval_of("$white_up w - - 0 1")? > 800
-    assert eval_of("$white_up b - - 0 1")? == -eval_of("$white_up w - - 0 1")?
+    // Only the bonus for having the move does not change sign.
+    assert eval_of("$white_up b - - 0 1")? - TEMPO == -(eval_of("$white_up w - - 0 1")? - TEMPO)
 }
 
 test "the tables are the right way up" {
-    // A pawn about to promote beats one at home, for both colors.
-    assert eval_of("4k3/P7/8/8/8/8/8/4K3 w - - 0 1")? == eval_of("4k3/8/8/8/8/8/P7/4K3 w - - 0 1")? + 45
-    assert eval_of("4k3/8/8/8/8/8/p7/4K3 b - - 0 1")? == eval_of("4k3/p7/8/8/8/8/8/4K3 b - - 0 1")? + 45
-    // Castled beats the center, and a central knight beats one in the corner.
-    assert eval_of("4k3/8/8/8/8/8/8/6K1 w - - 0 1")? == eval_of("4k3/8/8/8/8/8/8/4K3 w - - 0 1")? + 30
-    assert eval_of("4k3/8/8/8/3N4/8/8/4K3 w - - 0 1")? == eval_of("4k3/8/8/8/8/8/8/N3K3 w - - 0 1")? + 70
-    // The queen's table is the only lopsided one: b3 is 5 and g3 is 0.
-    assert eval_of("4k3/8/8/8/8/1Q6/8/4K3 w - - 0 1")? == eval_of("4k3/8/8/8/8/6Q1/8/4K3 w - - 0 1")? + 5
+    // Only kings and pawns, so these are endgame values. a7 against a2, for both colors.
+    assert eval_of("4k3/P7/8/8/8/8/8/4K3 w - - 0 1")? == eval_of("4k3/8/8/8/8/8/P7/4K3 w - - 0 1")? + 165
+    assert eval_of("4k3/8/8/8/8/8/p7/4K3 b - - 0 1")? == eval_of("4k3/p7/8/8/8/8/8/4K3 b - - 0 1")? + 165
+    // e1 is -28, g1 is -24 and e4 is 27.
+    assert eval_of("4k3/8/8/8/8/8/8/6K1 w - - 0 1")? == eval_of("4k3/8/8/8/8/8/8/4K3 w - - 0 1")? + 4
+    assert eval_of("4k3/8/8/8/4K3/8/8/8 w - - 0 1")? == eval_of("4k3/8/8/8/8/8/8/4K3 w - - 0 1")? + 55
+}
+
+test "the king hides in the middlegame and comes out in the endgame" {
+    let all = "rnbqkbnr/pppppppp/8/8"
+    assert eval_of("$all/4K3/8/PPPPPPPP/RNBQ1BNR w - - 0 1")? < eval_of("$all/8/8/PPPPPPPP/RNBQKBNR w - - 0 1")?
+    assert eval_of("4k3/8/8/8/4K3/8/8/8 w - - 0 1")? > eval_of("4k3/8/8/8/8/8/8/4K3 w - - 0 1")?
+}
+
+test "tapering is exact at both ends, stops at the maximum and rounds evenly for both signs" {
+    assert taper(100, -40, MAX_PHASE) == 100
+    assert taper(100, -40, 0) == -40
+    assert taper(100, -40, MAX_PHASE + 16) == 100
+    assert taper(1, 0, 23) == 0
+    for phase in 0..25i32 {
+        for mg in -30..30i32 { assert taper(-mg, 17, phase) == -taper(mg, -17, phase) }
+    }
+}
+
+test "a full set of pieces is exactly the maximum phase" {
+    let pieces: i32 = 0
+    let b = board.Board.startpos()
+    for s in 0..64 {
+        let p = b.piece_at(Square.from_index(s))
+        if !p.is_none() { pieces += PHASES[p.index()] }
+    }
+    assert pieces == MAX_PHASE
 }
 
 @budget(max_heap_allocs: 0, max_buffer_copies: 0)
 priv fn evaluate_without_heap(b: board.Board) -> i32 { evaluate(b) }
 
 test "evaluating never touches the heap" {
-    assert evaluate_without_heap(board.Board.startpos()) == 0
+    assert evaluate_without_heap(board.Board.startpos()) == TEMPO
 }

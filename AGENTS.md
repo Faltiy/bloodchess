@@ -26,6 +26,7 @@ Club-level UCI chess engine written from scratch in **Blood** (`v0.0.27`).
 - Tag long tests `@tag("slow")`. The normal gate skips them; `scripts/verify.ps1 -Slow` runs everything, optimized, and is required for changes to the board, attacks or move generation.
 - Property tests use the built-in tape, `test "name" (seed: u64, mut t: std.Tape)`, which shrinks failures. `pkg/verify` is not a dependency.
 - Benchmarks are `pub fn bench_*(mut b: std.perf.Bencher) -> u64` in `src/benches.blood`, with no `needs`, `fails`, `requires` or type parameters. Run them with `blood bench`.
+- Measure a search or evaluation change with `python scripts/match.py NEW.exe OLD.exe --nodes 10000`, and log the result, good or bad, in section 7.1 of `docs/writeup.md`. New evaluation terms must also follow section 4.5.
 
 ## Style
 - `blood-lint.json` turns off `unwired_export`, because a few tested functions wait for later issues: null moves (#48), the pawn hash, `attacks.line` (#70). Turn it on now and then to look for dead code.
