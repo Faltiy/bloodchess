@@ -40,6 +40,8 @@ pub fn Writer.send(mut w: Writer) -> bool needs { std.sys.Stdio } fails { std.sy
 
 pub fn banner() -> str {
     let out = "id name $ENGINE_NAME $ENGINE_VERSION\nid author $ENGINE_AUTHOR\n"
+    out.push("option name Hash type spin default ${tt.DEFAULT_MB} min 1 max ${tt.MAX_MB}\n")
+    out.push("option name Clear Hash type button\n")
     out.push("option name Move Overhead type spin default $DEFAULT_OVERHEAD min 0 max $MAX_OVERHEAD\n")
     out.push("uciok\n")
     out
@@ -59,7 +61,7 @@ pub struct Session {
 pub fn Session.new() -> Session {
     Session {
         board: board.Board.startpos()
-        searcher: search.Searcher.new()
+        searcher: search.Searcher.new(tt.DEFAULT_MB)
         overhead_ms: DEFAULT_OVERHEAD
     }
 }
@@ -72,7 +74,10 @@ pub fn Session.handle(mut s: Session, line: str, link: Link) needs { std.sys.Std
     match words[0] {
         "uci" if words.len() == 1 => link.send(banner())
         "isready" => link.send("readyok\n")
-        "ucinewgame" => { s.board = board.Board.startpos() }
+        "ucinewgame" => {
+            s.board = board.Board.startpos()
+            s.searcher.table.clear()
+        }
         "position" => {
             if s.set_position(words) is .Some(problem) { link.send("info string $problem\n") }
         }
@@ -141,6 +146,8 @@ priv fn set_option(mut s: Session, words: Vec<str>) {
         if in_value { push_word(mut value, words[i]) } else { push_word(mut name, words[i]) }
     }
     match std.text.ascii_lower_str(name) {
+        "hash" => { if number(value) is .Some(mb) { s.searcher.table.resize(mb) } }
+        "clear hash" => s.searcher.table.clear()
         "move overhead" => {
             if number(value) is .Some(n) { s.overhead_ms = std.num.min(n, MAX_OVERHEAD) }
         }
@@ -284,7 +291,7 @@ priv fn Session.go(mut s: Session, words: Vec<str>, link: Link) needs { std.sys.
 pub fn info_line(p: search.Progress, line: [Move]) -> str {
     let nps = p.nodes.saturating_mul(1000) / std.num.max(p.time_ms, 1)
     let out = "info depth ${p.depth} seldepth ${p.seldepth} score ${score.to_uci(p.score)}"
-    out.push(" nodes ${p.nodes} nps $nps time ${p.time_ms} pv")
+    out.push(" nodes ${p.nodes} nps $nps hashfull ${p.hashfull} time ${p.time_ms} pv")
     for m in line { out.push(" ${m.to_uci()}") }
     out.push("\n")
     out
