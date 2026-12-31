@@ -1,0 +1,51 @@
+test "uci banner identifies engine" {
+    let banner = uci_banner()
+    assert banner.contains("id name bloodchess")
+    assert banner.contains("id author Faltiy")
+    assert banner.ends_with("uciok\n")
+}
+
+test "engine is silent without input" {
+    provide { std.sys.Stdio.Capture } {
+        assert run() == 0
+        assert std.sys.Stdio.Capture.stdout_text()? == ""
+        assert std.sys.Stdio.Capture.stderr_text()? == ""
+    }
+}
+
+test "uci command prints the banner once" {
+    provide { std.sys.Stdio.Capture } {
+        std.sys.Stdio.Capture.feed_text("uci\n")
+        assert run() == 0
+        assert std.sys.Stdio.Capture.stdout_text()? == uci_banner()
+    }
+}
+
+test "commands accept CRLF and unknown input is ignored" {
+    provide { std.sys.Stdio.Capture } {
+        std.sys.Stdio.Capture.feed([255, 254, '\n'])
+        std.sys.Stdio.Capture.feed_text("\r\nhello\r\nisready\r\n")
+        assert run() == 0
+        assert std.sys.Stdio.Capture.stdout_text()? == "readyok\n"
+    }
+}
+
+test "quit stops before later commands" {
+    provide { std.sys.Stdio.Capture } {
+        std.sys.Stdio.Capture.feed_text("quit\nuci\n")
+        assert run() == 0
+        assert std.sys.Stdio.Capture.stdout_text()? == ""
+    }
+}
+
+// `BrokenPipe` and `Full` read as end of input, so these call `send` directly.
+test "send reports a closed stdout as false" {
+    provide { std.sys.Stdio.BrokenPipe } { assert !send("uciok\n")? }
+}
+
+test "send still fails on other write errors" {
+    provide { std.sys.Stdio.Full } {
+        let failed = try { let _ = send("uciok\n")?; false } catch { std.sys.IoError { .. } => true }
+        assert failed
+    }
+}

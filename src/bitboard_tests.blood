@@ -1,0 +1,71 @@
+namespace bitboard
+
+test "file and rank masks match square coordinates" {
+    let files = [FILE_A, FILE_B, FILE_C, FILE_D, FILE_E, FILE_F, FILE_G, FILE_H]
+    let ranks = [RANK_1, RANK_2, RANK_3, RANK_4, RANK_5, RANK_6, RANK_7, RANK_8]
+    for i in 0..64u64 {
+        let s = Square.from_index(i)
+        for k in 0..8u64 {
+            assert has(files[k], s) == (s.file() == k)
+            assert has(ranks[k], s) == (s.rank() == k)
+        }
+        assert has(NOT_FILE_A, s) == (s.file() != 0)
+        assert has(NOT_FILE_H, s) == (s.file() != 7)
+        assert has(NOT_FILE_AB, s) == (s.file() > 1)
+        assert has(NOT_FILE_GH, s) == (s.file() < 6)
+        assert has(DARK_SQUARES, s) == ((s.file() + s.rank()) % 2 == 0)
+        assert has(LIGHT_SQUARES, s) != has(DARK_SQUARES, s)
+    }
+}
+
+/// The square `df` files and `dr` ranks away as a bitboard, or empty if that is off the board.
+priv fn step(s: Square, df: i64, dr: i64) -> u64 {
+    let file = s.file().to_i64() + df
+    let rank = s.rank().to_i64() + dr
+    if file < 0 || file > 7 || rank < 0 || rank > 7 { return 0 }
+    of(Square.new(file.to_u64(), rank.to_u64()))
+}
+
+test "all 8 shifts match coordinates on every square without wrapping" {
+    for i in 0..64u64 {
+        let s = Square.from_index(i)
+        let bb = of(s)
+        assert north(bb) == step(s, 0, 1)
+        assert south(bb) == step(s, 0, -1)
+        assert east(bb) == step(s, 1, 0)
+        assert west(bb) == step(s, -1, 0)
+        assert north_east(bb) == step(s, 1, 1)
+        assert north_west(bb) == step(s, -1, 1)
+        assert south_east(bb) == step(s, 1, -1)
+        assert south_west(bb) == step(s, -1, -1)
+    }
+}
+
+test "shifting a full board clears only the edge it leaves" {
+    let full = std.u64.MAX
+    assert north(full) == ~RANK_1 && south(full) == ~RANK_8
+    assert east(full) == NOT_FILE_A && west(full) == NOT_FILE_H
+    assert north_east(full) == NOT_FILE_A & ~RANK_1 && south_west(full) == NOT_FILE_H & ~RANK_8
+    assert north(0) | south(0) | east(0) | west(0) == 0
+}
+
+test "pop_lsb drains in ascending order" {
+    let bb: u64 = 1 << 63 | 1 << 40 | 1 << 7 | 1
+    for want in [0u64, 7, 40, 63] {
+        assert lsb(bb).index() == want
+        assert pop_lsb(mut bb).index() == want
+    }
+    assert bb == 0
+    bb = std.u64.MAX
+    let next: u64 = 0
+    while bb != 0 {
+        assert pop_lsb(mut bb).index() == next
+        next += 1
+    }
+    assert next == 64
+}
+
+test "bitboards print with rank 8 first" {
+    let empty = "........\n"
+    assert to_str(1 | 1 << 63) == ".......1\n$empty$empty$empty$empty$empty${empty}1.......\n"
+}

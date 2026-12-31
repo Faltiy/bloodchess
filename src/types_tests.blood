@@ -1,0 +1,153 @@
+test "colors flip and index" {
+    assert Color.White.index() == 0 && Color.Black.index() == 1
+    assert Color.White.flip() == Color.Black && Color.Black.flip() == Color.White
+}
+
+test "all 12 pieces round-trip through index, parts and FEN letter" {
+    let letters = "PNBRQKpnbrqk"
+    for i in 0..12u64 {
+        let color = if i < 6 { Color.White } else { Color.Black }
+        let kind = PieceType.from_index(i % 6)
+        let piece = Piece.new(color, kind)
+        assert kind.index() == i % 6
+        assert piece.index() == i && !piece.is_none()
+        assert piece.color() == color && piece.kind() == kind
+        assert piece.to_char() == letters.byte(i)
+        assert Piece.from_char(letters.byte(i)) == Option.Some(piece)
+    }
+}
+
+test "no piece and bad piece letters" {
+    assert NO_PIECE.is_none() && NO_PIECE.kind() == PieceType.None
+    assert NO_PIECE.to_char() == '.'
+    assert PieceType.from_index(6) == PieceType.None
+    let bad = ".xX1 /"
+    for i in 0..bad.len() { assert Piece.from_char(bad.byte(i)) == Option.None }
+}
+
+test "square mapping is little-endian rank-file" {
+    assert Square.from_str("a1") == Option.Some(Square.from_index(0))
+    assert Square.from_str("h1") == Option.Some(Square.from_index(7))
+    assert Square.from_str("a8") == Option.Some(Square.from_index(56))
+    assert Square.from_str("h8") == Option.Some(Square.from_index(63))
+}
+
+test "all 64 squares round-trip" {
+    for i in 0..64u64 {
+        let s = Square.from_index(i)
+        assert s.index() == i && !s.is_none()
+        assert Square.new(s.file(), s.rank()) == s
+        assert Square.from_str(s.to_str()) == Option.Some(s)
+        let flipped = s.flip_rank()
+        assert flipped.file() == s.file() && flipped.rank() == 7 - s.rank()
+        assert flipped.flip_rank() == s
+    }
+}
+
+test "bad square text is refused" {
+    for s in ["", "e", "e44", "i1", "a0", "a9", "E4", "4e", "`1", "-", "é"] {
+        assert Square.from_str(s) == Option.None
+    }
+    assert NO_SQUARE.to_str() == "-"
+}
+
+test "castling rights add, remove and test" {
+    assert ALL_CASTLING.index() == 15 && NO_CASTLING.index() == 0
+    let white = WHITE_KINGSIDE.with(WHITE_QUEENSIDE)
+    assert white.index() == 3 && white.has(WHITE_QUEENSIDE) && !white.has(BLACK_KINGSIDE)
+    assert !WHITE_KINGSIDE.has(white)
+    assert ALL_CASTLING.without(white) == BLACK_KINGSIDE.with(BLACK_QUEENSIDE)
+    assert NO_CASTLING.without(white) == NO_CASTLING
+}
+
+test "every move flag round-trips between all square pairs" {
+    for f in 0..16u64 {
+        let flags = f.to_u16()
+        for a in 0..64u64 {
+            for b in 0..64u64 {
+                let from = Square.from_index(a)
+                let to = Square.from_index(b)
+                let m = Move.new(from, to, flags)
+                assert m.from() == from && m.to() == to && m.flags() == flags
+            }
+        }
+    }
+}
+
+test "move kinds" {
+    let a = Square.from_index(0)
+    let b = Square.from_index(63)
+    // 6 and 7 are unused.
+    for f in [0u64, 1, 2, 3, 4, 5, 8, 9, 10, 11, 12, 13, 14, 15] {
+        let m = Move.new(a, b, f.to_u16())
+        assert m.is_capture() == (f == 4 || f == 5 || f >= 12)
+        assert m.is_promotion() == (f >= 8)
+        assert m.is_en_passant() == (f == 5)
+        assert m.is_castle() == (f == 2 || f == 3)
+        assert m.is_double_push() == (f == 1)
+        assert m.is_quiet() == (f < 4)
+        assert !m.is_none()
+    }
+    assert MOVE_NONE.is_none() && MOVE_NONE == Move.new(a, a, FLAG_QUIET)
+}
+
+test "promotions carry their piece" {
+    let a = Square.from_index(48)
+    let b = Square.from_index(56)
+    for i in 1..5u64 {
+        let kind = PieceType.from_index(i)
+        for capture in [false, true] {
+            let m = Move.promotion(a, b, kind, capture)
+            assert m.is_promotion() && m.is_capture() == capture && m.promotion_kind() == kind
+        }
+    }
+    assert Move.new(a, b, FLAG_CAPTURE).promotion_kind() == PieceType.None
+}
+
+priv fn sq(s: str) -> Square { Square.from_str(s) ?? NO_SQUARE }
+
+test "UCI text" {
+    assert Move.new(sq("e2"), sq("e4"), FLAG_DOUBLE_PUSH).to_uci() == "e2e4"
+    assert Move.new(sq("e1"), sq("g1"), FLAG_KING_CASTLE).to_uci() == "e1g1"
+    assert Move.promotion(sq("e7"), sq("e8"), PieceType.Queen, false).to_uci() == "e7e8q"
+    assert Move.promotion(sq("a2"), sq("a1"), PieceType.Knight, false).to_uci() == "a2a1n"
+    assert Move.promotion(sq("b7"), sq("a8"), PieceType.Rook, true).to_uci() == "b7a8r"
+    assert Move.promotion(sq("g2"), sq("h1"), PieceType.Bishop, true).to_uci() == "g2h1b"
+    assert MOVE_NONE.to_uci() == "0000"
+}
+
+test "move list push, swap, clear and scores" {
+    let list = MoveList.new()
+    assert list.is_empty()
+    let a = Move.new(sq("e2"), sq("e4"), FLAG_DOUBLE_PUSH)
+    let b = Move.new(sq("g1"), sq("f3"), FLAG_QUIET)
+    list.push(a)
+    list.push(b)
+    let scores = MoveScores.new()
+    scores.set(1, -7)
+    list.swap(0, 1)
+    scores.swap(0, 1)
+    assert list.len() == 2 && list.at(0) == b && list.at(1) == a
+    assert scores.at(0) == -7 && scores.at(1) == 0
+    list.clear()
+    assert list.is_empty()
+}
+
+/// Fills, reads and swaps a whole list. The budget traps on any heap use.
+@budget(max_heap_allocs: 0, max_buffer_copies: 0)
+priv fn fill_move_list() -> u64 {
+    let list = MoveList.new()
+    let scores = MoveScores.new()
+    for i in 0..MAX_MOVES {
+        list.push(Move.new(Square.from_index(i & 63), Square.from_index(i >> 2), FLAG_QUIET))
+        scores.set(i, i.to_i32())
+    }
+    list.swap(0, MAX_MOVES - 1)
+    scores.swap(0, MAX_MOVES - 1)
+    let undo = UndoInfo {
+        captured: NO_PIECE, castling: ALL_CASTLING, ep_square: NO_SQUARE, halfmove_clock: 0, hash: 0
+    }
+    list.len() + scores.at(0).to_u64() + undo.captured.index()
+}
+
+test "a full move list uses no heap" { assert fill_move_list() == 256 + 255 + 12 }

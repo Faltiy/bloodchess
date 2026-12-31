@@ -1,0 +1,300 @@
+// Core value types: colors, pieces, squares, castling rights and packed moves.
+//
+// Squares use the little-endian rank-file mapping: A1 = 0, B1 = 1, H1 = 7, A8 = 56, H8 = 63.
+// `Color` and `PieceType` are enums so `match` stays exhaustive. `Square`, `Piece`,
+// `CastlingRights` and `Move` wrap one small integer, so arrays of them stay compact.
+// Array indexes are `u64` in Blood; every type that indexes a table has `.index()`.
+
+@derive(Copy, Eq, Show)
+pub enum Color {
+    White
+    Black
+}
+
+pub fn Color.index(c: Color) -> u64 {
+    match c {
+        .White => 0
+        .Black => 1
+    }
+}
+
+pub fn Color.flip(c: Color) -> Color {
+    match c {
+        .White => .Black
+        .Black => .White
+    }
+}
+
+@derive(Copy, Eq, Show)
+pub enum PieceType {
+    Pawn
+    Knight
+    Bishop
+    Rook
+    Queen
+    King
+    None
+}
+
+pub fn PieceType.index(t: PieceType) -> u64 {
+    match t {
+        .Pawn => 0
+        .Knight => 1
+        .Bishop => 2
+        .Rook => 3
+        .Queen => 4
+        .King => 5
+        .None => 6
+    }
+}
+
+/// The type numbered `i` by `PieceType.index`; anything above 5 is `None`.
+pub fn PieceType.from_index(i: u64) -> PieceType {
+    match i {
+        0 => .Pawn
+        1 => .Knight
+        2 => .Bishop
+        3 => .Rook
+        4 => .Queen
+        5 => .King
+        _ => .None
+    }
+}
+
+/// A colored piece, `color * 6 + piece_type` (0 to 11), or `NO_PIECE`.
+@derive(Copy, Eq, Show)
+pub struct Piece { priv raw: u8 }
+
+pub const NO_PIECE: Piece = Piece { raw: 12 }
+
+pub fn Piece.new(color: Color, kind: PieceType) -> Piece requires kind != PieceType.None {
+    Piece { raw: (color.index() * 6 + kind.index()).to_u8() }
+}
+
+pub fn Piece.index(p: Piece) -> u64 { p.raw.to_u64() }
+
+pub fn Piece.is_none(p: Piece) -> bool { p.raw == 12 }
+
+/// `PieceType.None` for `NO_PIECE`.
+pub fn Piece.kind(p: Piece) -> PieceType {
+    if p.is_none() { PieceType.None } else { PieceType.from_index(p.index() % 6) }
+}
+
+pub fn Piece.color(p: Piece) -> Color requires !p.is_none() {
+    if p.raw < 6 { Color.White } else { Color.Black }
+}
+
+priv const PIECE_CHARS: str = "PNBRQKpnbrqk."
+
+/// The FEN letter, uppercase for White; `.` for `NO_PIECE`.
+pub fn Piece.to_char(p: Piece) -> u8 { PIECE_CHARS.byte(p.index()) }
+
+/// The piece for a FEN letter, or `None` if `c` is not one of `PNBRQKpnbrqk`.
+pub fn Piece.from_char(c: u8) -> Option<Piece> {
+    for i in 0..12 {
+        if PIECE_CHARS.byte(i) == c { return .Some(Piece { raw: i.to_u8() }) }
+    }
+    .None
+}
+
+/// A board square, 0 to 63, or `NO_SQUARE`.
+@derive(Copy, Eq, Show)
+pub struct Square { priv raw: u8 }
+
+pub const NO_SQUARE: Square = Square { raw: 64 }
+
+/// File 0 is the a-file and rank 0 is the first rank.
+pub fn Square.new(file: u64, rank: u64) -> Square requires file < 8 && rank < 8 {
+    Square { raw: (rank * 8 + file).to_u8() }
+}
+
+pub fn Square.from_index(i: u64) -> Square requires i < 64 { Square { raw: i.to_u8() } }
+
+pub fn Square.index(s: Square) -> u64 { s.raw.to_u64() }
+
+pub fn Square.is_none(s: Square) -> bool { s.raw == 64 }
+
+pub fn Square.file(s: Square) -> u64 { s.index() & 7 }
+
+pub fn Square.rank(s: Square) -> u64 { s.index() >> 3 }
+
+/// The same file seen from the other side: A1 becomes A8.
+pub fn Square.flip_rank(s: Square) -> Square requires !s.is_none() { Square { raw: s.raw ^ 56 } }
+
+/// Reads exactly two bytes such as `e4`, lowercase only.
+pub fn Square.from_str(s: str) -> Option<Square> {
+    if s.len() != 2 { return .None }
+    let file = s.byte(0)
+    let rank = s.byte(1)
+    if file < 'a' || file > 'h' || rank < '1' || rank > '8' { return .None }
+    .Some(Square.new((file - 'a').to_u64(), (rank - '1').to_u64()))
+}
+
+/// `e4`, or `-` for `NO_SQUARE` as in FEN. `& 127` shows the linter each byte is ASCII.
+pub fn Square.to_str(s: Square) -> str {
+    if s.is_none() { return "-" }
+    let out = ""
+    out.push_byte('a' + s.file().to_u8() & 127)
+    out.push_byte('1' + s.rank().to_u8() & 127)
+    out
+}
+
+/// A 4-bit set of the castling moves still allowed.
+@derive(Copy, Eq, Show)
+pub struct CastlingRights { priv raw: u8 }
+
+pub const NO_CASTLING: CastlingRights = CastlingRights { raw: 0 }
+pub const WHITE_KINGSIDE: CastlingRights = CastlingRights { raw: 1 }
+pub const WHITE_QUEENSIDE: CastlingRights = CastlingRights { raw: 2 }
+pub const BLACK_KINGSIDE: CastlingRights = CastlingRights { raw: 4 }
+pub const BLACK_QUEENSIDE: CastlingRights = CastlingRights { raw: 8 }
+pub const ALL_CASTLING: CastlingRights = CastlingRights { raw: 15 }
+
+pub fn CastlingRights.index(c: CastlingRights) -> u64 { c.raw.to_u64() }
+
+/// Whether every right in `other` is present.
+pub fn CastlingRights.has(c: CastlingRights, other: CastlingRights) -> bool {
+    c.raw & other.raw == other.raw
+}
+
+pub fn CastlingRights.with(c: CastlingRights, other: CastlingRights) -> CastlingRights {
+    CastlingRights { raw: c.raw | other.raw }
+}
+
+pub fn CastlingRights.without(c: CastlingRights, other: CastlingRights) -> CastlingRights {
+    CastlingRights { raw: c.raw & ~other.raw }
+}
+
+/// What a move does besides going from one square to another. The value is the move's top 4 bits:
+/// bit 2 means capture and bit 3 means promotion.
+pub const FLAG_QUIET: u16 = 0
+pub const FLAG_DOUBLE_PUSH: u16 = 1
+pub const FLAG_KING_CASTLE: u16 = 2
+pub const FLAG_QUEEN_CASTLE: u16 = 3
+pub const FLAG_CAPTURE: u16 = 4
+pub const FLAG_EN_PASSANT: u16 = 5
+/// Promotions add 0 to 3 for knight, bishop, rook and queen.
+pub const FLAG_PROMOTION: u16 = 8
+pub const FLAG_PROMOTION_CAPTURE: u16 = 12
+
+/// A move in 16 bits: `from` in bits 0 to 5, `to` in bits 6 to 11, flags in bits 12 to 15.
+@derive(Copy, Eq, Show)
+pub struct Move { priv raw: u16 }
+
+/// No move. The same bits as a quiet a1a1, which is never legal.
+pub const MOVE_NONE: Move = Move { raw: 0 }
+
+pub fn Move.new(from: Square, to: Square, flags: u16) -> Move
+requires !from.is_none() && !to.is_none() && flags < 16 {
+    Move { raw: from.raw.to_u16() | to.raw.to_u16() << 6 | flags << 12 }
+}
+
+/// A promotion to a knight, bishop, rook or queen.
+pub fn Move.promotion(from: Square, to: Square, kind: PieceType, capture: bool) -> Move
+requires kind.index() >= 1 && kind.index() <= 4 {
+    let base = if capture { FLAG_PROMOTION_CAPTURE } else { FLAG_PROMOTION }
+    Move.new(from, to, base + (kind.index() - 1).to_u16())
+}
+
+pub fn Move.from(m: Move) -> Square { Square { raw: (m.raw & 63).to_u8() } }
+
+pub fn Move.to(m: Move) -> Square { Square { raw: (m.raw >> 6 & 63).to_u8() } }
+
+pub fn Move.flags(m: Move) -> u16 { m.raw >> 12 }
+
+pub fn Move.is_none(m: Move) -> bool { m.raw == 0 }
+
+/// Includes en passant and capturing promotions.
+pub fn Move.is_capture(m: Move) -> bool { m.flags() & 4 != 0 }
+
+pub fn Move.is_promotion(m: Move) -> bool { m.flags() & 8 != 0 }
+
+pub fn Move.is_en_passant(m: Move) -> bool { m.flags() == FLAG_EN_PASSANT }
+
+pub fn Move.is_castle(m: Move) -> bool {
+    m.flags() == FLAG_KING_CASTLE || m.flags() == FLAG_QUEEN_CASTLE
+}
+
+pub fn Move.is_double_push(m: Move) -> bool { m.flags() == FLAG_DOUBLE_PUSH }
+
+/// Neither a capture nor a promotion. Castling counts as quiet.
+pub fn Move.is_quiet(m: Move) -> bool { m.flags() & 12 == 0 }
+
+/// The piece promoted to, or `PieceType.None`.
+pub fn Move.promotion_kind(m: Move) -> PieceType {
+    if m.is_promotion() {
+        PieceType.from_index((m.flags() & 3).to_u64() + 1)
+    } else {
+        PieceType.None
+    }
+}
+
+/// UCI text such as `e2e4` or `e7e8q`; `0000` for `MOVE_NONE`.
+pub fn Move.to_uci(m: Move) -> str {
+    if m.is_none() { return "0000" }
+    let out = m.from().to_str()
+    out.push(m.to().to_str())
+    if m.is_promotion() {
+        out.push_byte(Piece.new(Color.Black, m.promotion_kind()).to_char() & 127)
+    }
+    out
+}
+
+/// What `make_move` cannot recompute, saved so `unmake_move` can restore it.
+@derive(Copy)
+pub struct UndoInfo {
+    pub captured: Piece
+    pub castling: CastlingRights
+    pub ep_square: Square
+    pub halfmove_clock: u16
+    pub hash: u64
+}
+
+/// No legal position has more than 218 moves, so 256 slots never fill up.
+pub const MAX_MOVES: u64 = 256
+
+/// A fixed-size move list that never touches the heap. Not `Copy`, so its 512 bytes are not
+/// copied by accident: generators take `mut out: MoveList`.
+pub struct MoveList {
+    priv moves: [Move; 256]
+    priv count: u64
+}
+
+pub fn MoveList.new() -> MoveList { MoveList { moves: [MOVE_NONE; 256], count: 0 } }
+
+pub fn MoveList.len(l: MoveList) -> u64 { l.count }
+
+pub fn MoveList.is_empty(l: MoveList) -> bool { l.count == 0 }
+
+/// Traps if the list is full.
+pub fn MoveList.push(mut l: MoveList, m: Move) {
+    l.moves[l.count] = m
+    l.count += 1
+}
+
+pub fn MoveList.at(l: MoveList, i: u64) -> Move requires i < l.count { l.moves[i] }
+
+pub fn MoveList.swap(mut l: MoveList, i: u64, j: u64) requires i < l.count && j < l.count {
+    let m = l.moves[i]
+    l.moves[i] = l.moves[j]
+    l.moves[j] = m
+}
+
+pub fn MoveList.clear(mut l: MoveList) { l.count = 0 }
+
+/// Ordering scores for a `MoveList`, matched by index. Kept apart so that callers which do not
+/// sort, such as perft, do not pay for them.
+pub struct MoveScores { priv scores: [i32; 256] }
+
+pub fn MoveScores.new() -> MoveScores { MoveScores { scores: [0; 256] } }
+
+pub fn MoveScores.at(s: MoveScores, i: u64) -> i32 { s.scores[i] }
+
+pub fn MoveScores.set(mut s: MoveScores, i: u64, score: i32) { s.scores[i] = score }
+
+/// Call together with `MoveList.swap`.
+pub fn MoveScores.swap(mut s: MoveScores, i: u64, j: u64) {
+    let score = s.scores[i]
+    s.scores[i] = s.scores[j]
+    s.scores[j] = score
+}

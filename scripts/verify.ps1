@@ -1,11 +1,15 @@
 # Runs the full verification gate: check, lint, test and build, all at once.
-# Usage: powershell -ExecutionPolicy Bypass -File scripts/verify.ps1
+# Usage: powershell -ExecutionPolicy Bypass -File scripts/verify.ps1 [-Slow]
+# Tests tagged `slow` run only with -Slow.
 #
 # Clang does not always find the MSVC libraries by itself (the link step then
 # fails with "could not open 'msvcrt.lib'"). When VCToolsInstallDir is unset,
 # this script finds them with vswhere and sets it for this process only.
 
+param([switch]$Slow)
+
 $ErrorActionPreference = 'Stop'
+$bloodVersion = '0.0.27'
 $root = Split-Path -Parent $PSScriptRoot
 
 function Find-VCTools {
@@ -31,13 +35,19 @@ if (-not $env:VCToolsInstallDir) {
     }
 }
 
-Write-Host (& blood --version)
+$found = & blood --version
+Write-Host $found
+if ($found -notlike "blood $bloodVersion *") {
+    Write-Host "FAILED: this project is pinned to Blood $bloodVersion"
+    exit 1
+}
 Write-Host "VCToolsInstallDir = $env:VCToolsInstallDir"
 
+$testArgs = if ($Slow) { 'test' } else { 'test --skip-tag slow' }
 $steps = @(
     @{ Name = 'check'; Args = 'check' }
     @{ Name = 'lint';  Args = 'lint' }
-    @{ Name = 'test';  Args = 'test' }
+    @{ Name = 'test';  Args = $testArgs }
     @{ Name = 'build'; Args = 'build main -o bloodchess.exe' }
 )
 

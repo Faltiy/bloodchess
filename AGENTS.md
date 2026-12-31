@@ -4,17 +4,31 @@ Club-level UCI chess engine written from scratch in **Blood** (`v0.0.27`).
 
 ## Key Docs
 - Design & living writeup: [docs/writeup.md](docs/writeup.md)
-- Blood language reference: `https://github.com/anomalyco/blood` (`skills/blood/SKILL.md`)
+- Blood language reference, offline and matching the installed version: `%LOCALAPPDATA%\Programs\Blood\share\blood\`
+  - `guide/*.md` (also `blood guide TOPIC`), `skill/SKILL.md`, and every `std` signature in `skill/std.sig`
+  - Online: `https://github.com/anomalyco/blood` (`skills/blood/SKILL.md`)
 
 ## Blood v0.0.27 Conventions
 - Explicit visibility: `pub` on exported items/fields, `priv` on hidden helpers.
 - `let` is mutable by default (do not write `let mut`). No trailing semicolons.
 - Bitwise-copy value types use `@derive(Copy)` / `@derive(Copy, Eq)`.
-- Annotate Zobrist hashing, PRNG, magic bitboard math, and `bb & (bb - 1)` with `@overflow(wrap)`.
-- Use `std.u64.trailing_zeros`, `leading_zeros`, `popcount`, `swap_bytes`, `mul_hi` from `std/bits.blood`.
+- Signature order is `fn f(x: T) -> U needs { S } fails { E }`: the return type comes first.
+- Release builds keep overflow checks. Annotate Zobrist hashing, PRNG and magic bitboard math with `@overflow(wrap)`.
+- Do not rewrite `std.u64` helpers: `trailing_zeros`, `leading_zeros`, `popcount`, `clear_lowest`, `mask_below`, `bit`, `swap_bytes`, `reverse_bits`, `prefix_xor`, `clmul`, `mul_hi`, `mul_wide`. Use `clear_lowest(bb)` instead of `bb & (bb - 1)`.
 - Do not use `as`; cast explicitly with `.to_u64()`, `.to_i32()`, etc.
-- Keep hot `movegen` / `perft` / `search` paths zero-allocation and guard them with `@budget(max_heap_allocs: 0)` tests.
-- Declare `needs { std.sys.Stdio, std.sys.Clock }` instead of reading/writing global I/O directly so UCI tests can mock effects with `provide`.
+- Keep hot `movegen` / `perft` / `search` paths zero-allocation. Guard them with `@budget(max_heap_allocs: 0)` on a private test wrapper, never on the hot function: a budget stops inlining.
+- Declare `needs { std.sys.Stdio, std.sys.Clock }` in helpers so tests can mock them with `provide`. Only `main` and tests may `provide { std.sys.Host }`, which is lazy.
+- Mock layers: `std.sys.Stdio.Capture` (`feed_text`, `stdout_text`), `std.sys.Clock.Test` (`advance`), and the stateless `Stdio.Null`, `Stdio.BrokenPipe`, `Stdio.Full` and `Clock.Fixed`.
+- `std.sys.Stdio.read_in` returns raw byte chunks, not lines; use `std.io.StdinLineReader` for lines. `str.push_byte` traps on bytes >= 128, so collect outside input in `std.bytes.Bytes` and convert with `to_str()?`.
+
+## Tests and Benchmarks
+- Put tests beside the code in `src/foo_tests.blood`. A top-level `tests/` folder is silently ignored because the manifest sets `src: "src"`.
+- Tag long tests `@tag("slow")`. The normal gate skips them; `scripts/verify.ps1 -Slow` runs everything.
+- Property tests use the built-in tape, `test "name" (seed: u64, mut t: std.Tape)`, which shrinks failures. `pkg/verify` is not a dependency.
+- Benchmarks are `pub fn bench_*(mut b: std.perf.Bencher) -> u64` in `src/benches.blood`, with no `needs`, `fails`, `requires` or type parameters. Run them with `blood bench`.
+
+## Style
+- `blood-lint.json` turns off `unwired_export`, because M1 modules are built before the UCI loop uses them. Remove it once BC-034 (#34) connects them.
 - Prefer plain magic bitboards over `pdep`/`pext`.
 
 ## Verification Gate
