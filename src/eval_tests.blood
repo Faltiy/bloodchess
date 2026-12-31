@@ -133,6 +133,12 @@ test "skipping mobility never gives a wrong bound" (seed: u64, mut t: std.Tape) 
     }
 }
 
+test "no evaluation can be taken for a mate" {
+    for raw in [score.MATE_BOUND + 1, score.MATE, score.INF, 1_000_000] {
+        assert !score.is_mate(adjust(raw)) && !score.is_mate(adjust(-raw))
+    }
+}
+
 priv fn passed_of(fen: str, color: Color) -> u64 fails { board.FenError } {
     passed_pawns(board.Board.from_fen(fen)?, color)
 }
@@ -161,6 +167,28 @@ test "passed pawns pay by rank, and half when blocked" {
     assert passed_score(black, Color.Black) == (35, 70)
     assert passed_score(board.Board.from_fen("4k3/n7/P7/8/8/8/8/4K3 w - - 0 1")?, Color.White) == (17, 35)
     assert passed_score(board.Board.from_fen("4k3/N7/P7/8/8/8/8/4K3 w - - 0 1")?, Color.White) == (17, 35)
+}
+
+priv fn isolated_of(fen: str, color: Color) -> u64 fails { board.FenError } {
+    isolated_pawns(board.Board.from_fen(fen)?, color)
+}
+
+test "a pawn is isolated when no friendly pawn is on a file beside it" {
+    assert isolated_of("4k3/8/8/8/4P3/8/8/4K3 w - - 0 1", Color.White)? == bitboard.of(Square.new(4, 3))
+    // A friend anywhere on the next file is enough, ahead or behind; an enemy is not one.
+    assert isolated_of("6k1/3P4/8/8/4P3/8/8/4K3 w - - 0 1", Color.White)? == 0
+    assert isolated_of("4k3/8/8/8/4P3/8/5P2/4K3 w - - 0 1", Color.White)? == 0
+    assert isolated_of("4k3/3p4/8/8/4P3/8/8/4K3 w - - 0 1", Color.White)? == bitboard.of(Square.new(4, 3))
+    // Doubled pawns are both isolated, and the board does not wrap from a to h.
+    assert isolated_of("4k3/8/8/8/4P3/8/4P3/4K3 w - - 0 1", Color.White)?.popcount() == 2
+    assert isolated_of("4k3/p6p/8/8/8/8/8/4K3 w - - 0 1", Color.Black)?.popcount() == 2
+    assert isolated_of("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1", Color.White)? == 0
+}
+
+test "isolated pawns count against their owner" {
+    // White has a pair and Black has two loners, then the other way around.
+    assert isolated_balance(board.Board.from_fen("4k3/p6p/8/8/8/8/PP6/4K3 w - - 0 1")?) == 2
+    assert isolated_balance(board.Board.from_fen("4k3/pp6/8/8/8/8/P6P/4K3 w - - 0 1")?) == -2
 }
 
 test "mobility is limited" {
