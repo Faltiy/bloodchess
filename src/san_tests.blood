@@ -1,0 +1,103 @@
+namespace san
+
+/// The SAN of a move given in UCI form.
+priv fn san_of(fen: str, uci: str) -> str
+needs { std.test.Asserts } fails { board.FenError, movegen.MoveError } {
+    let b = board.Board.from_fen(fen)?
+    let m = movegen.parse_uci(mut b, uci)?
+    let text = to_san(mut b, m)
+    assert b.to_fen() == fen
+    text
+}
+
+/// The UCI form of a move given in SAN, or the error's name.
+priv fn read(fen: str, text: str) -> str fails { board.FenError } {
+    let b = board.Board.from_fen(fen)?
+    match try parse_san(mut b, text) {
+        .Ok(m) => m.to_uci()
+        .Err(e) => "$e"
+    }
+}
+
+/// Writes and reads back every legal move, down to `depth`.
+priv fn check_round_trip(mut b: board.Board, depth: u64) needs { std.test.Asserts } fails { SanError } {
+    let moves = MoveList.new()
+    movegen.legal(mut b, mut moves)
+    for i in 0..moves.len() {
+        let m = moves.at(i)
+        let text = to_san(mut b, m)
+        std.test.assert_eq(text, parse_san(mut b, text)?.to_uci(), m.to_uci())
+        if depth > 1 {
+            b.make_move(m)
+            check_round_trip(mut b, depth - 1)?
+            b.unmake_move(m)
+        }
+    }
+}
+
+test "every legal move of the perft positions and their replies comes back" {
+    for fen in [
+        "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1",
+        "r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1",
+        "8/2p5/3p4/KP5r/1R3p1k/8/4P1P1/8 w - - 0 1",
+        "r3k2r/Pppp1ppp/1b3nbN/nP6/BBP1P3/q4N2/Pp1P2PP/R2Q1RK1 w kq - 0 1",
+        "rnbq1k1r/pp1Pbppp/2p5/8/2B5/8/PPP1NnPP/RNBQK2R w KQ - 1 8",
+        "r4rk1/1pp1qppp/p1np1n2/2b1p1B1/2B1P1b1/P1NP1N2/1PP1QPPP/R4RK1 w - - 0 10",
+        // Nine queens that can often reach the same square.
+        "1k6/8/8/Q6Q/3Q4/Q6Q/8/K2Q3Q w - - 0 1",
+    ] {
+        let b = board.Board.from_fen(fen)?
+        check_round_trip(mut b, 2)?
+    }
+}
+
+test "the starting square is written only as far as needed" {
+    assert san_of("4k3/8/8/8/8/8/8/KN3N2 w - - 0 1", "b1d2")? == "Nbd2"
+    assert san_of("4k3/8/8/R7/8/8/8/R3K3 w - - 0 1", "a1a3")? == "R1a3"
+    assert san_of("1k6/8/8/8/4Q2Q/8/K7/7Q w - - 0 1", "h4e1")? == "Qh4e1"
+    // The knight on c3 is pinned, so there is nothing to tell apart.
+    assert san_of("4k3/8/8/8/1b6/2N5/8/4K1N1 w - - 0 1", "g1e2")? == "Ne2"
+}
+
+test "captures, promotions, castling, check and mate" {
+    let start = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1"
+    assert san_of(start, "e2e4")? == "e4" && san_of(start, "g1f3")? == "Nf3"
+    assert san_of("4k3/8/8/3pP3/8/8/8/4K3 w - d6 0 1", "e5d6")? == "exd6"
+    let promote = "r3k3/1P6/8/8/8/8/8/4K3 w - - 0 1"
+    assert san_of(promote, "b7a8q")? == "bxa8=Q+" && san_of(promote, "b7a8n")? == "bxa8=N"
+    let castle = "5k2/8/8/8/8/8/8/R3K2R w KQ - 0 1"
+    assert san_of(castle, "e1g1")? == "O-O+" && san_of(castle, "e1c1")? == "O-O-O"
+    assert san_of("rnbqkbnr/pppp1ppp/8/4p3/6P1/5P2/PPPPP2P/RNBQKBNR b KQkq - 0 2", "d8h4")? == "Qh4#"
+}
+
+test "careless spellings are read" {
+    let start = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1"
+    for text in ["Nf3", "Ngf3", "Ng1f3", "N1f3", "Nxf3", "Ng1-f3", "Nf3+", "Nf3!?", " Nf3 "] {
+        assert read(start, text)? == "g1f3"
+    }
+    let castle = "4k3/8/8/8/8/8/8/R3K2R w KQ - 0 1"
+    for text in ["O-O", "0-0", "O-O+", "0-0!"] { assert read(castle, text)? == "e1g1" }
+    for text in ["O-O-O", "0-0-0", "O-O-O#"] { assert read(castle, text)? == "e1c1" }
+    let ep = "4k3/8/8/3pP3/8/8/8/4K3 w - d6 0 1"
+    for text in ["exd6", "ed6", "exd6e.p.", "exd6 e.p.", "d6"] { assert read(ep, text)? == "e5d6" }
+    let promote = "r3k3/1P6/8/8/8/8/8/4K3 w - - 0 1"
+    for text in ["bxa8=Q+", "bxa8Q", "ba8=Q"] { assert read(promote, text)? == "b7a8q" }
+    // An uppercase B is a bishop, a lowercase b the b-file.
+    let both = "4k3/8/8/8/8/2p5/1P1B4/4K3 w - - 0 1"
+    assert read(both, "bxc3")? == "b2c3" && read(both, "Bxc3")? == "d2c3"
+}
+
+test "what is not one legal move is refused without trapping" {
+    let start = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1"
+    for text in ["", " ", "+", "N", "K", "Nf", "Nf9", "Ni3", "Nf3f3f3", "Nfgf3", "N11f3", "Nf3=Q", "e4=K", "é4",
+        "Nf3é", "O-O-O-O", "--", "ep", "e.p.", "nf3"] {
+        std.test.assert_eq(text, read(start, text)?, "SanError.Malformed")
+    }
+    for text in ["Nf4", "e5", "Qd3", "O-O", "0-0-0", "Kg1", "e4=Q", "Nbf3"] {
+        std.test.assert_eq(text, read(start, text)?, "SanError.Illegal")
+    }
+    assert read("4k3/8/8/8/8/8/8/KN3N2 w - - 0 1", "Nd2")? == "SanError.Ambiguous"
+    assert read("r3k3/1P6/8/8/8/8/8/4K3 w - - 0 1", "b8")? == "SanError.Ambiguous"
+    // The king goes to g1 only by castling, which has its own spelling.
+    assert read("4k3/8/8/8/8/8/8/R3K2R w KQ - 0 1", "Kg1")? == "SanError.Illegal"
+}
