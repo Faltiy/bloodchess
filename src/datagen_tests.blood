@@ -1,0 +1,99 @@
+namespace datagen
+
+/// A computer in memory.
+layer Desk = { std.sys.Stdio.Capture, std.sys.Clock.Fixed, std.sys.MemFs }
+
+/// Runs the command on `path` with few nodes, which keeps the games quick.
+priv fn run(path: str, seed: u64, games: u64) -> u8 needs { Desk } {
+    command([path.clone(), "--seed", "$seed", "--games", "$games", "--nodes", "100"])
+}
+
+test "games pass the check that training data must pass" {
+    provide { Desk } {
+        assert run("a.vf", 1, 12) == 0
+        let r = dataset.inspect(std.sys.Fs.read("a.vf")?)
+        assert r.fault.is_none() && r.games == 12
+        assert std.sys.Stdio.Capture.stderr_text()?.contains("12 of 12 games, ${r.positions} new positions")
+    }
+}
+
+test "a run that was killed ends with the same file as one that was not" {
+    provide { Desk } {
+        assert run("whole.vf", 7, 3) == 0
+        let whole = std.sys.Fs.read("whole.vf")?
+        assert run("one.vf", 7, 1) == 0
+        let first = std.sys.Fs.read("one.vf")?.len()
+        // Nothing yet, inside the first game, between two games, and inside later ones.
+        for kept in [0u64, 1, 40, first, first + 1, first + 35, whole.len() - 1, whole.len()] {
+            std.sys.Fs.write("part.vf", whole.slice(0, kept))?
+            assert run("part.vf", 7, 3) == 0
+            assert std.slice.eq(std.sys.Fs.read("part.vf")?, whole)
+        }
+        // Asking for fewer games than there are takes none away.
+        assert run("part.vf", 7, 1) == 0
+        assert std.slice.eq(std.sys.Fs.read("part.vf")?, whole)
+    }
+}
+
+test "a file that this run cannot continue is left alone" {
+    provide { Desk } {
+        assert run("a.vf", 1, 2) == 0
+        let made = std.sys.Fs.read("a.vf")?
+        assert run("a.vf", 2, 3) == 2
+        assert command(["a.vf", "--seed", "1", "--games", "3", "--nodes", "1000"]) == 2
+        assert std.slice.eq(std.sys.Fs.read("a.vf")?, made)
+        assert std.sys.Stdio.Capture.stderr_text()?.contains("was not made with this seed")
+
+        std.sys.write_text("notes.txt", "Buy milk")?
+        assert run("notes.txt", 1, 3) == 2
+        assert std.sys.Fs.read_text("notes.txt")? == "Buy milk"
+
+        // A bad result in the second game: damage, not the end of a killed run.
+        let second: u64 = 0
+        let _ = viriformat.read_game(made, mut second)?
+        made[second + 30] = 9
+        std.sys.Fs.write("bad.vf", made)?
+        assert run("bad.vf", 1, 3) == 2
+        assert std.slice.eq(std.sys.Fs.read("bad.vf")?, made)
+        assert std.sys.Stdio.Capture.stderr_text()?.contains("game 2 in it is damaged")
+    }
+}
+
+test "games differ by seed and by number" {
+    provide { std.sys.Clock.Fixed } {
+        let s = search.Searcher.new(HASH_MB)
+        let a = play(mut s, 1, 0, 100).bytes
+        assert !std.slice.eq(a, play(mut s, 1, 1, 100).bytes) && !std.slice.eq(a, play(mut s, 2, 0, 100).bytes)
+        // The games in between leave nothing behind.
+        assert std.slice.eq(a, play(mut s, 1, 0, 100).bytes)
+    }
+}
+
+test "openings are 8 to 12 moves without a history, and leave a game to play" {
+    let rng = std.rand.seeded(5)
+    let seen: [u64; 13] = [0; 13]
+    // Enough that some of them run into mate.
+    for _ in 0..5000 {
+        if opening(mut rng) is .Some(b) {
+            assert rules.outcome(mut b) == rules.Outcome.Ongoing
+            assert b.history_len == 0 && b.broken_invariant() == Option.None
+            seen[(b.fullmove.to_u64() - 1) * 2 + b.side.index()] += 1
+        }
+    }
+    for n in 0..13 { assert (seen[n] > 0) == (n >= 8) }
+}
+
+test "arguments" {
+    let .Some(o) = parse(["--games", "5", "x.vf", "--seed", "3"]) else { fail std.NotFound {} }
+    assert o.path == "x.vf" && o.seed == 3 && o.games == 5 && o.nodes == DEFAULT_NODES
+    for bad in [
+        "", "x.vf", "x.vf --seed 1", "x.vf --games 1", "--seed 1 --games 1", "x.vf y.vf --seed 1 --games 1"
+        "x.vf --seed 1 --games", "x.vf --seed 1 --games -1", "x.vf --seed 1 --games 1 --node 500"
+        "x.vf --seed 1 --games 1 --nodes 99"
+    ] {
+        assert parse(bad.split(" ").filter { w => !w.is_empty() }).is_none()
+    }
+    provide { Desk } {
+        assert command(["x.vf"]) == 2 && std.sys.Stdio.Capture.stderr_text()?.starts_with("usage: ")
+    }
+}
