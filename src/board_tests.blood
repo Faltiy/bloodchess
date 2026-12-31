@@ -1,0 +1,122 @@
+namespace board
+
+priv fn sq(s: str) -> Square { Square.from_str(s).unwrap_or(NO_SQUARE) }
+
+priv fn pc(c: u8) -> Piece { Piece.from_char(c).unwrap_or(NO_PIECE) }
+
+test "the empty board is empty" {
+    let b = Board.empty()
+    assert b.occupied == 0 && b.colors[0] == 0 && b.colors[1] == 0
+    for i in 0..64u64 { assert b.piece_at(Square.from_index(i)).is_none() }
+    assert b.side == Color.White && b.castling == NO_CASTLING && b.ep_square.is_none()
+    assert b.halfmove_clock == 0 && b.fullmove == 1 && b.history_len == 0
+    assert b.hash == b.compute_hash()
+    assert b.broken_invariant() == Option.Some("king count")
+}
+
+test "the starting position" {
+    let b = Board.startpos()
+    assert b.broken_invariant() == Option.None
+    assert b.occupied == 0xFFFF_0000_0000_FFFF
+    assert b.color_mask(Color.White) == 0xFFFF
+    assert b.pieces_of(Color.White, PieceType.Pawn) == bitboard.RANK_2
+    assert b.pieces_of(Color.Black, PieceType.Pawn) == bitboard.RANK_7
+    assert b.king_square(Color.White) == sq("e1") && b.king_square(Color.Black) == sq("e8")
+    assert b.piece_at(sq("d1")) == pc('Q') && b.piece_at(sq("d8")) == pc('q')
+    assert b.piece_at(sq("b8")) == pc('n') && b.piece_at(sq("e4")).is_none()
+    assert b.castling == ALL_CASTLING && b.side == Color.White
+}
+
+test "side, castling and pieces each change the hash" {
+    let b = Board.startpos()
+    let before = b.hash
+    b.side = Color.Black
+    assert b.compute_hash() == before ^ zobrist.black_to_move()
+    b.side = Color.White
+    b.castling = NO_CASTLING
+    assert b.compute_hash() != before
+    b.castling = ALL_CASTLING
+    put(mut b, pc('N'), sq("e4"))
+    assert b.hash == before ^ zobrist.piece(pc('N'), sq("e4")) && b.hash == b.compute_hash()
+}
+
+test "the pawn hash ignores other pieces" {
+    let b = Board.startpos()
+    let before = b.compute_pawn_hash()
+    put(mut b, pc('N'), sq("e4"))
+    assert b.compute_pawn_hash() == before
+    put(mut b, pc('P'), sq("d4"))
+    assert b.compute_pawn_hash() == before ^ zobrist.piece(pc('P'), sq("d4"))
+}
+
+/// Kings on e1 and e8, a black pawn on `at` that just moved two squares, White to move.
+priv fn after_black_push(at: Square) -> Board {
+    let b = Board.empty()
+    put(mut b, pc('K'), sq("e1"))
+    put(mut b, pc('k'), sq("e8"))
+    put(mut b, pc('p'), at)
+    b.ep_square = Square.new(at.file(), 5)
+    b
+}
+
+test "en passant counts in the hash only when a pawn can take" {
+    for from in ["c5", "e5"] {
+        let b = after_black_push(sq("d5"))
+        let bare = b.compute_hash()
+        assert !b.ep_capturable()
+        put(mut b, pc('P'), sq(from))
+        assert b.ep_capturable()
+        assert b.compute_hash() == bare ^ zobrist.piece(pc('P'), sq(from)) ^ zobrist.en_passant(sq("d6"))
+    }
+    // On the other edge of the board, on the wrong rank, or not a pawn.
+    let b = after_black_push(sq("a5"))
+    put(mut b, pc('P'), sq("h5"))
+    put(mut b, pc('P'), sq("h4"))
+    put(mut b, pc('P'), sq("b4"))
+    put(mut b, pc('N'), sq("b5"))
+    assert !b.ep_capturable()
+}
+
+test "each broken invariant is found" {
+    let b = Board.startpos()
+    b.pieces[1] |= 1
+    assert b.broken_invariant() == Option.Some("two pieces on one square")
+    b = Board.startpos()
+    b.colors[0] ^= 1
+    assert b.broken_invariant() == Option.Some("color masks")
+    b = Board.startpos()
+    b.occupied ^= 1
+    assert b.broken_invariant() == Option.Some("occupied mask")
+    b = Board.startpos()
+    b.mailbox[0] = NO_PIECE
+    assert b.broken_invariant() == Option.Some("mailbox")
+    b = Board.startpos()
+    b.mailbox[30] = pc('N')
+    assert b.broken_invariant() == Option.Some("mailbox")
+    b = Board.startpos()
+    put(mut b, pc('K'), sq("e4"))
+    assert b.broken_invariant() == Option.Some("king count")
+    b = after_black_push(sq("d5"))
+    put(mut b, pc('p'), sq("a1"))
+    assert b.broken_invariant() == Option.Some("pawn on a back rank")
+    b = after_black_push(sq("d5"))
+    b.castling = WHITE_KINGSIDE
+    assert b.broken_invariant() == Option.Some("castling rights")
+    b = after_black_push(sq("d5"))
+    b.ep_square = sq("e6")
+    assert b.broken_invariant() == Option.Some("en passant square")
+    b = Board.startpos()
+    b.hash ^= 1
+    assert b.broken_invariant() == Option.Some("hash")
+}
+
+test "compacting history keeps the newest entries" {
+    let b = Board.startpos()
+    for i in 0..250u64 { b.history[i].hash = i }
+    b.history_len = 100
+    b.compact_history()
+    assert b.history_len == 100 && b.history[0].hash == 0
+    b.history_len = 250
+    b.compact_history()
+    assert b.history_len == 100 && b.history[0].hash == 150 && b.history[99].hash == 249
+}

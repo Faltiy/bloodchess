@@ -1,0 +1,211 @@
+// The position: piece bitboards, a mailbox for lookups by square, the game state, and the
+// history that undoing moves and detecting repetitions need.
+//
+// The bitboards, the mailbox and the hash describe the same pieces three ways. Only `put`
+// changes them, so they cannot drift apart. Other files of the package may read every field
+// but not write one.
+
+namespace board
+
+/// Enough for a 1,024-ply game without any help. See `Board.compact_history` for longer ones.
+pub const MAX_HISTORY: u64 = 1024
+
+/// How many past positions can still matter: after 100 plies without a capture or pawn move
+/// the game is drawn anyway.
+pub const REPETITION_WINDOW: u64 = 100
+
+/// About 17 KB because of the history, and not `Copy`: pass it as `mut b: Board`.
+///
+/// There is no cached king square. Finding it is one `trailing_zeros` on a bitboard that has
+/// to be loaded anyway, and a cache would be one more thing to undo.
+pub struct Board {
+    priv pieces: [u64; 12]
+    /// Indexed by `Color.index`.
+    priv colors: [u64; 2]
+    priv occupied: u64
+    priv mailbox: [Piece; 64]
+    priv side: Color
+    priv castling: CastlingRights
+    /// The square a pawn just skipped with a double push, or `NO_SQUARE`. Set after every
+    /// double push, as FEN writes it; the hash uses `ep_capturable` instead.
+    priv ep_square: Square
+    priv halfmove_clock: u16
+    priv fullmove: u16
+    priv hash: u64
+    /// One entry per move made since the starting position, oldest first.
+    priv history: [UndoInfo; 1024]
+    priv history_len: u64
+}
+
+/// No pieces, White to move. Not a legal position: it has no kings.
+pub fn Board.empty() -> Board {
+    let none = UndoInfo {
+        captured: NO_PIECE
+        castling: NO_CASTLING
+        ep_square: NO_SQUARE
+        halfmove_clock: 0
+        hash: 0
+    }
+    let b = Board {
+        pieces: [0; 12]
+        colors: [0; 2]
+        occupied: 0
+        mailbox: [NO_PIECE; 64]
+        side: Color.White
+        castling: NO_CASTLING
+        ep_square: NO_SQUARE
+        halfmove_clock: 0
+        fullmove: 1
+        hash: 0
+        history: [none; 1024]
+        history_len: 0
+    }
+    b.hash = b.compute_hash()
+    b
+}
+
+pub fn Board.startpos() -> Board {
+    let b = Board.empty()
+    let back = "RNBQKBNR"
+    for file in 0..8 {
+        let kind = Piece.from_char(back.byte(file)).unwrap_or(NO_PIECE).kind()
+        put(mut b, Piece.new(Color.White, kind), Square.new(file, 0))
+        put(mut b, Piece.new(Color.White, PieceType.Pawn), Square.new(file, 1))
+        put(mut b, Piece.new(Color.Black, PieceType.Pawn), Square.new(file, 6))
+        put(mut b, Piece.new(Color.Black, kind), Square.new(file, 7))
+    }
+    b.castling = ALL_CASTLING
+    b.hash = b.compute_hash()
+    b
+}
+
+pub fn Board.piece_at(b: Board, s: Square) -> Piece requires !s.is_none() { b.mailbox[s.index()] }
+
+pub fn Board.pieces_of(b: Board, color: Color, kind: PieceType) -> u64
+requires kind != PieceType.None {
+    b.pieces[Piece.new(color, kind).index()]
+}
+
+pub fn Board.color_mask(b: Board, color: Color) -> u64 { b.colors[color.index()] }
+
+/// Traps if that side has no king, which only `Board.empty` allows.
+pub fn Board.king_square(b: Board, color: Color) -> Square {
+    bitboard.lsb(b.pieces_of(color, PieceType.King))
+}
+
+/// Adds a piece to an empty square and to the hash.
+priv fn put(mut b: Board, p: Piece, s: Square) requires b.piece_at(s).is_none() {
+    let bit = bitboard.of(s)
+    b.pieces[p.index()] |= bit
+    b.colors[p.color().index()] |= bit
+    b.occupied |= bit
+    b.mailbox[s.index()] = p
+    b.hash ^= zobrist.piece(p, s)
+}
+
+/// The full recomputation that the incrementally updated `hash` must always equal.
+pub fn Board.compute_hash(b: Board) -> u64 {
+    let h = zobrist.castling(b.castling)
+    for i in 0..64 {
+        let s = Square.from_index(i)
+        let p = b.piece_at(s)
+        if !p.is_none() { h ^= zobrist.piece(p, s) }
+    }
+    if b.ep_capturable() { h ^= zobrist.en_passant(b.ep_square) }
+    if b.side == Color.Black { h ^= zobrist.black_to_move() }
+    h
+}
+
+/// The hash of the pawns alone, for a pawn hash table.
+pub fn Board.compute_pawn_hash(b: Board) -> u64 {
+    let h: u64 = 0
+    for color in [Color.White, Color.Black] {
+        let pawns = b.pieces_of(color, PieceType.Pawn)
+        while pawns != 0 {
+            h ^= zobrist.piece(Piece.new(color, PieceType.Pawn), bitboard.pop_lsb(mut pawns))
+        }
+    }
+    h
+}
+
+/// Whether a pawn of the side to move attacks the en passant square. Only then does the
+/// square count in the hash: otherwise the same position would hash differently right after a
+/// double push, and repetitions would be missed. Pins are not considered yet (BC-120).
+pub fn Board.ep_capturable(b: Board) -> bool {
+    if b.ep_square.is_none() { return false }
+    let target = bitboard.of(b.ep_square)
+    let from = match b.side {
+        .White => bitboard.south_east(target) | bitboard.south_west(target)
+        .Black => bitboard.north_east(target) | bitboard.north_west(target)
+    }
+    from & b.pieces_of(b.side, PieceType.Pawn) != 0
+}
+
+/// Drops history that can no longer matter, so a game of any length fits. Call it after
+/// each move of a played game, never inside a search: dropped moves cannot be undone.
+pub fn Board.compact_history(mut b: Board) {
+    if b.history_len <= REPETITION_WINDOW { return }
+    let drop = b.history_len - REPETITION_WINDOW
+    for i in 0..REPETITION_WINDOW { b.history[i] = b.history[i + drop] }
+    b.history_len = REPETITION_WINDOW
+}
+
+/// The first rule the position breaks, or `None` if it is consistent. Slow: for tests.
+pub fn Board.broken_invariant(b: Board) -> Option<str> {
+    let white: u64 = 0
+    let black: u64 = 0
+    for i in 0..12 {
+        if (white | black) & b.pieces[i] != 0 { return .Some("two pieces on one square") }
+        if i < 6 { white |= b.pieces[i] } else { black |= b.pieces[i] }
+    }
+    if b.colors[0] != white || b.colors[1] != black { return .Some("color masks") }
+    if b.occupied != white | black { return .Some("occupied mask") }
+    for i in 0..64 {
+        let p = b.mailbox[i]
+        for j in 0..12 {
+            if b.pieces[j].bit(i) != (p.index() == j) { return .Some("mailbox") }
+        }
+    }
+    for color in [Color.White, Color.Black] {
+        if b.pieces_of(color, PieceType.King).popcount() != 1 { return .Some("king count") }
+    }
+    let pawns = b.pieces_of(Color.White, PieceType.Pawn) | b.pieces_of(Color.Black, PieceType.Pawn)
+    if pawns & (bitboard.RANK_1 | bitboard.RANK_8) != 0 { return .Some("pawn on a back rank") }
+    if !castling_possible(b) { return .Some("castling rights") }
+    if !ep_possible(b) { return .Some("en passant square") }
+    if b.hash != b.compute_hash() { return .Some("hash") }
+    .None
+}
+
+/// Whether every castling right still has its king and rook on their home squares.
+priv fn castling_possible(b: Board) -> bool {
+    for color in [Color.White, Color.Black] {
+        let rank: u64 = if color == Color.White { 0 } else { 7 }
+        let kingside = if color == Color.White { WHITE_KINGSIDE } else { BLACK_KINGSIDE }
+        let queenside = if color == Color.White { WHITE_QUEENSIDE } else { BLACK_QUEENSIDE }
+        let king_home = b.piece_at(Square.new(4, rank)) == Piece.new(color, PieceType.King)
+        let rook = Piece.new(color, PieceType.Rook)
+        if b.castling.has(kingside) && !(king_home && b.piece_at(Square.new(7, rank)) == rook) {
+            return false
+        }
+        if b.castling.has(queenside) && !(king_home && b.piece_at(Square.new(0, rank)) == rook) {
+            return false
+        }
+    }
+    true
+}
+
+/// Whether the en passant square is `NO_SQUARE` or one the last move can have skipped: the
+/// enemy pawn stands just past it, and both the square and the one behind it are empty.
+priv fn ep_possible(b: Board) -> bool {
+    if b.ep_square.is_none() { return true }
+    let white = b.side == Color.White
+    let rank: u64 = if white { 5 } else { 2 }
+    if b.ep_square.rank() != rank { return false }
+    let file = b.ep_square.file()
+    let pawn = b.piece_at(Square.new(file, if white { 4 } else { 3 }))
+    let origin = b.piece_at(Square.new(file, if white { 6 } else { 1 }))
+    pawn == Piece.new(b.side.flip(), PieceType.Pawn)
+        && origin.is_none()
+        && b.piece_at(b.ep_square).is_none()
+}

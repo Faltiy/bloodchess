@@ -1,0 +1,185 @@
+// FEN text to `Board` and back. Input comes from GUIs and test files, so every mistake is a
+// `FenError` and nothing traps.
+
+namespace board
+
+@derive(Copy, Eq, Show)
+pub enum FenError {
+    /// Fewer than the four fields that describe the position.
+    MissingField
+    /// More than six fields.
+    ExtraField
+    /// Not exactly eight ranks.
+    RankCount
+    /// A rank that does not add up to eight squares.
+    RankLength
+    /// A character that is neither a piece letter nor `1` to `8`.
+    BadPiece
+    /// Two digits in a row, such as `44` for `8`.
+    DoubleDigit
+    /// Not exactly one king per side.
+    KingCount
+    /// A pawn on rank 1 or 8.
+    PawnRank
+    /// More pieces than a side can have, counting promotions.
+    TooManyPieces
+    BadSide
+    BadCastling
+    /// A castling right whose king or rook is not on its home square.
+    CastlingImpossible
+    BadEnPassant
+    /// An en passant square that no double push can have just skipped.
+    EnPassantImpossible
+    BadHalfmove
+    BadFullmove
+}
+
+/// The largest move clock accepted. Far beyond real games, and low enough that playing on
+/// from any position cannot overflow the board's `u16` counters.
+pub const MAX_FEN_CLOCK: u16 = 9999
+
+/// Reads a position. The two clocks may be left out, as in EPD and many test suites, and then
+/// are 0 and 1. Does not check whether the side that just moved left its king in check.
+pub fn Board.from_fen(fen: str) -> Board fails { FenError } {
+    let fields = fen.trim().split(" ").filter { f => !f.is_empty() }
+    if fields.len() < 4 { fail .MissingField }
+    if fields.len() > 6 { fail .ExtraField }
+
+    let b = Board.empty()
+    place_pieces(mut b, fields[0])?
+    check_material(b, Color.White)?
+    check_material(b, Color.Black)?
+
+    b.side = match fields[1] {
+        "w" => Color.White
+        "b" => Color.Black
+        _ => { fail .BadSide }
+    }
+
+    b.castling = parse_castling(fields[2])?
+    if !castling_possible(b) { fail .CastlingImpossible }
+
+    if fields[3] != "-" {
+        let .Some(ep) = Square.from_str(fields[3]) else { fail .BadEnPassant }
+        b.ep_square = ep
+        if !ep_possible(b) { fail .EnPassantImpossible }
+    }
+
+    if fields.len() > 4 {
+        let .Some(n) = parse_clock(fields[4]) else { fail .BadHalfmove }
+        b.halfmove_clock = n
+    }
+    if fields.len() > 5 {
+        let .Some(n) = parse_clock(fields[5]) else { fail .BadFullmove }
+        if n == 0 { fail .BadFullmove }
+        b.fullmove = n
+    }
+
+    b.hash = b.compute_hash()
+    b
+}
+
+priv fn place_pieces(mut b: Board, placement: str) fails { FenError } {
+    let rank: u64 = 7
+    let file: u64 = 0
+    let after_digit = false
+    for i in 0..placement.len() {
+        let c = placement.byte(i)
+        if c == '/' {
+            if file != 8 { fail .RankLength }
+            if rank == 0 { fail .RankCount }
+            rank -= 1
+            file = 0
+            after_digit = false
+        } else if c >= '1' && c <= '8' {
+            if after_digit { fail .DoubleDigit }
+            file += (c - '0').to_u64()
+            if file > 8 { fail .RankLength }
+            after_digit = true
+        } else {
+            let .Some(p) = Piece.from_char(c) else { fail .BadPiece }
+            if file >= 8 { fail .RankLength }
+            put(mut b, p, Square.new(file, rank))
+            file += 1
+            after_digit = false
+        }
+    }
+    if file != 8 { fail .RankLength }
+    if rank != 0 { fail .RankCount }
+}
+
+/// The promotion limit also keeps the number of legal moves within `MAX_MOVES`.
+priv fn check_material(b: Board, color: Color) fails { FenError } {
+    if b.pieces_of(color, PieceType.King).popcount() != 1 { fail .KingCount }
+    let pawns = b.pieces_of(color, PieceType.Pawn)
+    if pawns & (bitboard.RANK_1 | bitboard.RANK_8) != 0 { fail .PawnRank }
+    let promoted = extra(b, color, PieceType.Knight, 2) + extra(b, color, PieceType.Bishop, 2)
+        + extra(b, color, PieceType.Rook, 2) + extra(b, color, PieceType.Queen, 1)
+    if pawns.popcount() + promoted > 8 { fail .TooManyPieces }
+}
+
+/// How many pieces of a kind must have come from promotions.
+priv fn extra(b: Board, color: Color, kind: PieceType, at_start: u64) -> u64 {
+    let n = b.pieces_of(color, kind).popcount()
+    if n > at_start { n - at_start } else { 0 }
+}
+
+/// `-`, or some of `KQkq` in any order without repeats.
+priv fn parse_castling(s: str) -> CastlingRights fails { FenError } {
+    let rights = NO_CASTLING
+    if s == "-" { return rights }
+    for i in 0..s.len() {
+        let right = match s.byte(i) {
+            'K' => WHITE_KINGSIDE
+            'Q' => WHITE_QUEENSIDE
+            'k' => BLACK_KINGSIDE
+            'q' => BLACK_QUEENSIDE
+            _ => { fail .BadCastling }
+        }
+        if rights.has(right) { fail .BadCastling }
+        rights = rights.with(right)
+    }
+    rights
+}
+
+/// Plain digits up to `MAX_FEN_CLOCK`.
+priv fn parse_clock(s: str) -> Option<u16> {
+    if s.is_empty() { return .None }
+    let n: u64 = 0
+    for i in 0..s.len() {
+        let c = s.byte(i)
+        if c < '0' || c > '9' { return .None }
+        n = n * 10 + (c - '0').to_u64()
+        if n > MAX_FEN_CLOCK.to_u64() { return .None }
+    }
+    .Some(n.to_u16())
+}
+
+/// All six fields. The en passant square is written after every double push, whether or not a
+/// pawn can take, so a FEN read by `from_fen` comes back unchanged.
+pub fn Board.to_fen(b: Board) -> str {
+    let out = ""
+    for row in 0..8 {
+        if row > 0 { out.push("/") }
+        let gap: u8 = 0
+        for file in 0..8 {
+            let p = b.piece_at(Square.new(file, 7 - row))
+            if p.is_none() {
+                gap += 1
+            } else {
+                if gap > 0 { out.push("$gap") }
+                gap = 0
+                out.push_byte(p.to_char() & 127)
+            }
+        }
+        if gap > 0 { out.push("$gap") }
+    }
+    out.push(if b.side == Color.White { " w " } else { " b " })
+    if b.castling == NO_CASTLING { out.push("-") }
+    if b.castling.has(WHITE_KINGSIDE) { out.push("K") }
+    if b.castling.has(WHITE_QUEENSIDE) { out.push("Q") }
+    if b.castling.has(BLACK_KINGSIDE) { out.push("k") }
+    if b.castling.has(BLACK_QUEENSIDE) { out.push("q") }
+    out.push(" ${b.ep_square.to_str()} ${b.halfmove_clock} ${b.fullmove}")
+    out
+}

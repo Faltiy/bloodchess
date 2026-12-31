@@ -1,0 +1,134 @@
+namespace board
+
+priv const STARTPOS: str = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1"
+
+/// The error from `fen`, or `None` if it is accepted.
+priv fn error_of(fen: str) -> Option<FenError> {
+    match try Board.from_fen(fen) {
+        .Ok(_) => .None
+        .Err(e) => .Some(e)
+    }
+}
+
+test "canonical FENs come back byte for byte" {
+    for fen in [
+        STARTPOS,
+        // The perft suite: Kiwipete and positions 3 to 6.
+        "r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1",
+        "8/2p5/3p4/KP5r/1R3p1k/8/4P1P1/8 w - - 0 1",
+        "r3k2r/Pppp1ppp/1b3nbN/nP6/BBP1P3/q4N2/Pp1P2PP/R2Q1RK1 w kq - 0 1",
+        "rnbq1k1r/pp1Pbppp/2p5/8/2B5/8/PPP1NnPP/RNBQK2R w KQ - 1 8",
+        "r4rk1/1pp1qppp/p1np1n2/2b1p1B1/2B1P1b1/P1NP1N2/1PP1QPPP/R4RK1 w - - 0 10",
+        // En passant, with and without a pawn that can take.
+        "rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq e3 0 1",
+        "rnbqkbnr/ppp1p1pp/8/3pPp2/8/8/PPPP1PPP/RNBQKBNR w KQkq f6 0 3",
+        // One castling right each.
+        "r3k2r/8/8/8/8/8/8/R3K2R w K - 0 1",
+        "r3k2r/8/8/8/8/8/8/R3K2R b Q - 0 1",
+        "r3k2r/8/8/8/8/8/8/R3K2R w k - 0 1",
+        "r3k2r/8/8/8/8/8/8/R3K2R b q - 0 1",
+        "r3k2r/8/8/8/8/8/8/R3K2R b Kq - 0 1",
+        // Nine queens, and the largest clocks.
+        "QQQQQQQQ/Q7/8/8/8/k7/8/K7 w - - 99 150",
+        "k7/8/8/8/8/8/8/K7 b - - 9999 9999",
+    ] {
+        let b = Board.from_fen(fen)?
+        assert b.to_fen() == fen
+        assert b.broken_invariant() == Option.None
+        assert b.history_len == 0
+    }
+}
+
+test "the starting FEN equals Board.startpos" {
+    let b = Board.from_fen(STARTPOS)?
+    assert b.hash == Board.startpos().hash
+    assert Board.startpos().to_fen() == STARTPOS
+}
+
+test "missing clocks, spare spaces and castling order are accepted" {
+    let bare = "r3k2r/8/8/8/8/8/8/R3K2R w KQkq -"
+    let full = "r3k2r/8/8/8/8/8/8/R3K2R w KQkq - 0 1"
+    assert Board.from_fen(bare)?.to_fen() == full
+    assert Board.from_fen("$bare 0")?.to_fen() == full
+    assert Board.from_fen("  r3k2r/8/8/8/8/8/8/R3K2R  w qkQK -  0 1\r\n")?.to_fen() == full
+    assert Board.from_fen("r3k2r/8/8/8/8/8/8/R3K2R w - - 007 01")?.halfmove_clock == 7
+}
+
+test "each malformed FEN gives its own error" {
+    let rest = "w - - 0 1"
+    let kings = "k7/8/8/8/8/8/8/K7"
+    assert error_of("") == Option.Some(FenError.MissingField)
+    assert error_of("$kings w -") == Option.Some(FenError.MissingField)
+    assert error_of("$kings $rest 5") == Option.Some(FenError.ExtraField)
+
+    assert error_of("k7/8/8/8/8/8/K7 $rest") == Option.Some(FenError.RankCount)
+    assert error_of("k7/8/8/8/8/8/8/8/K7 $rest") == Option.Some(FenError.RankCount)
+    assert error_of("$kings/ $rest") == Option.Some(FenError.RankCount)
+    assert error_of("k6/8/8/8/8/8/8/K7 $rest") == Option.Some(FenError.RankLength)
+    assert error_of("k7/8/8/8/8/8/8/K6 $rest") == Option.Some(FenError.RankLength)
+    assert error_of("k8/8/8/8/8/8/8/K7 $rest") == Option.Some(FenError.RankLength)
+    assert error_of("k7p/8/8/8/8/8/8/K7 $rest") == Option.Some(FenError.RankLength)
+    assert error_of("k7//8/8/8/8/8/K7 $rest") == Option.Some(FenError.RankLength)
+    assert error_of("k7/8/8/8/8/8/8/K6x $rest") == Option.Some(FenError.BadPiece)
+    assert error_of("k7/9/8/8/8/8/8/K7 $rest") == Option.Some(FenError.BadPiece)
+    assert error_of("k7/0/8/8/8/8/8/K7 $rest") == Option.Some(FenError.BadPiece)
+    assert error_of("k7/8/8/é/8/8/8/K7 $rest") == Option.Some(FenError.BadPiece)
+    assert error_of("k7/44/8/8/8/8/8/K7 $rest") == Option.Some(FenError.DoubleDigit)
+
+    assert error_of("8/8/8/8/8/8/8/K7 $rest") == Option.Some(FenError.KingCount)
+    assert error_of("k7/8/8/8/8/8/8/8 $rest") == Option.Some(FenError.KingCount)
+    assert error_of("kk6/8/8/8/8/8/8/K7 $rest") == Option.Some(FenError.KingCount)
+    assert error_of("kP6/8/8/8/8/8/8/K7 $rest") == Option.Some(FenError.PawnRank)
+    assert error_of("k7/8/8/8/8/8/8/Kp6 $rest") == Option.Some(FenError.PawnRank)
+    assert error_of("k7/8/8/8/8/P7/PPPPPPPP/K7 $rest") == Option.Some(FenError.TooManyPieces)
+    assert error_of("k7/8/8/8/8/QQ6/PPPPPPPP/K7 $rest") == Option.Some(FenError.TooManyPieces)
+    assert error_of("QQQQQQQQ/QQ6/8/8/8/k7/8/K7 $rest") == Option.Some(FenError.TooManyPieces)
+
+    assert error_of("$kings W - - 0 1") == Option.Some(FenError.BadSide)
+    assert error_of("$kings white - - 0 1") == Option.Some(FenError.BadSide)
+    assert error_of("r3k2r/8/8/8/8/8/8/R3K2R w KK - 0 1") == Option.Some(FenError.BadCastling)
+    assert error_of("r3k2r/8/8/8/8/8/8/R3K2R w K- - 0 1") == Option.Some(FenError.BadCastling)
+    assert error_of("r3k2r/8/8/8/8/8/8/R3K2R w HAha - 0 1") == Option.Some(FenError.BadCastling)
+    for right in ["K", "Q", "k", "q"] {
+        assert error_of("$kings w $right - 0 1") == Option.Some(FenError.CastlingImpossible)
+    }
+    assert error_of("4k3/8/8/8/8/8/8/R3K3 w K - 0 1") == Option.Some(FenError.CastlingImpossible)
+
+    assert error_of("$kings w - e9 0 1") == Option.Some(FenError.BadEnPassant)
+    assert error_of("$kings w - e 0 1") == Option.Some(FenError.BadEnPassant)
+    // No pawn, wrong side's rank, square taken, and the pawn's origin taken.
+    assert error_of("$kings w - e6 0 1") == Option.Some(FenError.EnPassantImpossible)
+    assert error_of("k7/8/8/4p3/8/8/8/K7 b - e6 0 1") == Option.Some(FenError.EnPassantImpossible)
+    assert error_of("k7/8/8/4p3/8/8/8/K7 w - e3 0 1") == Option.Some(FenError.EnPassantImpossible)
+    assert error_of("k7/8/4n3/4p3/8/8/8/K7 w - e6 0 1") == Option.Some(FenError.EnPassantImpossible)
+    assert error_of("k7/4n3/8/4p3/8/8/8/K7 w - e6 0 1") == Option.Some(FenError.EnPassantImpossible)
+
+    for bad in ["-1", "x", "1.5", "+1", "10000", "65536", "99999999999999999999999"] {
+        assert error_of("$kings w - - $bad 1") == Option.Some(FenError.BadHalfmove)
+        assert error_of("$kings w - - 0 $bad") == Option.Some(FenError.BadFullmove)
+    }
+    assert error_of("$kings w - - 0 0") == Option.Some(FenError.BadFullmove)
+}
+
+test "damaged FENs never trap, and accepted ones are consistent" (seed: u64, mut t: std.Tape) {
+    let alphabet = "PNBRQKpnbrqk12345678/ -wabcdefgh09x"
+    let base = "r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1"
+    for _ in 0..20 {
+        let text = std.bytes.Bytes.new()
+        text.push_str(base)
+        let fen = std.bytes.Bytes.new()
+        let at = t.pick(text.len())
+        let how = t.pick(3)
+        for i in 0..text.len() {
+            if i == at && how != 0 { fen.push_byte(alphabet.byte(t.pick(alphabet.len()))) }
+            if i != at || how == 2 { fen.push_byte(text.view_of()[i]) }
+        }
+        match try Board.from_fen(fen.to_str()?) {
+            .Ok(b) => {
+                assert b.broken_invariant() == Option.None
+                assert Board.from_fen(b.to_fen())?.to_fen() == b.to_fen()
+            }
+            .Err(_) => {}
+        }
+    }
+}
