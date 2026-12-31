@@ -587,22 +587,63 @@ test "results that jump back and forth cannot keep a depth going" {
 
 test "a depth stopped when its score drops keeps the last depth's move" {
     provide { std.sys.Clock.Fixed, Control.Quiet } {
-        // Black's queen is lost: about a pawn less at depth 5 than at depth 4.
-        let fen = "rnb1kb1r/p3pp2/5npp/2p3P1/P1PpB3/R3Q2q/1P1PPP1P/1NB1K1NR b Kkq - 0 14"
-        let s = Searcher.new(1)
-        let b = board.Board.from_fen(fen)?
-        let before = s.run(mut b, Limits { depth: NARROW_FROM - 1 })
-        let w = window_around(before.score, NARROW_FROM)
-        s.nodes = 0
-        s.limits = Limits {}
-        let value = negamax(mut s, mut b, NARROW_FROM, 0, w.low, w.high, true)
-        assert value <= w.low && s.pv_len[0] == 0
-        let first_pass = s.nodes
-        // During that pass, at its end, and early in the next one.
-        for extra in [first_pass / 2, first_pass - 1, first_pass + 1, first_pass + 100] {
-            let t = Searcher.new(1)
-            let found = t.run(mut b, Limits { nodes: before.nodes + extra })
-            assert found.best == before.best && found.score == before.score && found.depth == NARROW_FROM - 1
+        // From self-play, each worth at least a pawn less at depth 5 than at depth 4. A change to
+        // the search may end that and fail the first check below: then pick other positions.
+        for fen in [
+            "1nr3k1/3q1pp1/4b3/p3Q2p/8/2b1PN2/4P1PP/1K3B1R w - - 0 23"
+            "rnbqkb2/pp4r1/2p1pBN1/1B1p1p1p/3P4/2N5/PPP2PPP/R2QK2R b KQq - 0 12"
+            "3rkr2/p5pp/n3Bn2/1N3N2/1b1P4/4PP1q/1PP4P/2BQ2KR b - - 8 18"
+        ] {
+            let s = Searcher.new(1)
+            let b = board.Board.from_fen(fen)?
+            let before = s.run(mut b, Limits { depth: NARROW_FROM - 1 })
+            let w = window_around(before.score, NARROW_FROM)
+            s.nodes = 0
+            s.limits = Limits {}
+            let value = negamax(mut s, mut b, NARROW_FROM, 0, w.low, w.high, true)
+            assert value <= w.low && s.pv_len[0] == 0
+            let first_pass = s.nodes
+            // All through that pass, at its end, and just into the next one.
+            let stops: Vec<u64> = [1, first_pass - 1, first_pass, first_pass + 1, first_pass + 2]
+            for part in 1..40 { stops.push(first_pass * part / 40) }
+            for extra in stops {
+                let t = Searcher.new(1)
+                let found = t.run(mut b, Limits { nodes: before.nodes + extra })
+                std.test.assert_eq("$fen, $extra of $first_pass", found.best.to_uci(), before.best.to_uci())
+                assert found.score == before.score && found.depth == NARROW_FROM - 1
+            }
+        }
+    }
+}
+
+test "stopped during depth 1, a legal move is played" {
+    provide { std.sys.Clock.Fixed, Control.Quiet } {
+        for fen in [STARTPOS, KIWIPETE, "4k3/8/8/3q4/4P3/8/8/4K3 w - - 0 1", "4k3/8/8/8/8/8/4q3/R3K3 w - - 0 1"] {
+            let b = board.Board.from_fen(fen)?
+            // 0 and 1 stop before any move was looked at.
+            for nodes in 0..solve(fen, 1)?.nodes {
+                let s = Searcher.new(1)
+                let found = s.run(mut b, Limits { nodes })
+                assert found.depth == 0 && movegen.parse_uci(b, found.best.to_uci())? == found.best
+            }
+        }
+    }
+}
+
+test "stopped during any later depth, a legal move is played" {
+    provide { std.sys.Clock.Fixed, Control.Quiet } {
+        for fen in [KIWIPETE, "6k1/5ppp/8/8/8/8/r4PPP/1R4K1 b - - 0 1"] {
+            let b = board.Board.from_fen(fen)?
+            // Past the depth where windows start to be narrow.
+            for depth in 2..=NARROW_FROM + 1 {
+                let (from, to) = (solve(fen, depth - 1)?.nodes, solve(fen, depth)?.nodes)
+                for part in 1..12 {
+                    let s = Searcher.new(1)
+                    let found = s.run(mut b, Limits { nodes: from + (to - from) * part / 12 })
+                    assert found.depth == depth - 1 && s.line[0] == found.best
+                    assert movegen.parse_uci(b, found.best.to_uci())? == found.best
+                }
+            }
         }
     }
 }
