@@ -1,0 +1,59 @@
+// UCI input, output and the command loop. BC-034 adds the full command set to `serve`.
+
+namespace uci
+
+/// Reads commands from stdin one line at a time. `std.io` joins partial reads, splits chunks that
+/// hold several lines, and refuses a line over 1 MiB.
+pub struct Reader { priv lines: std.io.StdinLineReader }
+
+pub fn Reader.new() -> Reader {
+    Reader { lines: std.io.StdinLineReader.new(std.io.Options.default()) }
+}
+
+/// The next line without its line ending or outer spaces, or `None` at end of input. Bytes that
+/// are not UTF-8 become U+FFFD, so one bad character does not lose the rest of the line.
+pub fn Reader.next(mut r: Reader) -> Option<str>
+needs { std.sys.Stdio } fails { std.sys.IoError, std.io.TooLong } {
+    let .Some(line) = r.lines.next_line_bytes()? else { return .None }
+    .Some(std.text.from_utf8_lossy(line).trim().clone())
+}
+
+/// Builds a reply in a reused buffer and writes it in one piece. Fill `buf`, then call `send`.
+pub struct Writer { pub buf: std.bytes.Bytes }
+
+pub fn Writer.new() -> Writer { Writer { buf: std.bytes.Bytes.with_capacity(1024) } }
+
+/// Writes `buf` to stdout at once and empties it, so a GUI never waits on buffered output.
+/// Returns `false` once the GUI has closed its end of the pipe.
+pub fn Writer.send(mut w: Writer) -> bool needs { std.sys.Stdio } fails { std.sys.IoError } {
+    defer w.buf.clear()
+    try {
+        // Unlike `write_out`, this also keeps SIGPIPE from ending the process on Linux and macOS.
+        std.sys.Stdio.write_out_no_sigpipe(w.buf)?
+        true
+    } catch {
+        std.sys.IoError { kind, path } => {
+            if kind is .BrokenPipe { false } else { fail std.sys.IoError { kind, path } }
+        }
+    }
+}
+
+pub fn banner() -> str {
+    "id name $ENGINE_NAME $ENGINE_VERSION\nid author $ENGINE_AUTHOR\nuciok\n"
+}
+
+/// Answers commands until `quit`, end of input or a closed stdout. Silent until asked, and
+/// ignores commands it does not know, as UCI requires.
+pub fn serve() needs { std.sys.Stdio } fails { std.sys.IoError, std.io.TooLong } {
+    let input = Reader.new()
+    let out = Writer.new()
+    while input.next()? is .Some(line) {
+        match line {
+            "uci" => out.buf.push_str(banner())
+            "isready" => out.buf.push_str("readyok\n")
+            "quit" => { return }
+            _ => { continue }
+        }
+        if !out.send()? { return }
+    }
+}
