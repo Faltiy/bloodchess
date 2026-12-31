@@ -1,0 +1,25 @@
+namespace bench
+
+test "positions are valid, different and not over" {
+    for i in 0..POSITIONS.len() {
+        let b = board.Board.from_fen(POSITIONS[i])?
+        assert b.to_fen() == POSITIONS[i]
+        assert movegen.has_legal_move(b)
+        for j in 0..i { assert POSITIONS[i] != POSITIONS[j] }
+    }
+}
+
+test "the node count repeats and depends on the depth" {
+    provide { std.sys.Clock.Fixed } {
+        let first = run(2)?
+        assert run(2)? == first
+        assert first.nodes > run(1)?.nodes
+    }
+}
+
+test "report" {
+    assert Totals { nodes: 5000, time_ms: 2000 }.to_text()
+        == "Nodes searched  : 5000\nTotal time (ms) : 2000\nNodes/second    : 2500\n"
+    // Too fast to measure must not divide by zero.
+    assert Totals { nodes: 5, time_ms: 0 }.to_text().ends_with(": 5000\n")
+}

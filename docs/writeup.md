@@ -80,6 +80,7 @@ flowchart LR
 | `src/tt.blood` | Transposition table: 16-byte entries, one per slot, any size from 1 to 1024 MB | `std.u64.mul_hi` indexing (no `%`) |
 | `src/eval.blood` | Material and piece-square bonuses, tapered from middlegame to endgame | Pure `Copy` arithmetic |
 | `src/search.blood` | Iterative deepening, alpha-beta, quiescence search, move ordering | `needs { std.sys.Clock, Control }`, so tests can fake time and `stop` |
+| `src/bench.blood` | The `bench` command: 24 fixed positions and the node count that `bench.txt` records | Same count on every run and machine |
 | `src/san.blood` | Moves in algebraic notation (`Nxf7+`), written strictly and read forgivingly | Not on a hot path; no UCI command uses it |
 | `src/epd.blood` | EPD test positions: `bm`, `am`, `id`, `ce`, and `c0` point lists | Parses text; reading the file is up to the caller |
 | `src/uci.blood` | UCI commands, options, output and time per move | `needs { std.sys.Stdio, std.sys.Clock }` |
@@ -167,6 +168,15 @@ python scripts/match.py new.exe old.exe --tc 8+0.08          # needs an idle one
 - **Bad moves:** `position ... moves` stops before the first move that is malformed or illegal, keeps the moves before it, ignores the rest, and says so in an `info string`. A bad FEN leaves the old position in place. The message goes to stdout because GUIs log `info string` but often discard stderr.
 - **Shutting down:** `quit`, end of input, a closed stdout and Ctrl+C each end a running search in under 100 ms (`scripts/shutdown_test.py`). A closed stdout is noticed at the next write. Ctrl+C is left to the operating system: the engine has no files to save, so it needs no handler.
 - **End of input with a limited search:** the search finishes first, so commands can be piped in from a file.
+
+### 4.8 Bench Signature
+
+`bloodchess bench [depth]`, also a UCI command, searches the 24 positions in `src/bench.blood` to a fixed depth (5 by default) and prints the total number of nodes. The count is the same on every run and machine, so it identifies how the search and evaluation behave:
+
+- **Same number:** the change only made the code faster or cleaner. Compare the nodes per second.
+- **Different number:** the engine plays differently. Test it with a match (section 4.6) and update `bench.txt` in the same commit.
+
+Each position gets a new 16 MB table and new search state, whatever `Hash` is set to. The same count does not prove that nothing changed: a rare case may not come up in these positions. `bench` does not listen for `stop`.
 
 ## 5. Development Environment & Toolchain
 
