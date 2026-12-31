@@ -26,5 +26,8 @@ pub fn mate_in(s: i32) -> i32 requires is_mate(s) {
     if s > 0 { (MATE - s + 1) / 2 } else { -((MATE + s + 1) / 2) }
 }
 
+/// Plies until mate, for either side.
+pub fn mate_plies(s: i32) -> u64 requires is_mate(s) { (MATE - std.num.max(s, -s)).to_u64() }
+
 /// The value of a UCI `score` field: `cp 35` or `mate -2`.
 pub fn to_uci(s: i32) -> str { if is_mate(s) { "mate ${mate_in(s)}" } else { "cp $s" } }
