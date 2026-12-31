@@ -1,0 +1,171 @@
+// Test positions in EPD: a FEN without clocks, then operations such as `bm Nxf7+; id "WAC.004";`.
+
+namespace epd
+
+@derive(Eq, Show)
+pub enum EpdError {
+    BadPosition(board.FenError)
+    /// A move of `bm` or `am` that is not one legal move.
+    BadMove { text: str, why: san.SanError }
+    /// `bm` or `am` without a move, or `ce` without a whole number.
+    BadValue { opcode: str }
+    /// A quoted text without its closing quote.
+    OpenQuote
+}
+
+/// Which line of a file is wrong, counted from 1.
+@derive(Eq, Show)
+pub struct LineError {
+    pub line: u64
+    pub why: EpdError
+}
+
+pub struct Record {
+    pub board: board.Board
+    /// The moves that count as solving the position. Any of them will do.
+    pub best: Vec<Move>
+    /// The moves that count as failing.
+    pub avoid: Vec<Move>
+    /// Empty if the line has none.
+    pub id: str
+    /// Centipawns for the side to move.
+    pub eval: Option<i64>
+    /// All other operations in order, as opcode and value without quotes.
+    pub others: Vec<(str, str)>
+}
+
+/// The value of an operation without a field of its own, such as `c0`.
+pub fn Record.other(r: Record, opcode: str) -> Option<str> {
+    for (name, value) in r.others { if name == opcode { return .Some(value.clone()) } }
+    .None
+}
+
+/// The points per move that the Strategic Test Suite keeps in `c0`, as in `f5=10, Be5+=2`.
+/// `None` if there is no `c0` or it is something else, since other files put comments there.
+pub fn Record.move_points(mut r: Record) -> Option<Vec<(Move, u64)>> {
+    let .Some(text) = r.other("c0") else { return .None }
+    let points: Vec<(Move, u64)> = []
+    for part in text.split(",") {
+        // The last one, because of promotions: `e8=Q=10`.
+        let .Ok(at) = try part.rfind("=") else { return .None }
+        let .Ok(m) = try san.parse_san(mut r.board, part[0..at]) else { return .None }
+        let number: Option<u64> = try std.text.parse_u64(part[at + 1..part.len()].trim())
+        let .Some(n) = number else { return .None }
+        points.push((m, n))
+    }
+    .Some(points)
+}
+
+/// Reads a whole file. Blank lines and lines that start with `#` are skipped.
+pub fn parse_all(text: str) -> Vec<Record> fails { LineError } {
+    let records: Vec<Record> = []
+    let number: u64 = 0
+    for line in text.lines() {
+        number += 1
+        let trimmed = line.trim()
+        if trimmed.is_empty() || trimmed.starts_with("#") { continue }
+        match try parse(trimmed) {
+            .Ok(r) => records.push(r)
+            .Err(why) => { fail LineError { line: number, why } }
+        }
+    }
+    records
+}
+
+/// Reads one line. The clocks are 0 and 1 unless the line has them, as in a FEN. The last
+/// operation may lack its semicolon, and a `#` after an operation starts a comment.
+pub fn parse(line: str) -> Record fails { EpdError } {
+    let (position, rest) = split_position(line.replace("\t", " "))
+    let b = match try board.Board.from_fen(position) {
+        .Ok(b) => b
+        .Err(e) => { fail .BadPosition(e) }
+    }
+    let r = Record { board: b, best: [], avoid: [], id: "", eval: .None, others: [] }
+    for operation in split_operations(rest)? {
+        let (opcode, value) = split_word(operation)
+        match opcode {
+            "bm" => { r.best = parse_moves(mut r.board, opcode, value)? }
+            "am" => { r.avoid = parse_moves(mut r.board, opcode, value)? }
+            "id" => { r.id = unquote(value) }
+            "ce" => {
+                let unsigned = value.strip_prefix("+") catch { NotFound => value.clone() }
+                r.eval = try std.text.parse_i64(unsigned)
+                if r.eval.is_none() { fail .BadValue { opcode } }
+            }
+            _ => r.others.push((opcode, unquote(value)))
+        }
+    }
+    r
+}
+
+/// The four position fields, with the clocks if two numbers follow, and what comes after.
+priv fn split_position(line: str) -> (str, str) {
+    let position = ""
+    let rest = line.trim()
+    for i in 0..6 {
+        let (word, after) = split_word(rest)
+        if i >= 4 {
+            let digits = !word.is_empty()
+            for k in 0..word.len() { if !std.text.is_ascii_digit(word.byte(k)) { digits = false } }
+            if !digits { break }
+        }
+        position.push("$word ")
+        rest = after
+    }
+    (position, rest)
+}
+
+/// The first word and the rest without the spaces between them.
+priv fn split_word(text: str) -> (str, str) {
+    let s = text.trim()
+    match try s.find(" ") {
+        .Ok(at) => (s[0..at].clone(), s[at..s.len()].trim().clone())
+        .Err(_) => (s.clone(), "")
+    }
+}
+
+/// Cuts at semicolons outside quotes and drops empty pieces.
+priv fn split_operations(text: str) -> Vec<str> fails { EpdError } {
+    let out: Vec<str> = []
+    let start: u64 = 0
+    let quoted = false
+    for i in 0..text.len() {
+        let c = text.byte(i)
+        if c == '"' { quoted = !quoted }
+        if quoted { continue }
+        if c == '#' && text[start..i].trim().is_empty() { return out }
+        if c == ';' {
+            push_filled(mut out, text[start..i])
+            start = i + 1
+        }
+    }
+    if quoted { fail .OpenQuote }
+    push_filled(mut out, text[start..text.len()])
+    out
+}
+
+priv fn push_filled(mut out: Vec<str>, text: str) {
+    if !text.trim().is_empty() { out.push(text.trim().clone()) }
+}
+
+priv fn unquote(value: str) -> str {
+    if value.len() >= 2 && value.starts_with("\"") && value.ends_with("\"") {
+        value[1..value.len() - 1].clone()
+    } else {
+        value.clone()
+    }
+}
+
+/// Moves separated by spaces, commas or both.
+priv fn parse_moves(mut b: board.Board, opcode: str, value: str) -> Vec<Move> fails { EpdError } {
+    let moves: Vec<Move> = []
+    for text in value.replace(",", " ").split(" ") {
+        if text.is_empty() { continue }
+        match try san.parse_san(mut b, text) {
+            .Ok(m) => moves.push(m)
+            .Err(why) => { fail .BadMove { text: text.clone(), why } }
+        }
+    }
+    if moves.is_empty() { fail .BadValue { opcode: opcode.clone() } }
+    moves
+}
