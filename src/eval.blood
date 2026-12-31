@@ -164,6 +164,48 @@ priv fn score_table(values: [i32; 6], bonus: [[i32; 64]; 6]) -> [[i32; 64]; 12] 
 priv const MG_SCORES: [[i32; 64]; 12] = score_table(MG_VALUES, MG_BONUS)
 priv const EG_SCORES: [[i32; 64]; 12] = score_table(EG_VALUES, EG_BONUS)
 
+// Mobility: centipawns for each square a piece can safely go to, above or below a usual number.
+// The piece tables already price a normal position, so a normal number must add nothing. The
+// weights are those of Fabien Letouzey's Fruit 2.1. Indexed by `PieceType.index`.
+priv const USUAL_MOVES: [i32; 6] = [0, 4, 6, 7, 13, 0]
+priv const MG_MOBILITY: [i32; 6] = [0, 4, 5, 2, 1, 0]
+priv const EG_MOBILITY: [i32; 6] = [0, 4, 5, 4, 2, 0]
+
+/// The squares a color's pawns attack.
+priv fn pawn_attacks(b: board.Board, color: Color) -> u64 {
+    let pawns = b.pieces_of(color, PieceType.Pawn)
+    if color == Color.White {
+        bitboard.north_east(pawns) | bitboard.north_west(pawns)
+    } else {
+        bitboard.south_east(pawns) | bitboard.south_west(pawns)
+    }
+}
+
+/// The middlegame and endgame mobility of one color. A square is safe if no enemy pawn attacks
+/// it. Squares with a piece of the same color do not count. Pins are ignored.
+priv fn mobility(b: board.Board, color: Color) -> (i32, i32) {
+    let area = ~(b.color_mask(color) | pawn_attacks(b, color.flip()))
+    let mg: i32 = 0
+    let eg: i32 = 0
+    for kind in [PieceType.Knight, PieceType.Bishop, PieceType.Rook, PieceType.Queen] {
+        let left = b.pieces_of(color, kind)
+        let k = kind.index()
+        while left != 0 {
+            let s = bitboard.pop_lsb(mut left)
+            let reach = match kind {
+                .Knight => attacks.knight(s)
+                .Bishop => attacks.bishop(s, b.occupied)
+                .Rook => attacks.rook(s, b.occupied)
+                _ => attacks.queen(s, b.occupied)
+            }
+            let extra = (reach & area).popcount().to_i32() - USUAL_MOVES[k]
+            mg += extra * MG_MOBILITY[k]
+            eg += extra * EG_MOBILITY[k]
+        }
+    }
+    (mg, eg)
+}
+
 /// Mixes the two scores by phase, which promotions can push past the maximum. Division rounds
 /// toward zero, so swapping the colors, which negates both, gives exactly the negated result.
 priv fn taper(mg: i32, eg: i32, phase: i32) -> i32 {
@@ -184,6 +226,8 @@ pub fn evaluate(b: board.Board) -> i32 {
         eg += EG_SCORES[p][s.index()]
         phase += PHASES[p]
     }
-    let white = taper(mg, eg, phase)
+    let (white_mg, white_eg) = mobility(b, Color.White)
+    let (black_mg, black_eg) = mobility(b, Color.Black)
+    let white = taper(mg + white_mg - black_mg, eg + white_eg - black_eg, phase)
     TEMPO + (if b.side == Color.White { white } else { -white })
 }

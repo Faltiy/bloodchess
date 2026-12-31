@@ -86,6 +86,29 @@ test "a full set of pieces is exactly the maximum phase" {
     assert pieces == MAX_PHASE
 }
 
+priv fn mobility_of(fen: str, color: Color) -> (i32, i32) fails { board.FenError } {
+    mobility(board.Board.from_fen(fen)?, color)
+}
+
+test "mobility counts the squares above or below the usual number" {
+    // A knight on d4 reaches 8 squares and one on a1 reaches 2, where 4 is usual.
+    assert mobility_of("4k3/8/8/8/3N4/8/8/4K3 w - - 0 1", Color.White)? == (16, 16)
+    assert mobility_of("4k3/8/8/8/8/8/8/N3K3 w - - 0 1", Color.White)? == (-8, -8)
+    // A rook on a1 has 7 squares up the file and b1, c1 and d1 before its own king.
+    assert mobility_of("4k3/8/8/8/8/8/8/R3K3 w - - 0 1", Color.White)? == (6, 12)
+    // The same for Black, and nothing for the side without pieces.
+    assert mobility_of("r3k3/8/8/8/8/8/8/4K3 w - - 0 1", Color.Black)? == (6, 12)
+    assert mobility_of("r3k3/8/8/8/8/8/8/4K3 w - - 0 1", Color.White)? == (0, 0)
+}
+
+test "squares that enemy pawns attack are not safe, but captures count" {
+    // The pawn on c7 attacks b6 and d6. The knight on c4 reaches both, and six other squares.
+    assert mobility_of("4k3/2p5/8/8/2N5/8/8/4K3 w - - 0 1", Color.White)? == (8, 8)
+    // A bishop on a1 behind a pawn on b2 cannot move; it can take an enemy pawn there.
+    assert mobility_of("4k3/8/8/8/8/8/1P6/B3K3 w - - 0 1", Color.White)? == (-30, -30)
+    assert mobility_of("4k3/8/8/8/8/8/1p6/B3K3 w - - 0 1", Color.White)? == (-25, -25)
+}
+
 @budget(max_heap_allocs: 0, max_buffer_copies: 0)
 priv fn evaluate_without_heap(b: board.Board) -> i32 { evaluate(b) }
 
