@@ -43,6 +43,26 @@ test "--version prints one line and does not read commands" {
     }
 }
 
+test "bench from the command line and over UCI gives the same count" {
+    let printed = ""
+    provide { FakeGui } {
+        assert start(["bench", "1"]) == 0
+        printed = std.sys.Stdio.Capture.stdout_text()?
+        assert printed.starts_with("Nodes searched  : ") && printed.contains("\nNodes/second    : ")
+    }
+    // Neither the hash size nor the current game matters, and the game is not disturbed.
+    provide { FakeGui } {
+        let input = "setoption name Hash value 1\nposition startpos moves e2e4\ngo depth 2\nbench 1\nbench x\nbench 0\nd\n"
+        let reply = reply_to(input)?
+        assert reply.contains(printed) && reply.split("Nodes searched").len() == 2
+        assert reply.contains("Fen: rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq")
+    }
+    provide { FakeGui } {
+        assert start(["bench", "deep"]) == 1
+        assert std.sys.Stdio.Capture.stdout_text()? == ""
+    }
+}
+
 test "odd but valid setoption lines, the first one after a byte order mark" {
     provide { FakeGui } {
         let input = "\u{FEFF}setoption  name\thash   value  2\nsetoption name CLEAR   hash\nsetoption name Hash value \nsetoption name Move Overhead value\nsetoption name Hash value <empty>\nisready\ngo depth 1\n"
