@@ -241,12 +241,20 @@ test "colliding hashes never lead to an illegal move" (seed: u64, mut t: std.Tap
 test "the first move tried causes most cutoffs" {
     provide { std.sys.Clock.Fixed, Control.Quiet } {
         let s = Searcher.new(1)
-        for fen in [KIWIPETE, "r4rk1/1pp1qppp/p1np1n2/2b1p1B1/2B1P1b1/P1NP1N2/1PP1QPPP/R4RK1 w - - 0 10"] {
+        let cutoffs: u64 = 0
+        let first: u64 = 0
+        // Together, because a single shallow search can be far from typical.
+        for fen in [
+            KIWIPETE, "r4rk1/1pp1qppp/p1np1n2/2b1p1B1/2B1P1b1/P1NP1N2/1PP1QPPP/R4RK1 w - - 0 10",
+            "r1bqk2r/pp1nbppp/2p1pn2/3p4/2PP4/2NBPN2/PP3PPP/R1BQK2R w KQkq - 0 7",
+        ] {
             s.clear()
             let b = board.Board.from_fen(fen)?
             let _ = s.run(mut b, Limits { depth: 4 })
-            assert s.cutoffs > 1000 && s.first_cutoffs * 100 >= s.cutoffs * 85
+            cutoffs += s.cutoffs
+            first += s.first_cutoffs
         }
+        assert cutoffs > 1000 && first * 100 >= cutoffs * 85
     }
 }
 

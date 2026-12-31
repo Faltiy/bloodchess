@@ -32,6 +32,17 @@ test "moves are tried group by group" {
     assert o.rate(b, l.at(2), 6, hint, counter) < COUNTER
 }
 
+test "a losing capture goes after quiet moves and before underpromotions" {
+    let b = board.Board.startpos()
+    let o = Ordering.new()
+    let worst = TACTICAL - PieceType.King.index().to_i32()
+    let best = TACTICAL + 32 * PieceType.Queen.index().to_i32()
+    // A king taking a pawn rates lowest of all captures.
+    assert is_unproven(best) && !is_unproven(HINT) && !is_unproven(KILLER + 1) && !is_unproven(demoted(best))
+    assert demoted(best) < -MAX_HISTORY && demoted(worst) > UNDERPROMOTION
+    assert o.rate(b, MOVE_NONE, 0, MOVE_NONE, MOVE_NONE) == HINT
+}
+
 test "a killer is not stored twice" {
     let b = board.Board.startpos()
     let o = Ordering.new()

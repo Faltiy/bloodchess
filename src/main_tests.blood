@@ -1,5 +1,5 @@
 /// A GUI in memory: input is fed in advance and output kept. The clock stands still.
-layer FakeGui = { std.sys.Stdio.Capture, std.sys.Clock.Fixed, std.sys.Process.Test, std.tasks.PoolTasks }
+layer FakeGui = { std.sys.Stdio.Capture, std.sys.Clock.Fixed, std.sys.Process.Test, std.sys.MemFs, std.tasks.PoolTasks }
 
 priv fn reply_to(input: str) -> str needs { FakeGui, std.test.Asserts } fails { std.Malformed } {
     std.sys.Stdio.Capture.feed_text(input)

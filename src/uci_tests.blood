@@ -186,3 +186,21 @@ test "setoption" {
         assert s.overhead_ms == want
     }
 }
+
+test "each stop ends one search, even if several searches and stops are waiting" {
+    provide { std.sys.Stdio.Capture } {
+        let link = Link.new()
+        let queue = link.inbox.sink()
+        for line in ["stop", "go infinite", "stop", "position startpos"] { let _ = queue.send(line.clone()) }
+        begin_search(link, true)
+        let first = should_stop(link)
+        let next = link.next()
+        begin_search(link, true)
+        let second = should_stop(link)
+        let last = link.next()
+        std.sync.Sink.release(move queue)
+        Link.close(move link)
+        assert first && next == .Some("go infinite")
+        assert second && last == .Some("position startpos")
+    }
+}

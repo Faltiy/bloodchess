@@ -107,9 +107,10 @@ priv fn Link.receive(l: Link, line: str) needs { std.sys.Stdio } {
 
 /// Whether the search should end: it was told to, nobody is listening any more, or it has no
 /// limit and input has ended, so nothing could ever stop it.
-priv fn Link.should_stop(l: Link) -> bool needs { std.sys.Stdio } {
+priv fn should_stop(l: Link) -> bool needs { std.sys.Stdio } {
     let ended = false
-    while true {
+    // Read no further than a `stop`: the next one belongs to a later search.
+    while !l.traffic.with({ mut t => t.stop }) {
         match l.inbox.try_recv() {
             .Ok(line) => l.receive(line)
             .Err(e) => {
@@ -123,7 +124,7 @@ priv fn Link.should_stop(l: Link) -> bool needs { std.sys.Stdio } {
 
 /// Holds back the answer to an infinite search that finished by itself.
 priv fn wait_for_stop(l: Link) needs { std.sys.Stdio } {
-    while !l.should_stop() {
+    while !should_stop(l) {
         let line = l.inbox.recv() catch { std.sync.ChannelClosed { .. } => { return } }
         l.receive(line)
     }
@@ -131,7 +132,7 @@ priv fn wait_for_stop(l: Link) needs { std.sys.Stdio } {
 
 /// Lets a search hear the GUI and report to it.
 priv layer Listening(link: Link): search.Control needs { std.sys.Stdio } {
-    fn stop_requested() -> bool { link.should_stop() }
+    fn stop_requested() -> bool { should_stop(link) }
     fn report(p: search.Progress, line: [Move]) { link.send(info_line(p, line)) }
 }
 
