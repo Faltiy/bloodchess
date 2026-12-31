@@ -2,7 +2,7 @@
 // history that undoing moves and detecting repetitions need.
 //
 // The bitboards, the mailbox and the hash describe the same pieces three ways. Only `put`
-// changes them, so they cannot drift apart. Other files of the package may read every field
+// and `take` change them, so they cannot drift apart. Other files of the package may read every field
 // but not write one.
 
 namespace board
@@ -103,6 +103,18 @@ priv fn put(mut b: Board, p: Piece, s: Square) requires b.piece_at(s).is_none() 
     b.hash ^= zobrist.piece(p, s)
 }
 
+/// Removes and returns the piece on an occupied square, and takes it out of the hash.
+priv fn take(mut b: Board, s: Square) -> Piece requires !b.piece_at(s).is_none() {
+    let p = b.piece_at(s)
+    let bit = bitboard.of(s)
+    b.pieces[p.index()] ^= bit
+    b.colors[p.color().index()] ^= bit
+    b.occupied ^= bit
+    b.mailbox[s.index()] = NO_PIECE
+    b.hash ^= zobrist.piece(p, s)
+    p
+}
+
 /// The full recomputation that the incrementally updated `hash` must always equal.
 pub fn Board.compute_hash(b: Board) -> u64 {
     let h = zobrist.castling(b.castling)
@@ -128,17 +140,194 @@ pub fn Board.compute_pawn_hash(b: Board) -> u64 {
     h
 }
 
-/// Whether a pawn of the side to move attacks the en passant square. Only then does the
-/// square count in the hash: otherwise the same position would hash differently right after a
-/// double push, and repetitions would be missed. Pins are not considered yet (BC-120).
+/// Whether the side to move has a legal en passant capture. Only then does the en passant
+/// square count in the hash. FIDE's repetition rule compares the moves available, so a square
+/// nobody can use, or only a pinned pawn could, must not make two positions differ.
 pub fn Board.ep_capturable(b: Board) -> bool {
     if b.ep_square.is_none() { return false }
+    let us = b.side
     let target = bitboard.of(b.ep_square)
-    let from = match b.side {
-        .White => bitboard.south_east(target) | bitboard.south_west(target)
-        .Black => bitboard.north_east(target) | bitboard.north_west(target)
+    let captured = if us == Color.White { bitboard.south(target) } else { bitboard.north(target) }
+    // Our pawns that attack the square stand where an enemy pawn on it would attack.
+    let from = attacks.pawn(us.flip(), b.ep_square) & b.pieces_of(us, PieceType.Pawn)
+    while from != 0 {
+        let pawn = bitboard.of(bitboard.pop_lsb(mut from))
+        // Two pawns leave the capturing pawn's rank at once, so look at the board afterwards.
+        let after = b.occupied ^ pawn ^ captured | target
+        let checkers = b.attackers_to(b.king_square(us), after) & b.color_mask(us.flip())
+        if checkers & ~captured == 0 { return true }
     }
-    from & b.pieces_of(b.side, PieceType.Pawn) != 0
+    false
+}
+
+/// Every piece of either color that attacks `s` when the squares in `occ` are occupied. Pass
+/// `b.occupied`, or a changed copy to see through pieces that have moved away. Pieces missing
+/// from `occ` stop blocking but are still reported.
+pub fn Board.attackers_to(b: Board, s: Square, occ: u64) -> u64 {
+    let knights = b.both(PieceType.Knight)
+    let kings = b.both(PieceType.King)
+    let queens = b.both(PieceType.Queen)
+    let diagonal = b.both(PieceType.Bishop) | queens
+    let straight = b.both(PieceType.Rook) | queens
+    // A pawn attacks `s` from where a pawn of the other color on `s` would attack.
+    attacks.pawn(Color.Black, s) & b.pieces_of(Color.White, PieceType.Pawn)
+        | attacks.pawn(Color.White, s) & b.pieces_of(Color.Black, PieceType.Pawn)
+        | attacks.knight(s) & knights
+        | attacks.king(s) & kings
+        | attacks.bishop(s, occ) & diagonal
+        | attacks.rook(s, occ) & straight
+}
+
+/// The pieces of one kind, both colors.
+priv fn Board.both(b: Board, kind: PieceType) -> u64 {
+    b.pieces_of(Color.White, kind) | b.pieces_of(Color.Black, kind)
+}
+
+/// Stops at the first attacker found, so it is quicker than `attackers_to`.
+pub fn Board.is_attacked(b: Board, s: Square, by: Color) -> bool {
+    if attacks.pawn(by.flip(), s) & b.pieces_of(by, PieceType.Pawn) != 0 { return true }
+    if attacks.knight(s) & b.pieces_of(by, PieceType.Knight) != 0 { return true }
+    if attacks.king(s) & b.pieces_of(by, PieceType.King) != 0 { return true }
+    let queens = b.pieces_of(by, PieceType.Queen)
+    if attacks.bishop(s, b.occupied) & (b.pieces_of(by, PieceType.Bishop) | queens) != 0 { return true }
+    attacks.rook(s, b.occupied) & (b.pieces_of(by, PieceType.Rook) | queens) != 0
+}
+
+pub fn Board.in_check(b: Board, color: Color) -> bool {
+    b.is_attacked(b.king_square(color), color.flip())
+}
+
+// Making and undoing moves
+
+/// The castling rights lost when a piece leaves or lands on each square. Landing matters:
+/// capturing a rook at home removes its owner's right.
+priv fn rights_lost_table() -> [CastlingRights; 64] {
+    let t: [CastlingRights; 64] = [NO_CASTLING; 64]
+    t[0] = WHITE_QUEENSIDE
+    t[4] = WHITE_KINGSIDE.with(WHITE_QUEENSIDE)
+    t[7] = WHITE_KINGSIDE
+    t[56] = BLACK_QUEENSIDE
+    t[60] = BLACK_KINGSIDE.with(BLACK_QUEENSIDE)
+    t[63] = BLACK_KINGSIDE
+    t
+}
+
+priv const RIGHTS_LOST: [CastlingRights; 64] = rights_lost_table()
+
+/// Where the rook starts and ends for a castling king move that ends on `king_to`.
+priv fn castling_rook(king_to: Square) -> (Square, Square) {
+    let rank = king_to.rank()
+    if king_to.file() == 6 {
+        (Square.new(7, rank), Square.new(5, rank))
+    } else {
+        (Square.new(0, rank), Square.new(3, rank))
+    }
+}
+
+/// The square of the pawn an en passant capture removes: beside `from`, not on `to`.
+priv fn ep_victim(m: Move) -> Square { Square.new(m.to().file(), m.from().rank()) }
+
+/// Removes the state that is not pieces from the hash, or adds it back.
+priv fn toggle_state(mut b: Board) {
+    b.hash ^= zobrist.castling(b.castling)
+    if b.ep_capturable() { b.hash ^= zobrist.en_passant(b.ep_square) }
+}
+
+/// Saves what undoing needs. Traps when the history is full; see `compact_history`.
+priv fn save(mut b: Board, captured: Piece) {
+    b.history[b.history_len] = UndoInfo {
+        captured
+        castling: b.castling
+        ep_square: b.ep_square
+        halfmove_clock: b.halfmove_clock
+        hash: b.hash
+    }
+    b.history_len += 1
+}
+
+/// Plays a pseudo-legal move. It may leave the mover's king in check: test that with
+/// `in_check` afterwards and undo the move if so.
+pub fn Board.make_move(mut b: Board, m: Move) requires !m.is_none() {
+    let us = b.side
+    let from = m.from()
+    let to = m.to()
+    let victim = if m.is_en_passant() { ep_victim(m) } else { to }
+    save(mut b, if m.is_capture() { b.piece_at(victim) } else { NO_PIECE })
+    toggle_state(mut b)
+
+    if m.is_capture() { let _ = take(mut b, victim) }
+    let moved = take(mut b, from)
+    put(mut b, if m.is_promotion() { Piece.new(us, m.promotion_kind()) } else { moved }, to)
+    if m.is_castle() {
+        let (rook_from, rook_to) = castling_rook(to)
+        let rook = take(mut b, rook_from)
+        put(mut b, rook, rook_to)
+    }
+
+    b.castling = b.castling.without(RIGHTS_LOST[from.index()].with(RIGHTS_LOST[to.index()]))
+    b.ep_square = if m.is_double_push() {
+        Square.new(from.file(), (from.rank() + to.rank()) / 2)
+    } else {
+        NO_SQUARE
+    }
+    if m.is_capture() || moved.kind() == PieceType.Pawn {
+        b.halfmove_clock = 0
+    } else {
+        b.halfmove_clock += 1
+    }
+    if us == Color.Black { b.fullmove += 1 }
+    b.side = us.flip()
+    b.hash ^= zobrist.black_to_move()
+    toggle_state(mut b)
+}
+
+/// Undoes `m`, which must be the last move made.
+pub fn Board.unmake_move(mut b: Board, m: Move) requires !m.is_none() && b.history_len > 0 {
+    let us = b.side.flip()
+    let from = m.from()
+    let to = m.to()
+    b.side = us
+    if us == Color.Black { b.fullmove -= 1 }
+
+    if m.is_castle() {
+        let (rook_from, rook_to) = castling_rook(to)
+        let rook = take(mut b, rook_to)
+        put(mut b, rook, rook_from)
+    }
+    let moved = take(mut b, to)
+    put(mut b, if m.is_promotion() { Piece.new(us, PieceType.Pawn) } else { moved }, from)
+    let captured = b.history[b.history_len - 1].captured
+    if m.is_capture() { put(mut b, captured, if m.is_en_passant() { ep_victim(m) } else { to }) }
+    restore(mut b)
+}
+
+/// Takes back everything but the pieces, the side and the move number.
+priv fn restore(mut b: Board) {
+    b.history_len -= 1
+    let undo = b.history[b.history_len]
+    b.castling = undo.castling
+    b.ep_square = undo.ep_square
+    b.halfmove_clock = undo.halfmove_clock
+    b.hash = undo.hash
+}
+
+/// Passes the turn. The side to move must not be in check. The halfmove clock restarts at 0,
+/// so looking back for repetitions stops here: no real game reaches the other side of a pass.
+pub fn Board.make_null_move(mut b: Board) {
+    save(mut b, NO_PIECE)
+    toggle_state(mut b)
+    b.ep_square = NO_SQUARE
+    b.halfmove_clock = 0
+    if b.side == Color.Black { b.fullmove += 1 }
+    b.side = b.side.flip()
+    b.hash ^= zobrist.black_to_move()
+    toggle_state(mut b)
+}
+
+pub fn Board.unmake_null_move(mut b: Board) requires b.history_len > 0 {
+    b.side = b.side.flip()
+    if b.side == Color.Black { b.fullmove -= 1 }
+    restore(mut b)
 }
 
 /// Drops history that can no longer matter, so a game of any length fits. Call it after

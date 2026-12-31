@@ -29,7 +29,7 @@ test "canonical FENs come back byte for byte" {
         "r3k2r/8/8/8/8/8/8/R3K2R b q - 0 1",
         "r3k2r/8/8/8/8/8/8/R3K2R b Kq - 0 1",
         // Nine queens, and the largest clocks.
-        "QQQQQQQQ/Q7/8/8/8/k7/8/K7 w - - 99 150",
+        "QQQQQQQQ/Q7/8/8/8/k7/8/K7 b - - 99 150",
         "k7/8/8/8/8/8/8/K7 b - - 9999 9999",
     ] {
         let b = Board.from_fen(fen)?
@@ -108,6 +108,10 @@ test "each malformed FEN gives its own error" {
         assert error_of("$kings w - - 0 $bad") == Option.Some(FenError.BadFullmove)
     }
     assert error_of("$kings w - - 0 0") == Option.Some(FenError.BadFullmove)
+    assert error_of("k6R/8/8/8/8/8/8/K7 w - - 0 1") == Option.Some(FenError.KingCapturable)
+    assert error_of("k7/8/8/8/8/8/1p6/K7 b - - 0 1") == Option.Some(FenError.KingCapturable)
+    assert error_of("kK6/8/8/8/8/8/8/8 w - - 0 1") == Option.Some(FenError.KingCapturable)
+    assert error_of("k6R/8/8/8/8/8/8/K7 b - - 0 1") == Option.None
 }
 
 test "damaged FENs never trap, and accepted ones are consistent" (seed: u64, mut t: std.Tape) {

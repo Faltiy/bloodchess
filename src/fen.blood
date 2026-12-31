@@ -32,6 +32,8 @@ pub enum FenError {
     EnPassantImpossible
     BadHalfmove
     BadFullmove
+    /// The side to move could capture the king, so the last move was illegal.
+    KingCapturable
 }
 
 /// The largest move clock accepted. Far beyond real games, and low enough that playing on
@@ -39,7 +41,7 @@ pub enum FenError {
 pub const MAX_FEN_CLOCK: u16 = 9999
 
 /// Reads a position. The two clocks may be left out, as in EPD and many test suites, and then
-/// are 0 and 1. Does not check whether the side that just moved left its king in check.
+/// are 0 and 1.
 pub fn Board.from_fen(fen: str) -> Board fails { FenError } {
     let fields = fen.trim().split(" ").filter { f => !f.is_empty() }
     if fields.len() < 4 { fail .MissingField }
@@ -74,6 +76,8 @@ pub fn Board.from_fen(fen: str) -> Board fails { FenError } {
         if n == 0 { fail .BadFullmove }
         b.fullmove = n
     }
+
+    if b.in_check(b.side.flip()) { fail .KingCapturable }
 
     b.hash = b.compute_hash()
     b
