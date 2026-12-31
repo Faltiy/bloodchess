@@ -6,8 +6,9 @@ pub const ENGINE_AUTHOR: str = "Faltiy"
 /// should ask the program instead of repeating it.
 pub const ENGINE_VERSION: str = "0.0.1"
 
-/// `--version` prints the name and version and exits, `datagen` plays training games, and
-/// `check-data FILE` checks a file of them. Other arguments are ignored, so a GUI that passes some still gets an engine.
+/// `--version` prints the name and version and exits. `bench [depth]` prints the node count that
+/// identifies this version's search, `datagen` plays training games, and `check-data FILE` checks
+/// a file of them. Other arguments are ignored, so a GUI that passes some still gets an engine.
 pub fn start(args: Vec<str>) -> u8
 needs { std.sys.Stdio, std.sys.Clock, std.sys.Process, std.sys.Fs, std.tasks.Tasks } {
     if args.len() > 0 {
@@ -20,6 +21,16 @@ needs { std.sys.Stdio, std.sys.Clock, std.sys.Process, std.sys.Fs, std.tasks.Tas
     if args.contains("--version") {
         let out = uci.Writer.new()
         out.buf.push_str("$ENGINE_NAME $ENGINE_VERSION\n")
+        let _ = out.send() catch { std.sys.IoError { .. } => { return 1 } }
+        return 0
+    }
+    if !args.is_empty() && args[0] == "bench" {
+        let .Some(text) = uci.bench_reply(args) else {
+            std.sys.Stdio.eprintln("usage: bloodchess bench [depth]")
+            return 1
+        }
+        let out = uci.Writer.new()
+        out.buf.push_str(text)
         let _ = out.send() catch { std.sys.IoError { .. } => { return 1 } }
         return 0
     }

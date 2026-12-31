@@ -1,4 +1,5 @@
-# Runs the full verification gate: check, lint, test and build, all at once.
+# Runs the full verification gate: check, lint, test and build, all at once, and then
+# compares the node count of `bloodchess bench` with bench.txt.
 # Usage: powershell -ExecutionPolicy Bypass -File scripts/verify.ps1 [-Slow]
 # Tests tagged `slow` run only with -Slow, which optimizes the tests: deep perft needs it.
 # If a step fails, the logs are kept, and the last line says where.
@@ -71,6 +72,16 @@ try {
         Write-Host "`n== blood $($step.Args) (exit $code)"
         Get-Content $step.Out, $step.Err | Write-Host
         if ($code -ne 0) { $failed += $step.Name }
+    }
+    if ($failed -notcontains 'build') {
+        $want = (Get-Content (Join-Path $root 'bench.txt') -TotalCount 1).Trim()
+        $report = & (Join-Path $root 'bloodchess.exe') bench
+        $got = "$($report | Select-Object -First 1)" -replace '^Nodes searched\s*:\s*', ''
+        Write-Host "`n== bloodchess bench: $got nodes, bench.txt says $want"
+        if ($got -ne $want) {
+            Write-Host 'The search or evaluation behaves differently. If that is intended, put the new number in bench.txt.'
+            $failed += 'bench'
+        }
     }
     $passed = -not $failed
 } finally {

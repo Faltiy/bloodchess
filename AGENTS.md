@@ -29,6 +29,8 @@ Club-level UCI chess engine written from scratch in **Blood** (`v0.0.27`).
 - Benchmarks are `pub fn bench_*(mut b: std.perf.Bencher) -> u64` in `src/benches.blood`, with no `needs`, `fails`, `requires` or type parameters. Run them with `blood bench`.
 - Measure a search or evaluation change with `python scripts/match.py NEW.exe OLD.exe --nodes 10000`, and log the result, good or bad, in section 7.1 of `docs/writeup.md`. New evaluation terms must also follow section 4.5.
 
+- `bloodchess bench` must print the node count in `bench.txt`; the gate and CI check it. A refactor or speedup keeps the number. A change to the search or evaluation moves it: put the new number in `bench.txt` in the same commit. After merging `main` into such a branch, run `bench` again instead of picking a side.
+
 ## Style
 - `blood-lint.json` turns off `unwired_export`, because a few tested functions wait for later issues: null moves (#48), the pawn hash, `movegen.is_legal` (#74). Turn it on now and then to look for dead code.
 - Prefer plain magic bitboards over `pdep`/`pext`.
@@ -42,6 +44,7 @@ blood check
 blood lint
 blood build main -o bloodchess.exe
 ```
+Then it compares `bloodchess.exe bench` with `bench.txt`.
 After changing `src/link.blood`, `src/main.blood` or how a search stops, also run `python scripts/shutdown_test.py` on the built engine. CI runs it on Linux.
 
 `ENGINE_VERSION` in `src/main.blood` is the only place the version is written. Read it elsewhere with `bloodchess.exe --version`.
