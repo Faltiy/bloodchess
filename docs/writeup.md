@@ -79,7 +79,8 @@ flowchart LR
 | `src/score.blood` | Score limits, mate distances, UCI score text | Overflow checks stay on |
 | `src/tt.blood` | Transposition table: 16-byte entries, one per slot, any size from 1 to 1024 MB | `std.u64.mul_hi` indexing (no `%`) |
 | `src/eval.blood` | Material and piece-square bonuses (tapering is BC-054) | Pure `Copy` arithmetic |
-| `src/search.blood` | Iterative deepening, alpha-beta, quiescence search, move ordering | `needs { std.sys.Clock, Control }`, so tests can fake time and `stop` |
+| `src/ordering.blood` | Which moves to try first: MVV-LVA, killers, countermoves, history | Scores bounded by construction, so no overflow |
+| `src/search.blood` | Iterative deepening, alpha-beta, quiescence search | `needs { std.sys.Clock, Control }`, so tests can fake time and `stop` |
 | `src/san.blood` | Moves in algebraic notation (`Nxf7+`), written strictly and read forgivingly | Not on a hot path; no UCI command uses it |
 | `src/epd.blood` | EPD test positions: `bm`, `am`, `id`, `ce`, and `c0` point lists | Parses text; reading the file is up to the caller |
 | `src/uci.blood` | UCI commands, options, output and time per move | `needs { std.sys.Stdio, std.sys.Clock }` |
