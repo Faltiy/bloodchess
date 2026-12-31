@@ -236,10 +236,10 @@ priv fn Searcher.enter(mut s: Searcher, ply: u64) needs { std.sys.Clock, Control
     }
 }
 
-/// Whether the position is a draw by rule. Only for positions after the root, which is
+/// Whether the position is a draw by rule or known to be one. Only for positions after the root, which is
 /// searched for a move even if the game could be called a draw.
 priv fn Searcher.is_draw(mut s: Searcher, mut b: board.Board, ply: u64) -> bool {
-    if rules.is_insufficient_material(b) || rules.is_repetition(b, ply) { return true }
+    if rules.is_insufficient_material(b) || rules.is_wrong_bishop_draw(b) || rules.is_repetition(b, ply) { return true }
     // Mate on the hundredth ply still counts, and the search below will find it.
     let expired = b.halfmove_clock >= 100 && (!b.in_check(b.side) || movegen.has_legal_move(b))
     if expired { s.clock_draws += 1 }

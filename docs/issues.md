@@ -3,7 +3,7 @@
 > **Status:** Living backlog v0.4 (full overlap audit + missed gaps added)  
 > **Repository:** `Faltiy/bloodchess` (private)  
 > **Language:** Blood `v0.0.27` (pre-alpha; Windows `x86_64-pc-windows-msvc` is experimental)  
-> **Total Tracked Issues:** 162 (`BC-001` through `BC-162`)  
+> **Total Tracked Issues:** 165 (`BC-001` through `BC-165`)  
 > **Last Updated:** 2026-12-31
 
 This document captures every engineering issue required to take `bloodchess` from its current Milestone 0 scaffold (`src/main.blood` stub) to a verified, rock-solid, club-level UCI chess engine — plus polish and v2 stretch goals. It is structured so each issue can be promoted directly into a GitHub Issue on `Faltiy/bloodchess` once reviewed.
@@ -58,6 +58,7 @@ flowchart LR
 | **Missed-Gap Audit Additions** | `BC-120` – `BC-141` | 22 | Legal EP Zobrist, Windows 1 MB stack guard, `searchmoves`, `setoption` compliance, abort safety, `qsearch` TT, PV safety/bounds, halfmove/castling, mate stop, delta pruning, history aging, EPD/SAN, `i16` clamping, signals, versioning, outposts/trapped pieces, TC rollover, bench hygiene, `excluded_move` TT guard, Blood upgrade policy, licensing |
 | **Neural Net Training** | `BC-142` – `BC-154` | 13 | Soft node limit, viriformat files, label quality, data generation runs, dataset checks, bullet trainer, weight loading, exactness tests, accumulators, net 1, net testing rules, score scale, later nets |
 | **Evaluation Research Gaps** | `BC-155` – `BC-162` | 8 | 50-move scores in the table, one adjusted evaluation, color-symmetric search, material scaling, evaluation doubt, optimism, false mates, evaluation error report |
+| **Where Stockfish Is Weak** | `BC-163` – `BC-165` | 3 | Mates and zugzwangs hidden by pruning, blocked positions and fortresses, real rating and distance to Stockfish |
 
 ---
 
@@ -1957,6 +1958,49 @@ Lessons from reading how current top engines turn a raw evaluation into the scor
 - **Acceptance Criteria:**
   - One command writes the same report twice for the same engine and positions.
   - The baseline and the three worst groups are recorded in `docs/writeup.md`.
+
+---
+
+## Where Stockfish Is Weak (`BC-163`–`BC-165`)
+
+Problems that Stockfish's own developers and users report, where a different engine could do better.
+
+### BC-163 — Keep solving the short mates and zugzwangs that pruning hides (`src/search_tests.blood` + `scripts/`) (#209)
+- **Priority:** `P2` | **Labels:** `testing`, `search` | **Depends on:** BC-048 (#48), BC-050 (#50), BC-161 (#194)
+- **Scope:**
+  - Stockfish's developers say null move and futility pruning can hide mates as short as two moves for well over 1M nodes ([Stockfish #7442](https://github.com/official-stockfish/Stockfish/pull/7442)). Our own first late move pruning had the same fault: it dropped the mating check in Morphy's mate in two.
+  - Keep a set of such positions, plus mutual zugzwangs, and record the nodes each needs. Start with:
+    - `8/7p/7R/3p1N2/3P2pN/4p1P1/3pPppk/3Kbr2 b - - 0 1`, mate in 2. That page reports about 1.8M nodes for Stockfish. We first announce it after about 1,500.
+    - `6R1/7p/5K2/7p/7k/7p/7P/8 b - - 1 1`
+    - `8/8/3B4/KN4R1/4k1B1/1P6/8/8 w - - 0 1`
+    - `8/8/p1p5/1p5p/1P5p/8/PPP2K1p/4R1rk w - - 0 1`, where only `e1f1` wins.
+  - Different from BC-161, which looks for mates that are **not** real.
+- **Acceptance Criteria:**
+  - One command prints nodes to solution for every position. The numbers are fixed for a given build.
+  - A pruning change that makes a position unsolvable within its limit fails the check.
+
+### BC-164 — Recognize blocked positions and fortresses (`src/eval.blood`) (#210)
+- **Priority:** `P2` | **Labels:** `eval`, `search` | **Depends on:** BC-088 (#88), BC-162 (#195)
+- **Scope:**
+  - Blocked positions and fortresses are a known weak spot of engines, Stockfish included: they report a winning score that never becomes a win.
+  - Collect positions whose result is certain, from tablebases or a proof, not from an engine's opinion. Include near misses that look blocked but are won.
+  - First idea: when every pawn is blocked and no pawn can be captured or attacked, move the score towards a draw. Second idea: notice that the score has not moved over many depths.
+  - The simple 50-move damping in BC-085 (#85) was measured and rejected, so do not repeat it.
+- **Acceptance Criteria:**
+  - Fewer certain draws are scored above 1.5 pawns, and no won position in the set drops below that.
+  - Kept only if it does not lose Elo in a match. The result is logged either way.
+
+### BC-165 — Measure our real rating and our distance to Stockfish (`scripts/`) (#211)
+- **Priority:** `P1` | **Labels:** `testing` | **Depends on:** BC-039 (#39), BC-057 (#57)
+- **Scope:**
+  - Every match so far is against our own older builds, so nobody knows our real rating or our distance to Stockfish.
+  - Play a few engines with known CCRL ratings, from about 2000 to 3000, and estimate our rating with an error margin.
+  - Play Stockfish with reduced nodes and find the handicap at which we score 50%. Repeat after each large change: the shrinking handicap is the progress measure.
+  - `scripts/match.py` needs `d` and `perft` from both engines for the rules. Either take the rules only from our engine, or use FastChess.
+  - Save the lost games. They show where to look next.
+- **Acceptance Criteria:**
+  - One command gives a rating with a margin and the current Stockfish handicap.
+  - Both are logged in `docs/writeup.md` with versions, time control and hardware.
 
 ---
 

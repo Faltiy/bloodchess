@@ -64,3 +64,31 @@ pub fn is_insufficient_material(b: board.Board) -> bool {
     if knights != 0 { return bishops == 0 && knights.popcount() == 1 }
     bishops & bitboard.DARK_SQUARES == 0 || bishops & bitboard.LIGHT_SQUARES == 0
 }
+
+/// Whether a lone king holds the draw against a bishop that cannot reach the corner where the
+/// pawns promote. All pawns must be on that one edge file, and any number of bishops on the
+/// wrong color. Once the king is in the corner or beside it, nothing can drive it out: the
+/// bishop never attacks the corner itself, and the squares around it all touch each other, so
+/// the other king cannot step in.
+///
+/// False does not mean that the position is won. Unlike the rules above, this does not end a game.
+pub fn is_wrong_bishop_draw(b: board.Board) -> bool {
+    for weak in [Color.White, Color.Black] {
+        let king = b.pieces_of(weak, PieceType.King)
+        if b.color_mask(weak) != king { continue }
+        let strong = weak.flip()
+        let pawns = b.pieces_of(strong, PieceType.Pawn)
+        let bishops = b.pieces_of(strong, PieceType.Bishop)
+        let strong_king = b.pieces_of(strong, PieceType.King)
+        if pawns == 0 || b.color_mask(strong) != pawns | bishops | strong_king { return false }
+        let file = bitboard.lsb(pawns).file()
+        if file != 0 && file != 7 || pawns & ~(FILE_A << file) != 0 { return false }
+        let corner = Square.new(file, if strong == Color.White { 7 } else { 0 })
+        let color = if bitboard.has(bitboard.DARK_SQUARES, corner) { bitboard.DARK_SQUARES } else { bitboard.LIGHT_SQUARES }
+        let refuge = attacks.king(corner) | bitboard.of(corner)
+        return bishops & color == 0 && king & refuge != 0
+    }
+    false
+}
+
+priv const FILE_A: u64 = 0x0101_0101_0101_0101
