@@ -81,7 +81,7 @@ flowchart LR
 | `src/eval.blood` | Material, piece-square bonuses, mobility and passed pawns, tapered from middlegame to endgame | Pure `Copy` arithmetic |
 | `src/see.blood` | What a series of captures on one square wins or loses | Fixed-size array, no heap |
 | `src/ordering.blood` | Which moves to try first: MVV-LVA, killers, countermoves, history, losing captures | Scores bounded by construction, so no overflow |
-| `src/search.blood` | Iterative deepening, alpha-beta, quiescence search | `needs { std.sys.Clock, Control }`, so tests can fake time and `stop` |
+| `src/search.blood` | Iterative deepening, principal variation search, quiescence search | `needs { std.sys.Clock, Control }`, so tests can fake time and `stop` |
 | `src/bench.blood` | The `bench` command: 24 fixed positions and the node count that `bench.txt` records | Same count on every run and machine |
 | `src/san.blood` | Moves in algebraic notation (`Nxf7+`), written strictly and read forgivingly | Not on a hot path; no UCI command uses it |
 | `src/epd.blood` | EPD test positions: `bm`, `am`, `id`, `ce`, and `c0` point lists | Parses text; reading the file is up to the caller |
@@ -277,3 +277,5 @@ One row per tested change, rejected ones included. All matches use `scripts/matc
 | 2026-12-31 | Only the second half of that: losing captures last | Skipping them in quiescence search alone | 10,000 nodes | 444 | 187 / 81 / 176 | +9 ± 24 | Undecided | Default seed. Stopped after 3.5 minutes. Kept, since it does no harm. |
 | 2026-12-31 | Both halves again, allowing for speed | The search with legal moves only | 10,000 nodes, 12,500 for the old build | 654 | 313 / 113 / 228 | +45 ± 23 | Accepted | Default seed. |
 | 2026-12-31 | Passed pawns, by rank and halved when blocked (BC-055) | Mobility, move ordering and capture evaluation | 5,000 nodes, 5,250 for the old build | 1,614 | 711 / 282 / 621 | +19 ± 14 | Accepted | Seed 5. About 5% more CPU time per node (median of 16 alternating runs from 0.86 to 1.25 times, other programs running). |
+| 2026-12-31 | Principal variation search, first version (BC-046) | Full windows for every move | 10,000 nodes | 934 | 353 / 173 / 408 | -20 ± 18 | Rejected | Default seed. When the search was stopped while re-searching a root move that had just beaten the best one, it forgot that move. Fixed-depth tests cannot show this. |
+| 2026-12-31 | The same, but such a move is played (BC-046) | Full windows for every move | 10,000 nodes | 1,202 | 538 / 212 / 452 | +25 ± 16 | Accepted | Default seed. Same scores at fixed depth, with 6% fewer nodes at depth 5 and 28% fewer at depth 8. No loss of speed seen: 1.05 times the nodes per second (median of 16 alternating runs from 0.82 to 1.31, other programs running). |
