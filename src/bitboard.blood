@@ -1,0 +1,76 @@
+// Bitboard masks, shifts and iteration. Bit `i` is the square with index `i` (A1 = 0, H8 = 63).
+// Count and test bits with `std.u64` directly: `popcount`, `trailing_zeros`, `bit`.
+
+namespace bitboard
+
+pub const FILE_A: u64 = 0x0101_0101_0101_0101
+pub const FILE_B: u64 = 0x0202_0202_0202_0202
+pub const FILE_C: u64 = 0x0404_0404_0404_0404
+pub const FILE_D: u64 = 0x0808_0808_0808_0808
+pub const FILE_E: u64 = 0x1010_1010_1010_1010
+pub const FILE_F: u64 = 0x2020_2020_2020_2020
+pub const FILE_G: u64 = 0x4040_4040_4040_4040
+pub const FILE_H: u64 = 0x8080_8080_8080_8080
+
+pub const RANK_1: u64 = 0x0000_0000_0000_00FF
+pub const RANK_2: u64 = 0x0000_0000_0000_FF00
+pub const RANK_3: u64 = 0x0000_0000_00FF_0000
+pub const RANK_4: u64 = 0x0000_0000_FF00_0000
+pub const RANK_5: u64 = 0x0000_00FF_0000_0000
+pub const RANK_6: u64 = 0x0000_FF00_0000_0000
+pub const RANK_7: u64 = 0x00FF_0000_0000_0000
+pub const RANK_8: u64 = 0xFF00_0000_0000_0000
+
+pub const NOT_FILE_A: u64 = ~FILE_A
+pub const NOT_FILE_H: u64 = ~FILE_H
+pub const NOT_FILE_AB: u64 = ~(FILE_A | FILE_B)
+pub const NOT_FILE_GH: u64 = ~(FILE_G | FILE_H)
+
+/// A1 is a dark square.
+pub const DARK_SQUARES: u64 = 0xAA55_AA55_AA55_AA55
+pub const LIGHT_SQUARES: u64 = ~DARK_SQUARES
+
+pub fn of(s: Square) -> u64 requires !s.is_none() { 1 << s.index() }
+
+pub fn has(bb: u64, s: Square) -> bool requires !s.is_none() { bb.bit(s.index()) }
+
+/// The lowest square. Traps on an empty bitboard.
+pub fn lsb(bb: u64) -> Square requires bb != 0 { Square.from_index(bb.trailing_zeros()) }
+
+/// Removes and returns the lowest square. Traps on an empty bitboard, so loop on `bb != 0`.
+pub fn pop_lsb(mut bb: u64) -> Square requires bb != 0 {
+    let s = lsb(bb)
+    bb = std.u64.clear_lowest(bb)
+    s
+}
+
+// Shifts move every square one step. North is toward rank 8 and east toward the h-file.
+// Squares that would leave the board disappear; none wrap to the opposite file.
+
+pub fn north(bb: u64) -> u64 { bb << 8 }
+
+pub fn south(bb: u64) -> u64 { bb >> 8 }
+
+pub fn east(bb: u64) -> u64 { (bb & NOT_FILE_H) << 1 }
+
+pub fn west(bb: u64) -> u64 { (bb & NOT_FILE_A) >> 1 }
+
+pub fn north_east(bb: u64) -> u64 { (bb & NOT_FILE_H) << 9 }
+
+pub fn north_west(bb: u64) -> u64 { (bb & NOT_FILE_A) << 7 }
+
+pub fn south_east(bb: u64) -> u64 { (bb & NOT_FILE_H) >> 7 }
+
+pub fn south_west(bb: u64) -> u64 { (bb & NOT_FILE_A) >> 9 }
+
+/// Eight lines of `1` and `.`, rank 8 first, for reading failed tests.
+pub fn to_str(bb: u64) -> str {
+    let out = ""
+    for row in 0..8 {
+        for file in 0..8 {
+            out.push(if has(bb, Square.new(file, 7 - row)) { "1" } else { "." })
+        }
+        out.push("\n")
+    }
+    out
+}

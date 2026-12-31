@@ -239,3 +239,62 @@ pub fn Move.to_uci(m: Move) -> str {
     }
     out
 }
+
+/// What `make_move` cannot recompute, saved so `unmake_move` can restore it.
+@derive(Copy)
+pub struct UndoInfo {
+    pub captured: Piece
+    pub castling: CastlingRights
+    pub ep_square: Square
+    pub halfmove_clock: u16
+    pub hash: u64
+}
+
+/// No legal position has more than 218 moves, so 256 slots never fill up.
+pub const MAX_MOVES: u64 = 256
+
+/// A fixed-size move list that never touches the heap. Not `Copy`, so its 512 bytes are not
+/// copied by accident: generators take `mut out: MoveList`.
+pub struct MoveList {
+    priv moves: [Move; 256]
+    priv count: u64
+}
+
+pub fn MoveList.new() -> MoveList { MoveList { moves: [MOVE_NONE; 256], count: 0 } }
+
+pub fn MoveList.len(l: MoveList) -> u64 { l.count }
+
+pub fn MoveList.is_empty(l: MoveList) -> bool { l.count == 0 }
+
+/// Traps if the list is full.
+pub fn MoveList.push(mut l: MoveList, m: Move) {
+    l.moves[l.count] = m
+    l.count += 1
+}
+
+pub fn MoveList.at(l: MoveList, i: u64) -> Move requires i < l.count { l.moves[i] }
+
+pub fn MoveList.swap(mut l: MoveList, i: u64, j: u64) requires i < l.count && j < l.count {
+    let m = l.moves[i]
+    l.moves[i] = l.moves[j]
+    l.moves[j] = m
+}
+
+pub fn MoveList.clear(mut l: MoveList) { l.count = 0 }
+
+/// Ordering scores for a `MoveList`, matched by index. Kept apart so that callers which do not
+/// sort, such as perft, do not pay for them.
+pub struct MoveScores { priv scores: [i32; 256] }
+
+pub fn MoveScores.new() -> MoveScores { MoveScores { scores: [0; 256] } }
+
+pub fn MoveScores.at(s: MoveScores, i: u64) -> i32 { s.scores[i] }
+
+pub fn MoveScores.set(mut s: MoveScores, i: u64, score: i32) { s.scores[i] = score }
+
+/// Call together with `MoveList.swap`.
+pub fn MoveScores.swap(mut s: MoveScores, i: u64, j: u64) {
+    let score = s.scores[i]
+    s.scores[i] = s.scores[j]
+    s.scores[j] = score
+}

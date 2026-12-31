@@ -115,3 +115,39 @@ test "UCI text" {
     assert Move.promotion(sq("g2"), sq("h1"), PieceType.Bishop, true).to_uci() == "g2h1b"
     assert MOVE_NONE.to_uci() == "0000"
 }
+
+test "move list push, swap, clear and scores" {
+    let list = MoveList.new()
+    assert list.is_empty()
+    let a = Move.new(sq("e2"), sq("e4"), FLAG_DOUBLE_PUSH)
+    let b = Move.new(sq("g1"), sq("f3"), FLAG_QUIET)
+    list.push(a)
+    list.push(b)
+    let scores = MoveScores.new()
+    scores.set(1, -7)
+    list.swap(0, 1)
+    scores.swap(0, 1)
+    assert list.len() == 2 && list.at(0) == b && list.at(1) == a
+    assert scores.at(0) == -7 && scores.at(1) == 0
+    list.clear()
+    assert list.is_empty()
+}
+
+/// Fills, reads and swaps a whole list. The budget traps on any heap use.
+@budget(max_heap_allocs: 0, max_buffer_copies: 0)
+priv fn fill_move_list() -> u64 {
+    let list = MoveList.new()
+    let scores = MoveScores.new()
+    for i in 0..MAX_MOVES {
+        list.push(Move.new(Square.from_index(i & 63), Square.from_index(i >> 2), FLAG_QUIET))
+        scores.set(i, i.to_i32())
+    }
+    list.swap(0, MAX_MOVES - 1)
+    scores.swap(0, MAX_MOVES - 1)
+    let undo = UndoInfo {
+        captured: NO_PIECE, castling: ALL_CASTLING, ep_square: NO_SQUARE, halfmove_clock: 0, hash: 0
+    }
+    list.len() + scores.at(0).to_u64() + undo.captured.index()
+}
+
+test "a full move list uses no heap" { assert fill_move_list() == 256 + 255 + 12 }
