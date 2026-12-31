@@ -7,7 +7,7 @@ priv fn outcome_of(fen: str) -> Outcome fails { board.FenError } {
 
 priv fn play(mut b: board.Board, moves: str) fails { movegen.MoveError } {
     for text in moves.split(" ") {
-        let m = movegen.parse_uci(mut b, text)?
+        let m = movegen.parse_uci(b, text)?
         b.make_move(m)
     }
 }

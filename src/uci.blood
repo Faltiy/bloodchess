@@ -120,7 +120,7 @@ priv fn Session.set_position(mut s: Session, words: Vec<str>) -> Option<str> {
         _ => { return .None }
     }
     for i in moves_at + 1..words.len() {
-        match try movegen.parse_uci(mut s.board, words[i]) {
+        match try movegen.parse_uci(s.board, words[i]) {
             .Ok(m) => {
                 s.board.make_move(m)
                 s.board.compact_history()
@@ -270,7 +270,7 @@ priv fn Session.go(mut s: Session, words: Vec<str>, link: Link) needs { std.sys.
     let go = parse_go(words, s.board.side, s.overhead_ms)
     s.searcher.only.clear()
     for text in go.searchmoves {
-        match try movegen.parse_uci(mut s.board, text) {
+        match try movegen.parse_uci(s.board, text) {
             .Ok(m) => { if !s.searcher.only.contains(m) { s.searcher.only.push(m) } }
             .Err(_) => {}
         }
