@@ -1,0 +1,65 @@
+# Training plan
+
+**Decision:** the engine learns its evaluation from its own games. We start with a small neural net (NNUE), trained on the dev PC with [bullet](https://github.com/jw1912/bullet) and run by our own Blood code. No outside games, scores or weights are used (BC-101, #101).
+
+Search is not trained. It stays hand-written, and its margins are tuned later by playing games (BC-090, #90).
+
+## The loop
+
+1. **Play.** The engine plays itself at 5,000 nodes per move from random openings, saving each move, its score and the game result.
+2. **Check.** Every file is replayed and summarized before use.
+3. **Train.** bullet fits the net to a mix of search score and game result, on the GPU.
+4. **Test.** The new net plays the old one. Only a win in games counts, not a lower loss.
+5. **Repeat** with the better net playing the games.
+
+## Order of work
+
+| Step | Issues | Done when |
+|---|---|---|
+| 1. Finish the core search | #43, #44, #129, #46, #48, #51 | 5,000 nodes gives useful depth (#161) |
+| 2. Be able to measure strength | #39, #57, #72, #169 | One command tests two versions |
+| 3. Tapered evaluation, the first teacher | #54 | It beats the current evaluation |
+| 4. Make data | #159, #160, #91, #162, #163 | 20 to 50 million checked positions |
+| 5. Trainer | #164 | It trains on a small file |
+| 6. Run nets in Blood | #165, #92, #166, #167 | Exact match with the trainer |
+| 7. Net 1 | #168 | It beats the tapered evaluation |
+| 8. Improve | #170, #171 | Each round wins its test |
+
+Steps 5 and 6 need only a small test file, so they can run alongside steps 1 to 4. The specification in BC-092 (#92) comes before the code in BC-066 (#66), although the backlog lists them the other way round.
+
+**Why step 1 is first.** On 2026-12-30 (`4000e37`), over 180 positions, 5,000 nodes reached a median depth of only 3, and 41 positions got no further than depth 2. A net trained on that would learn from weak answers.
+
+## Net 1
+
+| | Choice | Reason |
+|---|---|---|
+| Shape | `(768 -> 128)x2 -> 1`, SCReLU | bullet's own starting point. Bigger designs need more data |
+| Numbers | `i16`, QA 255, QB 64, SCALE 400 | bullet's `simple` example, and its products fit `i16` |
+| Size | 98,689 weights, about 193 KB | Close to a `const` array Blood is known to compile |
+| Final sum | `i64` | `i32` can overflow after scaling, and Blood traps on that |
+| Data file | viriformat | bullet reads it directly, at 4 bytes per move |
+| Held back | 5% of games | Splitting by position would leak near-copies |
+
+A Blood prototype of the SIMD output layer (`std.simd.i16x16`) matched plain code on 2,000 random inputs and on the worst case. Its speed has not been measured.
+
+## Hardware and time
+
+Dev PC: Ryzen 5 5600X (6 cores), RTX 3060 12 GB, 32 GB RAM, about 960 GB free disk.
+
+- **Data:** 5,000 nodes took a median of 2.7 ms with 3 processes. Five processes would then make about 1,800 positions per second. If half survive filtering, 50 million take roughly 15 hours. This is an estimate until #162 measures it, and stronger pruning or slower evaluation will change it.
+- **Disk:** about 4 bytes per move, so 100 million moves is about 0.4 GB.
+- **Training:** unknown until #164 measures it.
+- **Still to install:** Rust and the NVIDIA CUDA Toolkit.
+
+## Why not something else
+
+- **Hand-tuning the classical evaluation (Texel, #63):** useful only if the net fails. The new terms in #55, #106, #107, #115 and #136 would mostly be replaced by net 1.
+- **Stockfish's trainer (`nnue-pytorch`):** GPL-3.0, a 30 to 60 GB container, and built around far larger nets and datasets.
+- **AlphaZero-style learning with tree search:** needs far more games and GPU time than one PC has, and a different search.
+- **Public Stockfish or Lc0 data:** a faster start, but it breaks the own-data rule in #101.
+
+## Net log
+
+| Net | Date | Dataset | Settings | Loss | Fixed-node result | `8+0.08` result | Speed | Accepted |
+|---|---|---|---|---|---|---|---|---|
+| Classical baseline | — | — | — | — | — | — | — | — |

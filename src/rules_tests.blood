@@ -18,6 +18,26 @@ test "mate, stalemate and an ongoing game" {
     assert outcome(mut board.Board.startpos()) == Outcome.Ongoing
 }
 
+test "a promotion can mate by uncovering a rook, or stalemate" {
+    // The knight on g8 gives no check itself: the rook on b7 does, once the pawn is gone.
+    let mate = board.Board.from_fen("7r/1R4Pk/8/5K2/2B5/8/8/8 w - - 12 60")?
+    play(mut mate, "g7g8n")?
+    assert mate.halfmove_clock == 0 && outcome(mut mate) == Outcome.Checkmate
+    let stuck = "8/5P1k/5K2/8/8/8/8/8 w - - 0 1"
+    let queen = board.Board.from_fen(stuck)?
+    play(mut queen, "f7f8q")?
+    assert outcome(mut queen) == Outcome.Stalemate
+    let rook = board.Board.from_fen(stuck)?
+    play(mut rook, "f7f8r")?
+    assert outcome(mut rook) == Outcome.Ongoing
+}
+
+test "castling does not restart the 50-move clock" {
+    let b = board.Board.from_fen("4k3/8/8/8/8/8/8/R3K2R w KQ - 99 90")?
+    play(mut b, "e1c1")?
+    assert outcome(mut b) == Outcome.FiftyMoves
+}
+
 test "the 50-move rule starts at 100 plies and yields to mate" {
     assert outcome_of("4k3/8/8/8/8/8/8/R3K3 w - - 99 90")? == Outcome.Ongoing
     assert outcome_of("4k3/8/8/8/8/8/8/R3K3 w - - 100 90")? == Outcome.FiftyMoves

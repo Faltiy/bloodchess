@@ -1,6 +1,7 @@
 # Runs the full verification gate: check, lint, test and build, all at once.
 # Usage: powershell -ExecutionPolicy Bypass -File scripts/verify.ps1 [-Slow]
 # Tests tagged `slow` run only with -Slow, which optimizes the tests: deep perft needs it.
+# If a step fails, the logs are kept, and the last line says where.
 #
 # Clang does not always find the MSVC libraries by itself (the link step then
 # fails with "could not open 'msvcrt.lib'"). When VCToolsInstallDir is unset,
@@ -51,9 +52,10 @@ $steps = @(
     @{ Name = 'build'; Args = 'build main -o bloodchess.exe' }
 )
 
-$logs = Join-Path ([IO.Path]::GetTempPath()) "bloodchess-verify-$PID"
+$logs = Join-Path ([IO.Path]::GetTempPath()) "bloodchess-verify-$(Get-Date -Format yyyyMMdd-HHmmss)-$PID"
 New-Item -ItemType Directory -Path $logs | Out-Null
 $failed = @()
+$passed = $false
 try {
     foreach ($step in $steps) {
         $step.Out = Join-Path $logs "$($step.Name).out"
@@ -70,12 +72,13 @@ try {
         Get-Content $step.Out, $step.Err | Write-Host
         if ($code -ne 0) { $failed += $step.Name }
     }
+    $passed = -not $failed
 } finally {
-    Remove-Item -Recurse -Force $logs
+    if ($passed) { Remove-Item -Recurse -Force $logs }
 }
 
 if ($failed) {
-    Write-Host "`nFAILED: $($failed -join ', ')"
+    Write-Host "`nFAILED: $($failed -join ', '). Logs kept in $logs"
     exit 1
 }
 Write-Host "`nAll checks passed."

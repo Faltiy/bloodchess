@@ -38,6 +38,9 @@ test "en passant removes the pawn beside, for both colors" {
         "4k3/8/3P4/8/8/8/8/4K3 b - - 0 5")?
     check_move("4k3/8/8/8/3Pp3/8/8/4K3 b - d3 0 5", mv("e4", "d3", FLAG_EN_PASSANT),
         "4k3/8/8/8/8/3p4/8/4K3 w - - 0 6")?
+    // The clock restarts whatever it was, as after any capture.
+    check_move("4k3/8/8/3pP3/8/8/8/4K3 w - d6 7 5", mv("e5", "d6", FLAG_EN_PASSANT),
+        "4k3/8/3P4/8/8/8/8/4K3 b - - 0 5")?
 }
 
 test "castling moves the rook, all four ways" {
