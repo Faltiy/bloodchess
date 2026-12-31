@@ -87,6 +87,8 @@ pub struct Searcher {
     /// and the score it reaches at least. Otherwise `MOVE_NONE`.
     priv rising: Move
     priv rising_score: i32
+    /// While a null move cutoff is being confirmed. See `pass`.
+    priv verifying: bool
     /// Cutoffs in `negamax`, and how many of them the first legal move caused.
     priv cutoffs: u64
     priv first_cutoffs: u64
@@ -123,6 +125,7 @@ pub fn Searcher.new(hash_mb: u64) -> Searcher {
         root_score: score.DRAW
         rising: MOVE_NONE
         rising_score: score.DRAW
+        verifying: false
         cutoffs: 0
         first_cutoffs: 0
         played: Vec.filled(score.MAX_PLY, MOVE_NONE)
@@ -152,6 +155,7 @@ needs { std.sys.Clock, Control } {
     s.stopped = false
     s.line.clear()
     s.rising = MOVE_NONE
+    s.verifying = false
     s.cutoffs = 0
     s.first_cutoffs = 0
     s.table.new_search()
@@ -258,9 +262,21 @@ needs { std.sys.Clock, Control } {
     // The last depth's best line is a better guide at the root than the table.
     if ply == 0 { hint = s.line[0] }
 
+    let checked = b.in_check(b.side)
+    if !is_pv && !checked && !s.verifying && !score.is_mate(beta) {
+        let static_eval = eval.evaluate(b)
+        // So far ahead that a few more plies are unlikely to lose it all.
+        if depth <= MAX_STANDING_DEPTH && static_eval - STANDING_MARGIN * depth.to_i32() >= beta { return static_eval }
+        if depth >= MIN_NULL_DEPTH && static_eval >= beta && may_pass(s, b, ply) {
+            let value = pass(mut s, mut b, depth, ply, beta, static_eval)
+            if s.stopped { return 0 }
+            if value >= beta { return value }
+        }
+    }
+
     s.moves[ply].clear()
     movegen.legal(b, mut s.moves[ply])
-    if s.moves[ply].is_empty() { return if b.in_check(b.side) { score.mated_at(ply) } else { score.DRAW } }
+    if s.moves[ply].is_empty() { return if checked { score.mated_at(ply) } else { score.DRAW } }
     s.rate_moves(b, ply, hint)
 
     let best = -score.INF
@@ -319,6 +335,42 @@ needs { std.sys.Clock, Control } {
         }
     }
     best
+}
+
+// Reverse futility pruning: centipawns per ply that the side to move must be ahead of beta.
+priv const MAX_STANDING_DEPTH: u64 = 6
+priv const STANDING_MARGIN: i32 = 80
+
+priv const MIN_NULL_DEPTH: u64 = 3
+/// From this depth on, a cutoff by passing must be confirmed by a search without passing.
+priv const VERIFIED_DEPTH: u64 = 12
+
+/// Whether passing here can tell anything. Not twice in a row, which would only search the same
+/// position again. Not with only king and pawns: there, having to move is often what loses.
+priv fn may_pass(s: Searcher, b: board.Board, ply: u64) -> bool {
+    if s.last_move(ply).is_none() { return false }
+    let us = b.side
+    b.color_mask(us) & ~(b.pieces_of(us, PieceType.Pawn) | b.pieces_of(us, PieceType.King)) != 0
+}
+
+/// Null move pruning: lets the opponent move twice and searches less deep. If that still scores
+/// at least `beta`, a real move would too. Otherwise the result is below `beta` and says nothing.
+priv fn pass(mut s: Searcher, mut b: board.Board, depth: u64, ply: u64, beta: i32, static_eval: i32) -> i32
+needs { std.sys.Clock, Control } {
+    let extra = std.num.min((static_eval - beta) / 200, 3).to_u64()
+    let left = depth.saturating_sub(4 + depth / 4 + extra)
+    s.played[ply] = MOVE_NONE
+    b.make_null_move()
+    let value = -negamax(mut s, mut b, left, ply + 1, -beta, -beta + 1, false)
+    b.unmake_null_move()
+    if s.stopped || value < beta { return value }
+    // A mate found after passing is not proven with a real move.
+    if score.is_mate(value) { value = beta }
+    if depth < VERIFIED_DEPTH { return value }
+    s.verifying = true
+    let confirmed = negamax(mut s, mut b, left, ply, beta - 1, beta, false)
+    s.verifying = false
+    if confirmed >= beta { value } else { confirmed }
 }
 
 /// The table does not know how close the 50-move rule is, so from here on its scores are not
