@@ -82,6 +82,8 @@ test "draws by the 50-move rule are forgotten once the clock is lower" {
         for placement in ["7k/8/5K2/8/8/8/8/Q7", "7k/8/5K2/8/8/8/8/R7"] {
             for clock in [0u64, 97, 98, 99] {
                 let s = Searcher.new(1)
+                // Reductions may find the mate a depth later.
+                s.trust_order = false
                 let late = board.Board.from_fen("$placement w - - $clock 100")?
                 s.run(mut late, Limits { depth: 6 })
                 for depth in 3..=5 {
@@ -100,6 +102,7 @@ needs { std.sys.Clock, Control } fails { board.FenError } {
     let b = board.Board.from_fen(fen)?
     let s = Searcher.new(1)
     s.reuse_scores = false
+    s.trust_order = false
     s.run(mut b, Limits { depth }).score
 }
 
@@ -107,8 +110,8 @@ needs { std.sys.Clock, Control } fails { board.FenError } {
 // cannot see if the search adds it. Repeat it with every option that shifts scores, such as
 // contempt, set to something other than 0: at 0 a wrong sign makes no difference.
 //
-// Pruning that depends on the order of moves, such as late move reductions, has to be turned
-// off here as well.
+// Pruning that depends on the order of moves, such as late move reductions, is turned off by
+// `trust_order`.
 priv const COLOR_FENS: [str; 10] = [
     STARTPOS,
     KIWIPETE,
@@ -165,6 +168,32 @@ test "passing proves no mate and leaves the board as it was" {
             s.played[0] = Move.new(Square.new(0, 0), Square.new(0, 1), 0)
             let value = pass(mut s, mut b, depth, 1, 100, 400)
             assert !score.is_mate(value) && !s.verifying && b.to_fen() == fen
+        }
+    }
+}
+
+test "late quiet moves are searched less deep, but never not at all" {
+    for depth in 0..score.MAX_PLY {
+        for tried in 0..256 {
+            for rating in [-16_384i32, 0, 16_384] {
+                let less = reduction(depth, tried, rating, false)
+                assert less == 0 || depth >= 3 && tried >= 3 && less <= depth - 2
+                assert reduction(depth, tried, rating, true) <= less
+                assert reduction(depth, tried, 16_384, false) <= less
+            }
+        }
+    }
+    assert reduction(8, 20, 0, false) >= 2
+}
+
+test "skipping quiet moves never invents a mate or stalemate" {
+    provide { std.sys.Clock.Fixed, Control.Quiet } {
+        // A queen down with nothing but quiet moves, so nearly all of them are skipped.
+        for fen in ["3qk3/8/8/8/8/8/PPP5/1K6 w - - 0 1", "1k6/ppp5/8/8/8/8/8/3QK3 b - - 0 1"] {
+            for depth in 1..=6 {
+                let found = solve(fen, depth)?
+                assert !found.best.is_none() && !score.is_mate(found.score) && found.score < -300
+            }
         }
     }
 }
@@ -313,6 +342,8 @@ test "the score always belongs to the move it is given with" {
         let last = Found { best: MOVE_NONE, score: 0, depth: 0, nodes: 0 }
         for nodes in 1..300 {
             let s = Searcher.new(1)
+            // With reductions, a move can look better at first and then turn out not to be.
+            s.trust_order = false
             let found = s.run(mut b, Limits { nodes })
             // Within one depth, another move only takes over by scoring more.
             if last.depth > 0 && found.depth == last.depth && found.best != last.best {
@@ -469,7 +500,7 @@ test "the first move tried causes most cutoffs" {
         ] {
             s.clear()
             let b = board.Board.from_fen(fen)?
-            let _ = s.run(mut b, Limits { depth: 4 })
+            let _ = s.run(mut b, Limits { depth: 6 })
             cutoffs += s.cutoffs
             first += s.first_cutoffs
         }
@@ -495,6 +526,7 @@ test "the deepest line fits on the stack" {
         let b = board.Board.from_fen(KIWIPETE)?
         // Without shortcuts, depth 127 dives straight to the last ply before anything else.
         s.verifying = true
+        s.trust_order = false
         let _ = negamax(mut s, mut b, score.MAX_PLY - 1, 0, -score.INF, score.INF, true)
         assert s.seldepth == score.MAX_PLY - 1 && b.to_fen() == KIWIPETE
     }

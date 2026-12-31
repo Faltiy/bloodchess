@@ -89,6 +89,9 @@ pub fn Ordering.rate(o: Ordering, b: board.Board, m: Move, ply: u64, hint: Move,
 /// lose material. The hinted move is not one: it earned its place.
 pub fn is_unproven(rating: i32) -> bool { rating >= TACTICAL && rating < HINT }
 
+/// Whether `rating` is that of a killer or countermove.
+pub fn is_refutation(rating: i32) -> bool { rating >= COUNTER && rating < TACTICAL }
+
 /// The new rating for such a move once it is known to lose material.
 pub fn demoted(rating: i32) -> i32 { rating - TACTICAL + LOSING }
 

@@ -71,6 +71,8 @@ pub struct Searcher {
     pub table: tt.Table
     /// Off only in tests: which stored scores get used depends on the order moves are searched in.
     priv reuse_scores: bool
+    /// Off only in tests: which moves come late also depends on that order.
+    priv trust_order: bool
     priv ordering: ordering.Ordering
     priv limits: Limits
     priv start_ns: u64
@@ -114,6 +116,7 @@ pub fn Searcher.new(hash_mb: u64) -> Searcher {
         only: []
         table: tt.Table.new(hash_mb)
         reuse_scores: true
+        trust_order: true
         ordering: ordering.Ordering.new()
         limits: Limits {}
         start_ns: 0
@@ -263,8 +266,13 @@ needs { std.sys.Clock, Control } {
     if ply == 0 { hint = s.line[0] }
 
     let checked = b.in_check(b.side)
+    // Whether late quiet moves may be skipped, and what the best of them could hope for.
+    let may_skip = false
+    let hope = score.INF
     if !is_pv && !checked && !s.verifying && !score.is_mate(beta) {
         let static_eval = eval.evaluate(b)
+        may_skip = depth <= MAX_SKIP_DEPTH && s.trust_order
+        hope = static_eval + HOPE_BASE + HOPE_MARGIN * depth.to_i32()
         // So far ahead that a few more plies are unlikely to lose it all.
         if depth <= MAX_STANDING_DEPTH && static_eval - STANDING_MARGIN * depth.to_i32() >= beta { return static_eval }
         if depth >= MIN_NULL_DEPTH && static_eval >= beta && may_pass(s, b, ply) {
@@ -289,12 +297,29 @@ needs { std.sys.Clock, Control } {
         s.played[ply] = m
         b.make_move(m)
         let first = best == -score.INF
+        // Near the leaves, a quiet move is not worth a look if the position is far too bad for
+        // it to help, or if many better-looking moves have failed. The first move is always
+        // searched, so skipping cannot make a position look like mate.
+        if may_skip && best > -score.MATE_BOUND && m.is_quiet()
+            && (hope <= alpha || i >= MANY_BASE + depth * depth) && !b.in_check(b.side) {
+            b.unmake_move(m)
+            if hope <= alpha && hope > best { best = hope }
+            continue
+        }
         // With good ordering the first move is usually the best one, and to show that the others
-        // are no better is quicker than to find out how good they are.
-        let value = if first || !is_pv {
+        // are no better is quicker than to find out how good they are. Quiet moves far down the
+        // list are not even searched to the full depth, unless that makes them look good.
+        let value = if first {
             -negamax(mut s, mut b, depth - 1, ply + 1, -beta, -low, is_pv)
         } else {
-            -negamax(mut s, mut b, depth - 1, ply + 1, -low - 1, -low, false)
+            let less = if checked || !s.trust_order || !m.is_quiet() || b.in_check(b.side) { 0 } else {
+                reduction(depth, i, s.scores[ply].at(i), is_pv)
+            }
+            let v = -negamax(mut s, mut b, depth - 1 - less, ply + 1, -low - 1, -low, false)
+            if less > 0 && v > low && !s.stopped {
+                v = -negamax(mut s, mut b, depth - 1, ply + 1, -low - 1, -low, false)
+            }
+            v
         }
         // This one is better after all, so its value matters.
         if !first && is_pv && !s.stopped && value > low && value < beta {
@@ -337,6 +362,36 @@ needs { std.sys.Clock, Control } {
     best
 }
 
+/// Late move reductions: plies to take off, by depth and by how many moves came before.
+priv const REDUCTIONS: [[u8; 64]; 64] = reduction_table()
+
+priv fn reduction_table() -> [[u8; 64]; 64] {
+    let t: [[u8; 64]; 64] = [[0; 64]; 64]
+    for depth in 1..64 {
+        for tried in 1..64 {
+            t[depth][tried] = (0.75 + std.f64.ln(depth.to_f64()) * std.f64.ln(tried.to_f64()) / 2.25).to_u8()
+        }
+    }
+    t
+}
+
+/// How much less deep to search a quiet move that was tried after `tried` others. `rating` is
+/// what `Ordering.rate` gave it. At least one ply is always left.
+priv fn reduction(depth: u64, tried: u64, rating: i32, is_pv: bool) -> u64 {
+    if depth < 3 || tried < 3 { return 0 }
+    let less = REDUCTIONS[std.num.min(depth, 63)][std.num.min(tried, 63)].to_i32()
+    if is_pv { less -= 1 }
+    // Killers and countermoves have refuted something similar. For the rest, history decides.
+    less -= if ordering.is_refutation(rating) { 1 } else { rating / 8_192 }
+    std.num.clamp(less, 0, depth.to_i32() - 2).to_u64()
+}
+
+// Futility pruning and late move pruning.
+priv const MAX_SKIP_DEPTH: u64 = 6
+priv const HOPE_BASE: i32 = 100
+priv const HOPE_MARGIN: i32 = 80
+priv const MANY_BASE: u64 = 4
+
 // Reverse futility pruning: centipawns per ply that the side to move must be ahead of beta.
 priv const MAX_STANDING_DEPTH: u64 = 6
 priv const STANDING_MARGIN: i32 = 80
@@ -358,7 +413,7 @@ priv fn may_pass(s: Searcher, b: board.Board, ply: u64) -> bool {
 priv fn pass(mut s: Searcher, mut b: board.Board, depth: u64, ply: u64, beta: i32, static_eval: i32) -> i32
 needs { std.sys.Clock, Control } {
     let extra = std.num.min((static_eval - beta) / 200, 3).to_u64()
-    let left = depth.saturating_sub(4 + depth / 4 + extra)
+    let left = depth.saturating_sub(3 + depth / 4 + extra)
     s.played[ply] = MOVE_NONE
     b.make_null_move()
     let value = -negamax(mut s, mut b, left, ply + 1, -beta, -beta + 1, false)
