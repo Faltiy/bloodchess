@@ -39,7 +39,7 @@ pub fn to_san(mut b: board.Board, m: Move) -> str requires !m.is_none() {
         }
     }
     b.make_move(m)
-    if b.in_check(b.side) { out.push(if movegen.has_legal_move(mut b) { "+" } else { "#" }) }
+    if b.in_check(b.side) { out.push(if movegen.has_legal_move(b) { "+" } else { "#" }) }
     b.unmake_move(m)
     out
 }
@@ -52,7 +52,7 @@ priv fn push_letter(mut out: str, kind: PieceType) requires kind != PieceType.No
 /// the rank, and both are needed only with three or more pieces of a kind.
 priv fn needed(mut b: board.Board, m: Move, kind: PieceType) -> (bool, bool) {
     let moves = MoveList.new()
-    movegen.legal(mut b, mut moves)
+    movegen.legal(b, mut moves)
     let rival = false
     let same_file = false
     let same_rank = false
@@ -107,7 +107,7 @@ pub fn parse_san(mut b: board.Board, text: str) -> Move fails { SanError } {
     }
 
     let moves = MoveList.new()
-    movegen.legal(mut b, mut moves)
+    movegen.legal(b, mut moves)
     let found = MOVE_NONE
     let promotes = false
     for i in 0..moves.len() {
@@ -155,7 +155,7 @@ priv fn letter_kind(s: str, i: u64) -> Option<PieceType> {
 
 priv fn castling(mut b: board.Board, flags: u16) -> Move fails { SanError } {
     let moves = MoveList.new()
-    movegen.legal(mut b, mut moves)
+    movegen.legal(b, mut moves)
     for i in 0..moves.len() { if moves.at(i).flags() == flags { return moves.at(i) } }
     fail .Illegal
 }

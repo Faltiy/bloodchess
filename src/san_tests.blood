@@ -4,7 +4,7 @@ namespace san
 priv fn san_of(fen: str, uci: str) -> str
 needs { std.test.Asserts } fails { board.FenError, movegen.MoveError } {
     let b = board.Board.from_fen(fen)?
-    let m = movegen.parse_uci(mut b, uci)?
+    let m = movegen.parse_uci(b, uci)?
     let text = to_san(mut b, m)
     assert b.to_fen() == fen
     text
@@ -22,7 +22,7 @@ priv fn read(fen: str, text: str) -> str fails { board.FenError } {
 /// Writes and reads back every legal move, down to `depth`.
 priv fn check_round_trip(mut b: board.Board, depth: u64) needs { std.test.Asserts } fails { SanError } {
     let moves = MoveList.new()
-    movegen.legal(mut b, mut moves)
+    movegen.legal(b, mut moves)
     for i in 0..moves.len() {
         let m = moves.at(i)
         let text = to_san(mut b, m)
