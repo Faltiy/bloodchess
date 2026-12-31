@@ -86,6 +86,59 @@ test "a full set of pieces is exactly the maximum phase" {
     assert pieces == MAX_PHASE
 }
 
+priv fn mobility_of(fen: str, color: Color) -> (i32, i32) fails { board.FenError } {
+    mobility(board.Board.from_fen(fen)?, color)
+}
+
+test "mobility counts the squares above or below the usual number" {
+    // A knight on d4 reaches 8 squares and one on a1 reaches 2, where 4 is usual.
+    assert mobility_of("4k3/8/8/8/3N4/8/8/4K3 w - - 0 1", Color.White)? == (16, 16)
+    assert mobility_of("4k3/8/8/8/8/8/8/N3K3 w - - 0 1", Color.White)? == (-8, -8)
+    // A rook on a1 has 7 squares up the file and b1, c1 and d1 before its own king.
+    assert mobility_of("4k3/8/8/8/8/8/8/R3K3 w - - 0 1", Color.White)? == (6, 12)
+    // The same for Black, and nothing for the side without pieces.
+    assert mobility_of("r3k3/8/8/8/8/8/8/4K3 w - - 0 1", Color.Black)? == (6, 12)
+    assert mobility_of("r3k3/8/8/8/8/8/8/4K3 w - - 0 1", Color.White)? == (0, 0)
+}
+
+test "squares that enemy pawns attack are not safe, but captures count" {
+    // The pawn on c7 attacks b6 and d6. The knight on c4 reaches both, and six other squares.
+    assert mobility_of("4k3/2p5/8/8/2N5/8/8/4K3 w - - 0 1", Color.White)? == (8, 8)
+    // A bishop on a1 behind a pawn on b2 cannot move; it can take an enemy pawn there.
+    assert mobility_of("4k3/8/8/8/8/8/1P6/B3K3 w - - 0 1", Color.White)? == (-30, -30)
+    assert mobility_of("4k3/8/8/8/8/8/1p6/B3K3 w - - 0 1", Color.White)? == (-25, -25)
+}
+
+test "skipping mobility never gives a wrong bound" (seed: u64, mut t: std.Tape) {
+    let b = board.Board.startpos()
+    for _ in 0..t.pick(60) {
+        let moves = MoveList.new()
+        movegen.legal(b, mut moves)
+        if moves.is_empty() { break }
+        b.make_move(moves.at(t.pick(moves.len())))
+    }
+    let exact = evaluate(b)
+    for step in 0..61i32 {
+        let alpha = exact - 300 + 10 * step
+        let beta = alpha + 1 + 10 * (step % 4)
+        let value = evaluate_within(b, alpha, beta)
+        if value >= beta {
+            assert value <= exact
+        } else if value <= alpha {
+            assert value >= exact
+        } else {
+            assert value == exact
+        }
+    }
+}
+
+test "mobility is limited" {
+    // Ten knights with 68 squares together, where 40 is usual: 28 more, at 4 each.
+    let b = board.Board.from_fen("7k/8/2N2N2/8/2NNNN2/2NNNN2/8/7K b - - 0 1")?
+    assert mobility(b, Color.White) == (112, 112)
+    assert mobility_score(b, MAX_PHASE) == -MAX_MOBILITY
+}
+
 @budget(max_heap_allocs: 0, max_buffer_copies: 0)
 priv fn evaluate_without_heap(b: board.Board) -> i32 { evaluate(b) }
 

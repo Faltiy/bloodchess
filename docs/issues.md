@@ -3,8 +3,8 @@
 > **Status:** Living backlog v0.4 (full overlap audit + missed gaps added)  
 > **Repository:** `Faltiy/bloodchess` (private)  
 > **Language:** Blood `v0.0.27` (pre-alpha; Windows `x86_64-pc-windows-msvc` is experimental)  
-> **Total Tracked Issues:** 154 (`BC-001` through `BC-154`)  
-> **Last Updated:** 2026-12-30
+> **Total Tracked Issues:** 162 (`BC-001` through `BC-162`)  
+> **Last Updated:** 2026-12-31
 
 This document captures every engineering issue required to take `bloodchess` from its current Milestone 0 scaffold (`src/main.blood` stub) to a verified, rock-solid, club-level UCI chess engine — plus polish and v2 stretch goals. It is structured so each issue can be promoted directly into a GitHub Issue on `Faltiy/bloodchess` once reviewed.
 
@@ -57,6 +57,7 @@ flowchart LR
 | **Top-Engine Specialty Study** | `BC-096` – `BC-119` | 24 | `Reckless`/`PlentyChess`/`Viridithas`/`Caissa`, `lc0`, `Komodo Dragon`, `Fruit`/`Texel`/`Crafty`, `Shredder`/`HIARCS`/`Fritz` — fail-soft, fractional depth, threat history, WDL contempt, Kaufman imbalances, eval trace, Texel holdout, endgame rules, low-node bench, search stats, UCI fuzz |
 | **Missed-Gap Audit Additions** | `BC-120` – `BC-141` | 22 | Legal EP Zobrist, Windows 1 MB stack guard, `searchmoves`, `setoption` compliance, abort safety, `qsearch` TT, PV safety/bounds, halfmove/castling, mate stop, delta pruning, history aging, EPD/SAN, `i16` clamping, signals, versioning, outposts/trapped pieces, TC rollover, bench hygiene, `excluded_move` TT guard, Blood upgrade policy, licensing |
 | **Neural Net Training** | `BC-142` – `BC-154` | 13 | Soft node limit, viriformat files, label quality, data generation runs, dataset checks, bullet trainer, weight loading, exactness tests, accumulators, net 1, net testing rules, score scale, later nets |
+| **Evaluation Research Gaps** | `BC-155` – `BC-162` | 8 | 50-move scores in the table, one adjusted evaluation, color-symmetric search, material scaling, evaluation doubt, optimism, false mates, evaluation error report |
 
 ---
 
@@ -1860,6 +1861,102 @@ The plan and its reasons are in [`training.md`](training.md). GitHub numbers dif
 - **Acceptance Criteria:**
   - At least two rounds finished and logged.
   - Each accepted change has its own test result.
+
+---
+
+## Evaluation Research Gaps (`BC-155`–`BC-162`)
+
+Lessons from reading how current top engines turn a raw evaluation into the score they search with, limited to what the issues above did not cover.
+
+### BC-155 — Do not reuse scores that were lowered by the 50-move rule (`src/search.blood` + `src/tt.blood`) (#188)
+- **Priority:** `P2` | **Labels:** `bug`, `search`, `tt` | **Depends on:** `BC-041`
+- **Scope:**
+  - The search ignores table scores once the clock reaches `NEAR_FIFTY` (80), but still **stores** scores found there. A later search of the same position with a lower clock then trusts a draw that no longer applies.
+  - Reproduced on 2026-12-31 (`522032f`): search `7k/8/5K2/8/8/8/8/Q7 w - - 98 100` to depth 6, then the same position with clock 0 to depth 3, without `ucinewgame`. The result is `cp 1057`, not `mate 2`. An earlier search at clock 0 or 97 does no harm here. `7k/8/5K2/8/8/8/8/R7 w` fails the same way and still misses the mate at depth 5.
+  - Within one game this should be rare, because a pawn move or capture leaves the old positions behind for good. It mainly affects analysis, where a user edits the clock or loads another FEN.
+  - Options to compare: do not store scores at high clocks (keep the move), or mix a coarse clock bucket into the table key near the limit. Note that a node below 80 can also inherit a draw score from deeper in its own tree.
+- **Acceptance Criteria:**
+  - Both positions above find `mate 2` at depth 3 after an earlier search at clock 97, 98 or 99.
+  - Fixed-depth node counts at clock 0 do not change with an empty table.
+
+### BC-156 — Adjust the static evaluation in one place, in a fixed order (`src/search.blood` + `src/eval.blood`) (#189)
+- **Priority:** `P1` | **Labels:** `architecture`, `search`, `eval` | **Depends on:** `BC-079`
+- **Scope:**
+  - `BC-079` (raw score in the table), `BC-083` (correction history), `BC-085` (50-move damping), `BC-158` and `BC-160` each change the static score. Nothing yet says in which order, or which result may be stored.
+  - Add one function that takes the raw score and returns the adjusted one. Suggested order: material scaling and optimism, 50-move damping, correction history, then a clamp inside `score.MATE_BOUND`.
+  - Store only the raw score in the table. Everything else depends on the clock, the history or the current search, so a stored adjusted score is wrong when the position is met again. The engines we studied differ here, and some do cache an adjusted value.
+  - Limit the clock to 100 before damping. `Board.from_fen` accepts clocks up to 9,999, and `(200 - clock) / 200` changes the sign above 200. The rules already make such positions draws after the root, so the exposed places are the root and the `eval` command.
+- **Acceptance Criteria:**
+  - Test: the same position met at clocks 0 and 60 has the same stored raw score and different adjusted scores.
+  - Test: for clocks 0, 99, 100, 200 and 9,999, the adjusted score never changes sign because of damping and never counts as a mate.
+
+### BC-157 — Test that the whole search treats both colors alike (`src/search_tests.blood`) (#190)
+- **Priority:** `P1` | **Labels:** `testing`, `search`, `eval` | **Depends on:** `BC-037`
+- **Scope:**
+  - The mirror test in `src/eval_tests.blood` covers the evaluation only. Terms added in the search, such as contempt (`BC-103`), optimism (`BC-160`) and correction history (`BC-083`), can have the wrong sign for one color without failing it.
+  - While reading Viridithas we found code that appears to flip an already side-relative draw score for Black. Its default contempt of 0 would hide that. We have not confirmed it by running the engine.
+  - Search each position and its color-swapped twin from an empty table and compare the scores. A one-off check on 2026-12-31 (`522032f`) matched on 8 positions at depths 1 to 5, so exact equality is realistic today.
+  - Repeat the test with every such option set to a **non-zero** value, because defaults of 0 hide sign errors.
+- **Acceptance Criteria:**
+  - Scores are identical for at least 8 position pairs at depths 1 to 5, including one near the 50-move limit and one with a repetition.
+  - Deliberately flipping the draw score for Black, with a non-zero value, makes the test fail.
+
+### BC-158 — Scale the evaluation by the material left on the board (`src/eval.blood`) (#191)
+- **Priority:** `P2` | **Labels:** `eval` | **Depends on:** `BC-057`, `BC-156`
+- **Scope:**
+  - Stockfish, Viridithas and others multiply the final score by a factor that grows with material. The side that is ahead then prefers to trade pieces, and the side behind prefers to keep them.
+  - This differs from tapering (`BC-054`), which picks between two sets of values, and from `BC-088`, which scales known drawish endings.
+  - Our evaluation is hand-written, so do not copy their constants: they were fitted to neural nets. Start with a small range and tune it.
+  - Check that the factor does not overlap with the trade-down effect already present in the endgame piece values.
+- **Acceptance Criteria:**
+  - The mirror test still passes, and no factor changes the sign of a score.
+  - Kept only if it passes SPRT. The result is logged either way.
+
+### BC-159 — Prune less where the evaluation has been unreliable (`src/search.blood`) (#192)
+- **Priority:** `P3` | **Labels:** `search`, `eval` | **Depends on:** `BC-049`, `BC-051`, `BC-083`
+- **Scope:**
+  - Correction history (`BC-083`) records how wrong the static score has been in similar positions. Its **size**, whatever the sign, therefore measures doubt.
+  - Stockfish and Viridithas use that size to widen pruning margins and to reduce late moves less. Stormphrax uses it in its reverse futility margin.
+  - Test the uses separately: first the reverse futility margin, then late move reductions.
+- **Acceptance Criteria:**
+  - With all corrections at zero, the `bench` node count does not change.
+  - Each use has its own SPRT result and is kept only if it passes.
+
+### BC-160 — Try optimism: lean the evaluation towards the side that is doing well (`src/search.blood`) (#193)
+- **Priority:** `P3` | **Labels:** `enhancement`, `search`, `eval` | **Depends on:** `BC-045`, `BC-156`, `BC-157`
+- **Scope:**
+  - Stockfish, Viridithas and Stormphrax turn the root's running average score into a small bonus for the side that is ahead and an equal penalty for the other. It encourages the better side to keep the tension.
+  - Unlike contempt (`BC-103`), it follows the current search and not the opponent's rating.
+  - It must have opposite signs for the two colors, stay bounded, and start at zero on each `go`.
+  - Never store a score that includes it (`BC-156`).
+- **Acceptance Criteria:**
+  - The color test in `BC-157` passes with optimism on.
+  - Repeating a fixed-node search after `ucinewgame` gives the same result.
+  - Kept only if it passes SPRT.
+
+### BC-161 — Check that every announced mate is real (`scripts/` + `src/search_tests.blood`) (#194)
+- **Priority:** `P1` | **Labels:** `testing`, `search` | **Depends on:** `BC-128`, `BC-131`
+- **Scope:**
+  - Each pruning method has its own mate guard in its own issue (`BC-048`, `BC-049`, `BC-079` to `BC-081`), but nothing tests them together. A missed guard shows up as a mate that does not exist.
+  - Collect mate positions with known shortest distances, plus positions where a mate looks close but is not there.
+  - Score three things: mates found, mates announced **shorter than possible** (always a bug), and announced mates whose line does not end in mate.
+  - Run it with a small hash and again without clearing the table, since stored scores are a common source of false mates.
+  - This is separate from `BC-059`, which counts solved tactical positions.
+- **Acceptance Criteria:**
+  - No announced mate is shorter than the known distance, at several fixed node counts.
+  - A short version runs in the normal gate. The full version is tagged `slow`.
+  - Removing the null-move mate guard on purpose makes at least one test fail.
+
+### BC-162 — Measure where the static evaluation is most wrong (`scripts/`) (#195)
+- **Priority:** `P2` | **Labels:** `testing`, `eval` | **Depends on:** `BC-055`, `BC-072`
+- **Scope:**
+  - SPRT says whether a change helps but not what the evaluation misunderstands. Compare the static score of quiet positions with our own much deeper search.
+  - Group the error by type: phase, material left, opposite-colored bishops, blocked pawns, exposed king, extra exchange. Report count, average error and average bias for each group.
+  - Also report jumps: how much the score changes across an even trade compared with what the deeper search says. This matters again for output buckets (`BC-154`), where a capture switches to different weights.
+  - Use the report to choose the next evaluation term. A smaller error is a hint, not a reason to accept a change.
+- **Acceptance Criteria:**
+  - One command writes the same report twice for the same engine and positions.
+  - The baseline and the three worst groups are recorded in `docs/writeup.md`.
 
 ---
 

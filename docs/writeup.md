@@ -78,7 +78,7 @@ flowchart LR
 | `src/rules.blood` | Mate, stalemate and the draw rules | Exhaustive `match` |
 | `src/score.blood` | Score limits, mate distances, UCI score text | Overflow checks stay on |
 | `src/tt.blood` | Transposition table: 16-byte entries, one per slot, any size from 1 to 1024 MB | `std.u64.mul_hi` indexing (no `%`) |
-| `src/eval.blood` | Material and piece-square bonuses, tapered from middlegame to endgame | Pure `Copy` arithmetic |
+| `src/eval.blood` | Material, piece-square bonuses and mobility, tapered from middlegame to endgame | Pure `Copy` arithmetic |
 | `src/see.blood` | What a series of captures on one square wins or loses | Fixed-size array, no heap |
 | `src/ordering.blood` | Which moves to try first: MVV-LVA, killers, countermoves, history, losing captures | Scores bounded by construction, so no overflow |
 | `src/search.blood` | Iterative deepening, alpha-beta, quiescence search | `needs { std.sys.Clock, Control }`, so tests can fake time and `stop` |
@@ -145,13 +145,14 @@ Fruit beat much larger engines with a few well-tuned evaluation terms, so `eval.
 3. **Is symmetric:** the test that compares positions with their mirror images passes, with a position that uses the term.
 4. **Wins its own match:** `scripts/match.py` accepts it against the build without it. Test one term at a time.
 
-Add terms in this order, each measured before the next: tapered piece-square tables, mobility, basic pawn structure, then anything else. A first version of mobility was rejected (section 7.1): it was not worth its cost in speed.
+Add terms in this order, each measured before the next: tapered piece-square tables, mobility, basic pawn structure, then anything else. Mobility passed only once it was skipped where it cannot matter; counting it everywhere cost more than it gained (section 7.1).
 
 | Term | Why it is there | Match |
 |---|---|---|
 | Material and piece-square bonuses | The largest part of any evaluation. The tables are PeSTO's by Ronald Friederich, published on the [Chess Programming Wiki](https://www.chessprogramming.org/PeSTO%27s_Evaluation_Function). | Baseline |
 | Tapering by phase | A king should hide in the middlegame and walk to the center in the endgame; one table cannot say both. | +148 ± 50, see section 7.1 |
 | Side to move, 10 centipawns | Having the move is an advantage the piece tables cannot see. | +40 ± 22, see section 7.1 |
+| Mobility | The tables price a square, not whether the piece on it is shut in. Closest term: the piece-square bonuses, so a usual number of moves adds nothing. Limited to ±100, so that `evaluate_within` can skip it when it cannot bring the score back between alpha and beta. | +35 ± 20, see section 7.1 |
 
 ### 4.6 Measuring Strength
 
@@ -269,6 +270,7 @@ One row per tested change, rejected ones included. All matches use `scripts/matc
 | 2026-12-30 | 10 centipawns for the side to move (BC-054) | Tapered tables without it | 3,000 nodes | 856 | 425 / 104 / 327 | +40 ± 22 | Accepted | Seed 2. |
 | 2026-12-30 | Killers, countermoves and history (BC-043) | Captures first, quiet moves as generated | 10,000 nodes | 140 | 89 / 18 / 33 | +147 ± 50 | Accepted | Default seed. About 5% fewer nodes per second in fixed-depth runs on a busy computer, which a node limit does not count. |
 | 2026-12-30 | Mobility of knights, bishops, rooks and queens (BC-055) | Tapered tables and tempo | 5,000 nodes, 6,100 for the old build | 3,856 | 1603 / 621 / 1632 | -3 ± 10 | Rejected | Seed 3. Safe squares above a usual number, with the linear weights of Fruit 2.1. It needs about 22% more CPU time per node (median of 16 alternating runs from 0.93 to 1.68 times, other programs running), so the old build got 22% more nodes. The code is on branch `bc-055-mobility`. |
+| 2026-12-31 | The same mobility, limited to ±100 and skipped when it cannot matter (BC-055) | Tapered tables and tempo | 5,000 nodes each | 936 | 448 / 135 / 353 | +35 ± 20 | Accepted | Seed 4. CPU time per node is 0.98 times the old build's (median of 16 alternating runs from 0.90 to 1.33, other programs running), so no extra nodes were given. |
 | 2026-12-31 | Capture evaluation: skip losing captures in quiescence search, try them last elsewhere (BC-044) | The search with legal moves only | 10,000 nodes | 224 | 130 / 36 / 58 | +116 ± 41 | Accepted | Default seed. About 20% fewer nodes per second on a busy computer, which a node limit does not count, but 33% fewer nodes to the same depth. |
 | 2026-12-31 | Only the second half of that: losing captures last | Skipping them in quiescence search alone | 10,000 nodes | 444 | 187 / 81 / 176 | +9 ± 24 | Undecided | Default seed. Stopped after 3.5 minutes. Kept, since it does no harm. |
 | 2026-12-31 | Both halves again, allowing for speed | The search with legal moves only | 10,000 nodes, 12,500 for the old build | 654 | 313 / 113 / 228 | +45 ± 23 | Accepted | Default seed. |
