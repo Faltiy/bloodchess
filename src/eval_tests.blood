@@ -132,6 +132,12 @@ test "skipping mobility never gives a wrong bound" (seed: u64, mut t: std.Tape) 
     }
 }
 
+test "no evaluation can be taken for a mate" {
+    for raw in [score.MATE_BOUND + 1, score.MATE, score.INF, 1_000_000] {
+        assert !score.is_mate(adjust(raw)) && !score.is_mate(adjust(-raw))
+    }
+}
+
 test "mobility is limited" {
     // Ten knights with 68 squares together, where 40 is usual: 28 more, at 4 each.
     let b = board.Board.from_fen("7k/8/2N2N2/8/2NNNN2/2NNNN2/8/7K b - - 0 1")?
