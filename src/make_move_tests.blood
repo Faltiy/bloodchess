@@ -1,0 +1,249 @@
+namespace board
+
+/// Plays `m` on `fen` and checks the result, the hash, and that undoing restores everything.
+priv fn check_move(fen: str, m: Move, want: str) needs { std.test.Asserts } fails { FenError } {
+    let b = Board.from_fen(fen)?
+    let hash = b.hash
+    b.make_move(m)
+    std.test.assert_eq("after ${m.to_uci()}", b.to_fen(), want)
+    assert b.broken_invariant() == Option.None
+    assert b.hash == Board.from_fen(want)?.hash
+    b.unmake_move(m)
+    std.test.assert_eq("undo ${m.to_uci()}", b.to_fen(), fen)
+    assert b.broken_invariant() == Option.None
+    assert b.hash == hash && b.history_len == 0
+}
+
+priv fn mv(from: str, to: str, flags: u16) -> Move { Move.new(sq(from), sq(to), flags) }
+
+test "quiet moves, double pushes and captures" {
+    let start = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1"
+    check_move(start, mv("g1", "f3", FLAG_QUIET),
+        "rnbqkbnr/pppppppp/8/8/8/5N2/PPPPPPPP/RNBQKB1R b KQkq - 1 1")?
+    check_move(start, mv("e2", "e4", FLAG_DOUBLE_PUSH),
+        "rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq e3 0 1")?
+    check_move("rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq e3 0 1",
+        mv("d7", "d5", FLAG_DOUBLE_PUSH),
+        "rnbqkbnr/ppp1pppp/8/3p4/4P3/8/PPPP1PPP/RNBQKBNR w KQkq d6 0 2")?
+    check_move("rnbqkbnr/ppp1pppp/8/3p4/4P3/8/PPPP1PPP/RNBQKBNR w KQkq d6 0 2",
+        mv("e4", "d5", FLAG_CAPTURE),
+        "rnbqkbnr/ppp1pppp/8/3P4/8/8/PPPP1PPP/RNBQKBNR b KQkq - 0 2")?
+    // A piece capture resets the clock too.
+    check_move("k7/8/8/3n4/8/8/8/K2R4 w - - 40 60", mv("d1", "d5", FLAG_CAPTURE),
+        "k7/8/8/3R4/8/8/8/K7 b - - 0 60")?
+}
+
+test "en passant removes the pawn beside, for both colors" {
+    check_move("4k3/8/8/3pP3/8/8/8/4K3 w - d6 0 5", mv("e5", "d6", FLAG_EN_PASSANT),
+        "4k3/8/3P4/8/8/8/8/4K3 b - - 0 5")?
+    check_move("4k3/8/8/8/3Pp3/8/8/4K3 b - d3 0 5", mv("e4", "d3", FLAG_EN_PASSANT),
+        "4k3/8/8/8/8/3p4/8/4K3 w - - 0 6")?
+}
+
+test "castling moves the rook, all four ways" {
+    let white = "r3k2r/8/8/8/8/8/8/R3K2R w KQkq - 3 9"
+    let black = "r3k2r/8/8/8/8/8/8/R3K2R b KQkq - 3 9"
+    check_move(white, mv("e1", "g1", FLAG_KING_CASTLE), "r3k2r/8/8/8/8/8/8/R4RK1 b kq - 4 9")?
+    check_move(white, mv("e1", "c1", FLAG_QUEEN_CASTLE), "r3k2r/8/8/8/8/8/8/2KR3R b kq - 4 9")?
+    check_move(black, mv("e8", "g8", FLAG_KING_CASTLE), "r4rk1/8/8/8/8/8/8/R3K2R w KQ - 4 10")?
+    check_move(black, mv("e8", "c8", FLAG_QUEEN_CASTLE), "2kr3r/8/8/8/8/8/8/R3K2R w KQ - 4 10")?
+}
+
+test "castling rights go when a king or rook moves or a rook is taken" {
+    let white = "r3k2r/8/8/8/8/8/8/R3K2R w KQkq - 0 1"
+    check_move(white, mv("e1", "e2", FLAG_QUIET), "r3k2r/8/8/8/8/8/4K3/R6R b kq - 1 1")?
+    check_move(white, mv("a1", "b1", FLAG_QUIET), "r3k2r/8/8/8/8/8/8/1R2K2R b Kkq - 1 1")?
+    check_move(white, mv("h1", "g1", FLAG_QUIET), "r3k2r/8/8/8/8/8/8/R3K1R1 b Qkq - 1 1")?
+    // Rook takes rook: both sides lose one.
+    check_move(white, mv("a1", "a8", FLAG_CAPTURE), "R3k2r/8/8/8/8/8/8/4K2R b Kk - 0 1")?
+    check_move(white, mv("h1", "h8", FLAG_CAPTURE), "r3k2R/8/8/8/8/8/8/R3K3 b Qq - 0 1")?
+    let black = "r3k2r/8/8/8/8/8/8/R3K2R b KQkq - 0 1"
+    check_move(black, mv("e8", "e7", FLAG_QUIET), "r6r/4k3/8/8/8/8/8/R3K2R w KQ - 1 2")?
+}
+
+test "promotions to each piece, with and without a capture" {
+    for kind in [PieceType.Knight, PieceType.Bishop, PieceType.Rook, PieceType.Queen] {
+        let w = piece_text(Piece.new(Color.White, kind))
+        let b = piece_text(Piece.new(Color.Black, kind))
+        check_move("r3k3/1P6/8/8/8/8/8/4K3 w q - 7 9", Move.promotion(sq("b7"), sq("b8"), kind, false),
+            "r${w}2k3/8/8/8/8/8/8/4K3 b q - 0 9")?
+        // Taking the rook on a8 also ends queenside castling.
+        check_move("r3k3/1P6/8/8/8/8/8/4K3 w q - 7 9", Move.promotion(sq("b7"), sq("a8"), kind, true),
+            "${w}3k3/8/8/8/8/8/8/4K3 b - - 0 9")?
+        check_move("4k3/8/8/8/8/8/6p1/4K2R b K - 7 9", Move.promotion(sq("g2"), sq("h1"), kind, true),
+            "4k3/8/8/8/8/8/8/4K2$b w - - 0 10")?
+    }
+}
+
+priv fn piece_text(p: Piece) -> str {
+    let out = ""
+    out.push_byte(p.to_char() & 127)
+    out
+}
+
+test "null moves pass the turn and come back" {
+    for fen in [
+        "4k3/8/8/3pP3/8/8/8/4K3 w - d6 0 5",
+        "r3k2r/8/8/8/8/8/8/R3K2R b Kq - 12 30",
+    ] {
+        let b = Board.from_fen(fen)?
+        let hash = b.hash
+        b.make_null_move()
+        assert b.ep_square.is_none() && b.halfmove_clock == 0 && b.history_len == 1
+        assert b.hash != hash && b.broken_invariant() == Option.None
+        b.unmake_null_move()
+        assert b.to_fen() == fen && b.hash == hash && b.history_len == 0
+    }
+}
+
+/// Whether the hash of `fen` depends on its en passant square.
+priv fn ep_hashed(fen: str) -> bool fails { FenError } {
+    let b = Board.from_fen(fen)?
+    let with = b.hash
+    b.ep_square = NO_SQUARE
+    with != b.compute_hash()
+}
+
+test "the en passant square is hashed only if the capture is legal" {
+    assert ep_hashed("4k3/8/8/3pP3/8/8/8/4K3 w - d6 0 1")?
+    assert ep_hashed("4k3/8/8/8/3Pp3/8/8/4K3 b - d3 0 1")?
+    // No pawn next to it, or on the far edge of the board.
+    assert !ep_hashed("4k3/8/8/3p4/8/8/8/4K3 w - d6 0 1")?
+    assert !ep_hashed("4k3/8/8/p6P/8/8/8/4K3 w - a6 0 1")?
+    // Both pawns leave the fifth rank, which opens it to the rook.
+    assert !ep_hashed("4k3/8/8/K2pP2r/8/8/8/8 w - d6 0 1")?
+    assert !ep_hashed("8/8/8/8/k2Pp2R/8/8/4K3 b - d3 0 1")?
+    // With pawns on both sides, one still shields the king.
+    assert ep_hashed("4k3/8/8/K1PpP2r/8/8/8/8 w - d6 0 1")?
+    // Pinned on the file, and on the wrong diagonal.
+    assert !ep_hashed("4r1k1/8/8/3pP3/8/8/8/4K3 w - d6 0 1")?
+    assert !ep_hashed("4k3/8/5b2/3pP3/3K4/8/8/8 w - d6 0 1")?
+    // Pinned along the diagonal it captures on, so it may take.
+    assert ep_hashed("4k3/2b5/8/3pP3/5K2/8/8/8 w - d6 0 1")?
+    // The capture removes the pawn that gives check, or fails to stop another check.
+    assert ep_hashed("4k3/8/8/3pP3/4K3/8/8/8 w - d6 0 1")?
+    assert !ep_hashed("4k3/8/8/3pP3/8/5n2/8/4K3 w - d6 0 1")?
+}
+
+test "a useless double push leads to the same hash as two single pushes" {
+    let pushed = Board.from_fen("4k3/8/8/8/8/8/4P3/4K3 w - - 0 1")?
+    pushed.make_move(mv("e2", "e4", FLAG_DOUBLE_PUSH))
+    assert pushed.ep_square == sq("e3")
+    assert pushed.hash == Board.from_fen("4k3/8/8/8/4P3/8/8/4K3 b - - 0 1")?.hash
+}
+
+test "attackers of both colors, through blockers and past them" {
+    let b = Board.from_fen("3rk3/8/2n5/4p3/3P4/2B2N2/8/3RK3 w - - 0 1")?
+    let on_d4 = b.attackers_to(sq("d4"), b.occupied)
+    let want = bitboard.of(sq("e5")) | bitboard.of(sq("c6")) | bitboard.of(sq("d8"))
+        | bitboard.of(sq("c3")) | bitboard.of(sq("f3")) | bitboard.of(sq("d1"))
+    assert on_d4 == want
+    // The black rook sees d1 only once the pawn is gone.
+    let rook = bitboard.of(sq("d8"))
+    assert b.attackers_to(sq("d1"), b.occupied) & rook == 0
+    assert b.attackers_to(sq("d1"), b.occupied ^ bitboard.of(sq("d4"))) & rook != 0
+}
+
+test "pawns attack forward only, and never wrap around the edge" {
+    let b = Board.from_fen("4k3/8/8/p7/8/7P/8/4K3 w - - 0 1")?
+    assert b.is_attacked(sq("g4"), Color.White) && !b.is_attacked(sq("g2"), Color.White)
+    assert b.is_attacked(sq("b4"), Color.Black) && !b.is_attacked(sq("b6"), Color.Black)
+    assert !b.is_attacked(sq("a4"), Color.White) && !b.is_attacked(sq("a5"), Color.White)
+    assert !b.is_attacked(sq("h4"), Color.Black) && !b.is_attacked(sq("h3"), Color.Black)
+    // The square straight ahead is not attacked.
+    assert !b.is_attacked(sq("h4"), Color.White) && !b.is_attacked(sq("a4"), Color.Black)
+}
+
+test "check by each kind of piece, and a blocked line" {
+    for fen in [
+        "4k3/8/8/8/8/8/3p4/4K3 w - - 0 1", "4k3/8/8/8/8/3n4/8/4K3 w - - 0 1",
+        "4k3/8/8/8/7b/8/8/4K3 w - - 0 1", "4k3/8/8/8/8/8/8/r3K3 w - - 0 1",
+        "4k3/8/8/8/4q3/8/8/4K3 w - - 0 1", "4k3/8/8/8/1q6/8/8/4K3 w - - 0 1",
+    ] {
+        let b = Board.from_fen(fen)?
+        assert b.in_check(Color.White) && !b.in_check(Color.Black)
+    }
+    for fen in [
+        "4k3/8/8/8/7b/6P1/8/4K3 w - - 0 1", "4k3/8/8/8/8/8/8/r1N1K3 w - - 0 1",
+        "4k3/8/8/8/4q3/8/4p3/4K3 w - - 0 1", "4k3/8/8/8/8/4p3/8/4K3 w - - 0 1",
+    ] { assert !Board.from_fen(fen)?.in_check(Color.White) }
+}
+
+/// A random move that follows the rules except for leaving the king in check, or `MOVE_NONE`
+/// if 200 draws find none. Written without the move generator, so it can check it later.
+priv fn random_move(b: Board, mut t: std.Tape) -> Move {
+    let us = b.side
+    let forward = if us == Color.White { 8u64 } else { 0u64 }
+    for _ in 0..200 {
+        let from = Square.from_index(t.pick(64))
+        let to = Square.from_index(t.pick(64))
+        let p = b.piece_at(from)
+        if p.is_none() || p.color() != us { continue }
+        let target = b.piece_at(to)
+        if !target.is_none() && (target.color() == us || target.kind() == PieceType.King) { continue }
+        if p.kind() != PieceType.Pawn {
+            let reach = match p.kind() {
+                .Knight => attacks.knight(from)
+                .Bishop => attacks.bishop(from, b.occupied)
+                .Rook => attacks.rook(from, b.occupied)
+                .Queen => attacks.queen(from, b.occupied)
+                _ => attacks.king(from)
+            }
+            if bitboard.has(reach, to) {
+                return Move.new(from, to, if target.is_none() { FLAG_QUIET } else { FLAG_CAPTURE })
+            }
+            continue
+        }
+        let last = to.rank() == 0 || to.rank() == 7
+        let kind = PieceType.from_index(1 + t.pick(4))
+        if bitboard.has(attacks.pawn(us, from), to) {
+            if to == b.ep_square { return Move.new(from, to, FLAG_EN_PASSANT) }
+            if target.is_none() { continue }
+            return if last { Move.promotion(from, to, kind, true) } else { Move.new(from, to, FLAG_CAPTURE) }
+        }
+        if !target.is_none() || from.file() != to.file() { continue }
+        let one = if forward == 8 { from.index() + 8 } else { from.index() - 8 }
+        if to.index() == one {
+            return if last { Move.promotion(from, to, kind, false) } else { Move.new(from, to, FLAG_QUIET) }
+        }
+        let home: u64 = if forward == 8 { 1 } else { 6 }
+        let landing: u64 = if forward == 8 { 3 } else { 4 }
+        if from.rank() == home && to.rank() == landing && b.piece_at(Square.from_index(one)).is_none() {
+            return Move.new(from, to, FLAG_DOUBLE_PUSH)
+        }
+    }
+    MOVE_NONE
+}
+
+test "random games stay consistent and undo exactly" (seed: u64, mut t: std.Tape) {
+    let starts = [
+        "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1",
+        "r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1",
+        "8/2p5/3p4/KP5r/1R3p1k/8/4P1P1/8 w - - 0 1",
+        "r3k2r/Pppp1ppp/1b3nbN/nP6/BBP1P3/q4N2/Pp1P2PP/R2Q1RK1 w kq - 0 1",
+    ]
+    let b = Board.from_fen(starts[t.pick(4)])?
+    let moves: Vec<Move> = []
+    let fens: Vec<str> = []
+    for _ in 0..60 {
+        let fen = b.to_fen()
+        let hash = b.hash
+        let m = random_move(b, mut t)
+        if m.is_none() { break }
+        b.make_move(m)
+        if b.in_check(b.side.flip()) {
+            b.unmake_move(m)
+            assert b.to_fen() == fen && b.hash == hash
+            continue
+        }
+        assert b.broken_invariant() == Option.None
+        moves.push(m)
+        fens.push(fen)
+    }
+    while !moves.is_empty() {
+        b.unmake_move(moves.pop()?)
+        assert b.to_fen() == fens.pop()?
+        assert b.broken_invariant() == Option.None
+    }
+    assert b.history_len == 0
+}
