@@ -78,7 +78,7 @@ flowchart LR
 | `src/rules.blood` | Mate, stalemate and the draw rules | Exhaustive `match` |
 | `src/score.blood` | Score limits, mate distances, UCI score text | Overflow checks stay on |
 | `src/tt.blood` | Transposition table: 16-byte entries, one per slot, any size from 1 to 1024 MB | `std.u64.mul_hi` indexing (no `%`) |
-| `src/eval.blood` | Material and piece-square bonuses (tapering is BC-054) | Pure `Copy` arithmetic |
+| `src/eval.blood` | Material and piece-square bonuses, tapered from middlegame to endgame | Pure `Copy` arithmetic |
 | `src/ordering.blood` | Which moves to try first: MVV-LVA, killers, countermoves, history | Scores bounded by construction, so no overflow |
 | `src/search.blood` | Iterative deepening, alpha-beta, quiescence search | `needs { std.sys.Clock, Control }`, so tests can fake time and `stop` |
 | `src/san.blood` | Moves in algebraic notation (`Nxf7+`), written strictly and read forgivingly | Not on a hot path; no UCI command uses it |
@@ -131,6 +131,35 @@ flowchart LR
 | Hidden heap allocations slowing down search | `@budget(max_heap_allocs: 0)` wrapper test around `perft` and `search` |
 | Brittle UCI parsing / clock timeout bugs | Effect-mocked unit tests using `provide { ... }` for fake `Stdio` and deterministic `Clock` |
 | Performance regressions | `blood bench --save baseline` → `blood bench --compare baseline` + `blood profile --asm` |
+
+### 4.5 Evaluation Rules
+
+Fruit beat much larger engines with a few well-tuned evaluation terms, so `eval.blood` stays small. A new term is merged only if it:
+
+1. **Measures something no other term does.** Say in the pull request which existing terms come closest.
+2. **Never touches the heap**, checked by the `@budget(max_heap_allocs: 0)` test in `eval_tests.blood`.
+3. **Is symmetric:** the test that compares positions with their mirror images passes, with a position that uses the term.
+4. **Wins its own match:** `scripts/match.py` accepts it against the build without it. Test one term at a time.
+
+Add terms in this order, each measured before the next: tapered piece-square tables, mobility, basic pawn structure, then anything else.
+
+| Term | Why it is there | Match |
+|---|---|---|
+| Material and piece-square bonuses | The largest part of any evaluation. The tables are PeSTO's by Ronald Friederich, published on the [Chess Programming Wiki](https://www.chessprogramming.org/PeSTO%27s_Evaluation_Function). | Baseline |
+| Tapering by phase | A king should hide in the middlegame and walk to the center in the endgame; one table cannot say both. | +148 ± 50, see section 7.1 |
+| Side to move, 10 centipawns | Having the move is an advantage the piece tables cannot see. | +40 ± 22, see section 7.1 |
+
+### 4.6 Measuring Strength
+
+```powershell
+python scripts/match.py new.exe old.exe --nodes 10000        # works on a busy machine
+python scripts/match.py new.exe old.exe --tc 8+0.08          # needs an idle one
+```
+
+- The match is a sequential probability ratio test: it stops when the result clearly fits "worth `--elo1`" (default 10) or "worth `--elo0`" (default 0), each with a 5% chance of error.
+- Openings are 8 random legal moves that the old build scores within a pawn of level, each played twice with the colors swapped. They come from a seed, so no opening file or license is needed.
+- `--nodes` does not notice a slower engine. For a change that costs speed, compare nodes per second too, or use `--tc`.
+- Log every result in section 7.1, rejected changes included, so that nobody tries them again blindly.
 
 ---
 
@@ -214,3 +243,13 @@ Record one row per measured change, on an idle machine, with the exact build fla
 |---|---|---|---|---|---|---|---|---|---|
 | M1 move generator | 2026-12-30 | BC-026 | `blood test --release` (-O3) | Ryzen 5 5600X, 1 thread | 22.9 M | 19.5 M | — | — | Pseudo-legal moves, each played and undone; no bulk counting. Median of 3; other programs were running. |
 | Legal generation | 2026-12-30 | BC-070 | `blood build` | Ryzen 5 5600X, 1 thread | — | — | — | — | Only legal moves are generated, from the checkers and pinned pieces. Against a build of the commit before, alternating runs, best of 9: 1.35x as fast on `startpos` perft(5), 1.30x on Kiwipete perft(4), 1.47x on position 6 perft(4). Other programs were running, so only the ratios mean anything. |
+
+### 7.1 Match Log
+
+One row per tested change, rejected ones included. All matches use `scripts/match.py` with `--elo0 0 --elo1 10`, a 5% error rate each way and 16 MB of hash. The margin is 95%. Tests that stop early overstate the gain somewhat, so read Elo as a rough size.
+
+| Date | Change | Against | Limit | Games | + = − | Elo | Result | Notes |
+|---|---|---|---|---|---|---|---|---|
+| 2026-12-30 | Tapered PeSTO tables (BC-054) | One middlegame table | 10,000 nodes | 206 | 136 / 17 / 53 | +148 ± 50 | Accepted | Seed 1. About 16% fewer nodes per second (2.60 M against 3.11 M, median of 12 alternating runs, other programs running), which a node limit does not count. |
+| 2026-12-30 | 10 centipawns for the side to move (BC-054) | Tapered tables without it | 3,000 nodes | 856 | 425 / 104 / 327 | +40 ± 22 | Accepted | Seed 2. |
+| 2026-12-30 | Killers, countermoves and history (BC-043) | Captures first, quiet moves as generated | 10,000 nodes | 140 | 89 / 18 / 33 | +147 ± 50 | Accepted | Default seed. About 5% fewer nodes per second in fixed-depth runs on a busy computer, which a node limit does not count. |
