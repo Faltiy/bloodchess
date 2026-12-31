@@ -78,7 +78,7 @@ flowchart LR
 | `src/rules.blood` | Mate, stalemate and the draw rules | Exhaustive `match` |
 | `src/score.blood` | Score limits, mate distances, UCI score text | Overflow checks stay on |
 | `src/tt.blood` | Transposition table: 16-byte entries, one per slot, any size from 1 to 1024 MB | `std.u64.mul_hi` indexing (no `%`) |
-| `src/eval.blood` | Material, piece-square bonuses and mobility, tapered from middlegame to endgame | Pure `Copy` arithmetic |
+| `src/eval.blood` | Material, piece-square bonuses, mobility and passed pawns, tapered from middlegame to endgame | Pure `Copy` arithmetic |
 | `src/see.blood` | What a series of captures on one square wins or loses | Fixed-size array, no heap |
 | `src/ordering.blood` | Which moves to try first: MVV-LVA, killers, countermoves, history, losing captures | Scores bounded by construction, so no overflow |
 | `src/search.blood` | Iterative deepening, alpha-beta, quiescence search | `needs { std.sys.Clock, Control }`, so tests can fake time and `stop` |
@@ -153,6 +153,7 @@ Add terms in this order, each measured before the next: tapered piece-square tab
 | Tapering by phase | A king should hide in the middlegame and walk to the center in the endgame; one table cannot say both. | +148 ± 50, see section 7.1 |
 | Side to move, 10 centipawns | Having the move is an advantage the piece tables cannot see. | +40 ± 22, see section 7.1 |
 | Mobility | The tables price a square, not whether the piece on it is shut in. Closest term: the piece-square bonuses, so a usual number of moves adds nothing. Limited to ±100, so that `evaluate_within` can skip it when it cannot bring the score back between alpha and beta. | +35 ± 20, see section 7.1 |
+| Passed pawns, by rank | The tables pay every pawn for advancing, but not for having a free path. Closest term: the pawn piece-square bonuses. | +19 ± 14, see section 7.1 |
 
 ### 4.6 Measuring Strength
 
@@ -274,3 +275,4 @@ One row per tested change, rejected ones included. All matches use `scripts/matc
 | 2026-12-31 | Capture evaluation: skip losing captures in quiescence search, try them last elsewhere (BC-044) | The search with legal moves only | 10,000 nodes | 224 | 130 / 36 / 58 | +116 ± 41 | Accepted | Default seed. About 20% fewer nodes per second on a busy computer, which a node limit does not count, but 33% fewer nodes to the same depth. |
 | 2026-12-31 | Only the second half of that: losing captures last | Skipping them in quiescence search alone | 10,000 nodes | 444 | 187 / 81 / 176 | +9 ± 24 | Undecided | Default seed. Stopped after 3.5 minutes. Kept, since it does no harm. |
 | 2026-12-31 | Both halves again, allowing for speed | The search with legal moves only | 10,000 nodes, 12,500 for the old build | 654 | 313 / 113 / 228 | +45 ± 23 | Accepted | Default seed. |
+| 2026-12-31 | Passed pawns, by rank and halved when blocked (BC-055) | Mobility, move ordering and capture evaluation | 5,000 nodes, 5,250 for the old build | 1,614 | 711 / 282 / 621 | +19 ± 14 | Accepted | Seed 5. About 5% more CPU time per node (median of 16 alternating runs from 0.86 to 1.25 times, other programs running). |
