@@ -183,6 +183,26 @@ test "an unfinished depth does not lose the move already found" {
     }
 }
 
+test "a move shown to be better is played even if its exact score was not found in time" {
+    provide { std.sys.Clock.Fixed, Control.Quiet } {
+        let b = board.Board.from_fen(KIWIPETE)?
+        let cut_short: u64 = 0
+        for nodes in 1..300 {
+            let s = Searcher.new(1)
+            let found = s.run(mut b, Limits { nodes })
+            if s.rising.is_none() { continue }
+            cut_short += 1
+            assert found.best == s.rising && found.score == s.rising_score
+            assert s.line.len() == 1 && s.line[0] == found.best
+        }
+        assert cut_short > 0
+        // A search that is not cut short leaves nothing open.
+        let s = Searcher.new(1)
+        let _ = s.run(mut b, Limits { depth: 2 })
+        assert s.rising.is_none()
+    }
+}
+
 test "a soft node limit finishes the depth it is reached in" {
     provide { std.sys.Clock.Fixed, Control.Quiet } {
         let b = board.Board.from_fen(KIWIPETE)?
@@ -216,7 +236,7 @@ test "the score always belongs to the move it is given with" {
         let b = board.Board.from_fen("6k1/5ppp/8/8/8/8/r4PPP/1R4K1 b - - 0 1")?
         let changes: u64 = 0
         let last = Found { best: MOVE_NONE, score: 0, depth: 0, nodes: 0 }
-        for nodes in 1..200 {
+        for nodes in 1..300 {
             let s = Searcher.new(1)
             let found = s.run(mut b, Limits { nodes })
             // Within one depth, another move only takes over by scoring more.
@@ -245,6 +265,46 @@ test "a slow machine does not change a search limited by nodes" {
         for i in 2..seen.len() {
             let (a, b) = (seen[i], seen[i - 2])
             assert a.best == b.best && a.score == b.score && a.depth == b.depth && a.nodes == b.nodes
+        }
+    }
+}
+
+/// The value of a position by alpha-beta alone: every move gets the full window, and nothing is
+/// stored. Slower than the real search, but there is little to get wrong.
+priv fn plain_value(mut s: Searcher, mut b: board.Board, depth: u64, ply: u64, alpha: i32, beta: i32) -> i32
+needs { std.sys.Clock, Control } {
+    if depth == 0 { return quiesce(mut s, mut b, ply, alpha, beta) }
+    let list = MoveList.new()
+    movegen.legal(b, mut list)
+    if list.is_empty() { return if b.in_check(b.side) { score.mated_at(ply) } else { score.DRAW } }
+    if ply > 0 && (b.halfmove_clock >= 100 || rules.is_repetition(b, ply) || rules.is_insufficient_material(b)) {
+        return score.DRAW
+    }
+    let best = -score.INF
+    for i in 0..list.len() {
+        s.played[ply] = list.at(i)
+        b.make_move(list.at(i))
+        let value = -plain_value(mut s, mut b, depth - 1, ply + 1, -beta, -std.num.max(alpha, best))
+        b.unmake_move(list.at(i))
+        if value > best { best = value }
+        if best >= beta { break }
+    }
+    best
+}
+
+// At depth 3 no stored score can come from a deeper search, so the values must be equal.
+test "narrow windows do not change the value of a position" {
+    provide { std.sys.Clock.Fixed, Control.Quiet } {
+        for fen in [
+            STARTPOS, KIWIPETE, "8/2p5/3p4/KP5r/1R3p1k/8/4P1P1/8 w - - 0 1", "n1n5/PPPk4/8/8/8/8/4Kppp/5N1N b - - 0 1",
+            "r4rk1/1pp1qppp/p1np1n2/2b1p1B1/2B1P1b1/P1NP1N2/1PP1QPPP/R4RK1 w - - 0 10", "6k1/5ppp/8/8/8/8/r4PPP/1R4K1 b - - 0 1",
+            "4k3/8/8/8/8/2N5/1B6/4K3 w - - 97 120",
+        ] {
+            let b = board.Board.from_fen(fen)?
+            for depth in 1u64..=3 {
+                let want = plain_value(mut Searcher.new(1), mut b, depth, 0, -score.INF, score.INF)
+                assert solve(fen, depth)?.score == want
+            }
         }
     }
 }
@@ -359,7 +419,7 @@ test "the deepest line fits on the stack" {
         s.line.push(MOVE_NONE)
         let b = board.Board.from_fen(KIWIPETE)?
         // Depth 127 dives straight to the last ply before it tries anything else.
-        let _ = negamax(mut s, mut b, score.MAX_PLY - 1, 0, -score.INF, score.INF)
+        let _ = negamax(mut s, mut b, score.MAX_PLY - 1, 0, -score.INF, score.INF, true)
         assert s.seldepth == score.MAX_PLY - 1 && b.to_fen() == KIWIPETE
     }
 }
