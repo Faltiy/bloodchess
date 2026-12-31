@@ -1,4 +1,4 @@
-// Finding the best move: iterative deepening over an alpha-beta search, with a quiescence
+// Finding the best move: iterative deepening over a principal variation search, with a quiescence
 // search at the leaves so that no exchange is judged halfway through.
 
 namespace search
@@ -86,6 +86,10 @@ pub struct Searcher {
     priv line: Vec<Move>
     /// The score of the root's best move so far in this depth. Belongs to row 0 of `pv`.
     priv root_score: i32
+    /// A root move just shown to beat the best one, while its exact score is still being found,
+    /// and the score it reaches at least. Otherwise `MOVE_NONE`.
+    priv rising: Move
+    priv rising_score: i32
     /// Cutoffs in `negamax`, and how many of them the first legal move caused.
     priv cutoffs: u64
     priv first_cutoffs: u64
@@ -120,6 +124,8 @@ pub fn Searcher.new(hash_mb: u64) -> Searcher {
         clock_draws: 0
         line: Vec.with_capacity(score.MAX_PLY)
         root_score: score.DRAW
+        rising: MOVE_NONE
+        rising_score: score.DRAW
         cutoffs: 0
         first_cutoffs: 0
         played: Vec.filled(score.MAX_PLY, MOVE_NONE)
@@ -148,6 +154,7 @@ needs { std.sys.Clock, Control } {
     s.seldepth = 0
     s.stopped = false
     s.line.clear()
+    s.rising = MOVE_NONE
     s.cutoffs = 0
     s.first_cutoffs = 0
     s.table.new_search()
@@ -174,7 +181,7 @@ needs { std.sys.Clock, Control } {
     let pace = timing.Pace.new()
     let last = std.num.min(limits.depth, score.MAX_PLY - 1)
     for depth in 1..=last {
-        negamax(mut s, mut b, depth, 0, -score.INF, score.INF)
+        negamax(mut s, mut b, depth, 0, -score.INF, score.INF, true)
         // An unfinished depth still counts if it got through at least one move. The previous
         // best goes first, so the result is that move or one found to be better.
         if s.pv_len[0] > 0 {
@@ -183,7 +190,16 @@ needs { std.sys.Clock, Control } {
             found.best = s.line[0]
             found.score = s.root_score
         }
-        if s.stopped { break }
+        if s.stopped {
+            // Its exact score is not known, but that it is better is.
+            if !s.rising.is_none() {
+                s.line.clear()
+                s.line.push(s.rising)
+                found.best = s.rising
+                found.score = s.rising_score
+            }
+            break
+        }
         found.depth = depth
         let time_ms = s.elapsed_ms()
         let nodes = s.nodes
@@ -231,7 +247,10 @@ priv fn Searcher.is_draw(mut s: Searcher, mut b: board.Board, ply: u64) -> bool 
 
 /// The value of the position for the side to move, `depth` plies deep. At most `alpha` means
 /// "no better than this", at least `beta` means "at least this good".
-priv fn negamax(mut s: Searcher, mut b: board.Board, depth: u64, ply: u64, alpha: i32, beta: i32) -> i32
+///
+/// `is_pv` says that the position may be on the best line, so its exact value matters. All
+/// others are searched with `beta == alpha + 1`, which only asks which side of it they are on.
+priv fn negamax(mut s: Searcher, mut b: board.Board, depth: u64, ply: u64, alpha: i32, beta: i32, is_pv: bool) -> i32
 needs { std.sys.Clock, Control } {
     if depth == 0 { return quiesce(mut s, mut b, ply, alpha, beta) }
     s.pv_len[ply] = 0
@@ -265,10 +284,25 @@ needs { std.sys.Clock, Control } {
         if ply == 0 && !s.allows(m) { continue }
         s.played[ply] = m
         b.make_move(m)
-        let value = -negamax(mut s, mut b, depth - 1, ply + 1, -beta, -low)
+        let first = best == -score.INF
+        // With good ordering the first move is usually the best one, and to show that the others
+        // are no better is quicker than to find out how good they are.
+        let value = if first || !is_pv {
+            -negamax(mut s, mut b, depth - 1, ply + 1, -beta, -low, is_pv)
+        } else {
+            -negamax(mut s, mut b, depth - 1, ply + 1, -low - 1, -low, false)
+        }
+        // This one is better after all, so its value matters.
+        if !first && is_pv && !s.stopped && value > low && value < beta {
+            if ply == 0 {
+                s.rising = m
+                s.rising_score = value
+            }
+            value = -negamax(mut s, mut b, depth - 1, ply + 1, -beta, -low, true)
+            if ply == 0 && !s.stopped { s.rising = MOVE_NONE }
+        }
         b.unmake_move(m)
         if s.stopped { return 0 }
-        let first = best == -score.INF
         if value > best {
             best = value
             if value > low {
