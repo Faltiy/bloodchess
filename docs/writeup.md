@@ -78,7 +78,7 @@ flowchart LR
 | `src/rules.blood` | Mate, stalemate and the draw rules | Exhaustive `match` |
 | `src/score.blood` | Score limits, mate distances, UCI score text | Overflow checks stay on |
 | `src/tt.blood` | Transposition table: 16-byte entries, one per slot, any size from 1 to 1024 MB | `std.u64.mul_hi` indexing (no `%`) |
-| `src/eval.blood` | Material, piece-square bonuses, mobility and passed pawns, tapered from middlegame to endgame | Pure `Copy` arithmetic |
+| `src/eval.blood` | Material, piece-square bonuses, mobility, passed and isolated pawns and rook files, tapered from middlegame to endgame | Pure `Copy` arithmetic |
 | `src/see.blood` | What a series of captures on one square wins or loses | Fixed-size array, no heap |
 | `src/ordering.blood` | Which moves to try first: MVV-LVA, killers, countermoves, history, losing captures | Scores bounded by construction, so no overflow |
 | `src/search.blood` | Iterative deepening, principal variation search, quiescence search | `needs { std.sys.Clock, Control }`, so tests can fake time and `stop` |
@@ -155,6 +155,8 @@ Add terms in this order, each measured before the next: tapered piece-square tab
 | Side to move, 10 centipawns | Having the move is an advantage the piece tables cannot see. | +40 ± 22, see section 7.1 |
 | Mobility | The tables price a square, not whether the piece on it is shut in. Closest term: the piece-square bonuses, so a usual number of moves adds nothing. Limited to ±100, so that `evaluate_within` can skip it when it cannot bring the score back between alpha and beta. | +35 ± 20, see section 7.1 |
 | Passed pawns, by rank | The tables pay every pawn for advancing, but not for having a free path. Closest term: the pawn piece-square bonuses. | +19 ± 14, see section 7.1 |
+| Isolated pawns, 8 and 12 centipawns | Only pieces can defend them. Closest term: passed pawns, which looks at enemy pawns and not at friendly ones. | +15 ± 11, see section 7.1 |
+| Rooks on open files, 20 and 10 centipawns, and half-open ones, 10 and 8 | A file without its own pawns is a rook's way into the enemy position. Closest term: mobility, which counts the squares but not that they stay free. | +27 ± 17, see section 7.1 |
 
 ### 4.6 Measuring Strength
 
@@ -176,6 +178,8 @@ python scripts/match.py new.exe old.exe --tc 8+0.08          # needs an idle one
 - **One `stop` per search:** a search reads no further than the first `stop`, so a later one still ends the search it was meant for. Before, quick `go infinite` / `stop` pairs could leave the engine thinking forever.
 - **Hostile input:** `scripts/uci_fuzz.py` plays random scenarios with garbage, damaged FENs, impossible clocks, 1,000-ply games and broken pipes. It checks for crashes, silence over 2 seconds, illegal moves and wrong positions. Setting `Hash` to 1024 MB may take longer than that, because the table is cleared first.
 - **Shutting down:** `quit`, end of input, a closed stdout and Ctrl+C each end a running search in under 100 ms (`scripts/shutdown_test.py`). A closed stdout is noticed at the next write. Ctrl+C is left to the operating system: the engine has no files to save, so it needs no handler.
+- **Forced mates:** once a depth goes past the end of a forced mate, no further depth is started, so the clock is not spent on a decided position. This holds for `go depth` too. `go mate n` stops at the first mate in `n` moves or fewer. `go infinite` and `go ponder` keep searching.
+- **Between moves of a game:** each `go` clears the killers, halves the history scores and keeps the countermoves and the hash table. `ucinewgame` clears them all, so the same game gives the same moves again.
 - **End of input with a limited search:** the search finishes first, so commands can be piped in from a file.
 
 ### 4.8 Bench Signature
@@ -277,5 +281,10 @@ One row per tested change, rejected ones included. All matches use `scripts/matc
 | 2026-12-31 | Only the second half of that: losing captures last | Skipping them in quiescence search alone | 10,000 nodes | 444 | 187 / 81 / 176 | +9 ± 24 | Undecided | Default seed. Stopped after 3.5 minutes. Kept, since it does no harm. |
 | 2026-12-31 | Both halves again, allowing for speed | The search with legal moves only | 10,000 nodes, 12,500 for the old build | 654 | 313 / 113 / 228 | +45 ± 23 | Accepted | Default seed. |
 | 2026-12-31 | Passed pawns, by rank and halved when blocked (BC-055) | Mobility, move ordering and capture evaluation | 5,000 nodes, 5,250 for the old build | 1,614 | 711 / 282 / 621 | +19 ± 14 | Accepted | Seed 5. About 5% more CPU time per node (median of 16 alternating runs from 0.86 to 1.25 times, other programs running). |
+| 2026-12-31 | Shrinking the score evenly to half as the 50-move clock goes from 0 to 100 (BC-085) | The same build without it (BC-156) | 5,000 nodes each | 2,640 | 1042 / 528 / 1070 | -4 ± 11 | Rejected | Seed 5. 211 games ended by the 50-move rule. The code is on branch `bc-085-damping`. |
 | 2026-12-31 | Principal variation search, first version (BC-046) | Full windows for every move | 10,000 nodes | 934 | 353 / 173 / 408 | -20 ± 18 | Rejected | Default seed. When the search was stopped while re-searching a root move that had just beaten the best one, it forgot that move. Fixed-depth tests cannot show this. |
 | 2026-12-31 | The same, but such a move is played (BC-046) | Full windows for every move | 10,000 nodes | 1,202 | 538 / 212 / 452 | +25 ± 16 | Accepted | Default seed. Same scores at fixed depth, with 6% fewer nodes at depth 5 and 28% fewer at depth 8. No loss of speed seen: 1.05 times the nodes per second (median of 16 alternating runs from 0.82 to 1.31, other programs running). |
+| 2026-12-31 | A penalty for isolated pawns: 8 centipawns in the middlegame, 12 in the endgame (BC-055) | Passed pawns | 5,000 nodes each | 2,626 | 1126 / 486 / 1014 | +15 ± 11 | Accepted | Seed 6. CPU time per node is the same (median of 16 alternating runs from 0.86 to 1.25 times, other programs running). |
+| 2026-12-31 | A penalty for doubled pawns: 8 centipawns in the middlegame, 18 in the endgame (BC-055) | Isolated pawns | 5,000 nodes, 5,250 for the old build | 1,908 | 747 / 374 / 787 | -7 ± 13 | Rejected | Seed 7. For each pawn beyond the first on a file, whether or not it is isolated. About 5% more CPU time per node (median of 16 alternating runs from 0.81 to 1.33 times, other programs running). The code is on branch `bc-055-doubled-pawns`. |
+| 2026-12-31 | Stop once a forced mate is certain (BC-128) | Principal variation search | 10,000 nodes | 100 | 44 / 12 / 44 | 0 | No difference | Default seed, stopped after a minute. A check that wins are still converted, not a search for Elo: with a node limit, the time saved does not count. |
+| 2026-12-31 | Rooks on open and half-open files (BC-055) | Isolated pawns and principal variation search | 5,000 nodes each | 1,034 | 465 / 184 / 385 | +27 ± 17 | Accepted | Seed 8. No slower per node (median of 16 alternating runs 0.92, from 0.78 to 1.32 times, other programs running). |

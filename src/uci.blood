@@ -234,6 +234,7 @@ pub fn parse_go(words: Vec<str>, side: Color, overhead_ms: u64) -> Go {
             // Mate in `n` moves is at most `2n - 1` plies away; one more sees that it is mate.
             "mate" => {
                 go.limits.depth = std.num.max(n.saturating_mul(2), 1)
+                go.limits.mate = n
                 limited = true
             }
             "nodes" => {
@@ -255,6 +256,7 @@ pub fn parse_go(words: Vec<str>, side: Color, overhead_ms: u64) -> Go {
         limited = true
     }
     if !limited { go.infinite = true }
+    go.limits.stop_at_mate = !go.infinite
     go
 }
 

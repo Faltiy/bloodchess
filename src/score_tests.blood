@@ -7,6 +7,10 @@ test "mate distance is in full moves, rounded up" {
     assert to_uci(mated_at(0)) == "mate 0"
 }
 
+test "mate distance in plies" {
+    for ply in 0u64..=MAX_PLY { assert mate_plies(mated_at(ply)) == ply && mate_plies(-mated_at(ply)) == ply }
+}
+
 test "ordinary scores are centipawns" {
     assert to_uci(35) == "cp 35" && to_uci(-120) == "cp -120" && to_uci(DRAW) == "cp 0"
     assert to_uci(MATE_BOUND) == "cp 28000" && to_uci(-MATE_BOUND) == "cp -28000"

@@ -41,6 +41,18 @@ pub struct Limits {
     pub soft_ms: u64 = std.u64.MAX
     /// After this long, stop in the middle of one.
     pub hard_ms: u64 = std.u64.MAX
+    /// Do not start another depth once a forced mate is certain. Off for `go infinite`.
+    pub stop_at_mate: bool = true
+    /// If not 0, stop as soon as a mate in this many moves or fewer is found.
+    pub mate: u64 = 0
+}
+
+/// Whether a finished depth found a mate that searching on would not change. A mate seen past the
+/// depth, by quiescence search, may still turn out to be longer than necessary.
+priv fn is_settled(l: Limits, value: i32, depth: u64) -> bool {
+    if !score.is_mate(value) { return false }
+    if l.mate > 0 && value > 0 && score.mate_in(value).to_u64() <= l.mate { return true }
+    l.stop_at_mate && depth > score.mate_plies(value)
 }
 
 /// For training games: finishes the depth during which `soft_nodes` is reached, so scores come
@@ -206,6 +218,7 @@ needs { std.sys.Clock, Control } {
         let hashfull = s.table.permille_used()
         Control.report(Progress { depth, seldepth: s.seldepth, score: found.score, nodes, time_ms, hashfull }, s.line)
         if time_ms >= limits.soft_ms || nodes >= limits.soft_nodes { break }
+        if is_settled(limits, found.score, depth) { break }
     }
     found.nodes = s.nodes
     found
