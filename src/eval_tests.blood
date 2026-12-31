@@ -133,6 +133,12 @@ test "skipping mobility never gives a wrong bound" (seed: u64, mut t: std.Tape) 
     }
 }
 
+test "no evaluation can be taken for a mate" {
+    for raw in [score.MATE_BOUND + 1, score.MATE, score.INF, 1_000_000] {
+        assert !score.is_mate(adjust(raw)) && !score.is_mate(adjust(-raw))
+    }
+}
+
 priv fn passed_of(fen: str, color: Color) -> u64 fails { board.FenError } {
     passed_pawns(board.Board.from_fen(fen)?, color)
 }
