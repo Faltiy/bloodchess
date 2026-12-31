@@ -284,6 +284,20 @@ priv fn isolated_balance(b: board.Board) -> i32 {
     isolated_pawns(b, Color.Black).popcount().to_i32() - isolated_pawns(b, Color.White).popcount().to_i32()
 }
 
+/// Centipawns for each rook on a file with no pawns, and on one with enemy pawns only.
+priv const MG_OPEN: i32 = 20
+priv const EG_OPEN: i32 = 10
+priv const MG_HALF_OPEN: i32 = 10
+priv const EG_HALF_OPEN: i32 = 8
+
+/// How many of a color's rooks are on open files, and how many on half-open ones.
+priv fn rook_files(b: board.Board, color: Color) -> (i32, i32) {
+    let ours = fill_north(fill_south(b.pieces_of(color, PieceType.Pawn)))
+    let theirs = fill_north(fill_south(b.pieces_of(color.flip(), PieceType.Pawn)))
+    let free = b.pieces_of(color, PieceType.Rook) & ~ours
+    ((free & ~theirs).popcount().to_i32(), (free & theirs).popcount().to_i32())
+}
+
 /// The score without mobility, from the side to move's point of view, and the phase.
 priv fn piece_score(b: board.Board) -> (i32, i32) {
     let mg: i32 = 0
@@ -302,7 +316,13 @@ priv fn piece_score(b: board.Board) -> (i32, i32) {
     mg += white_mg - black_mg
     eg += white_eg - black_eg
     let isolated = isolated_balance(b)
-    let white = taper(mg + MG_ISOLATED * isolated, eg + EG_ISOLATED * isolated, phase)
+    let (white_open, white_half) = rook_files(b, Color.White)
+    let (black_open, black_half) = rook_files(b, Color.Black)
+    let open = white_open - black_open
+    let half_open = white_half - black_half
+    mg += MG_ISOLATED * isolated + MG_OPEN * open + MG_HALF_OPEN * half_open
+    eg += EG_ISOLATED * isolated + EG_OPEN * open + EG_HALF_OPEN * half_open
+    let white = taper(mg, eg, phase)
     (TEMPO + (if b.side == Color.White { white } else { -white }), phase)
 }
 
