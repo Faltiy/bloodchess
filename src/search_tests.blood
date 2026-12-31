@@ -201,6 +201,48 @@ test "quiescence search sees mate when in check" {
     }
 }
 
+/// Quiescence search with the narrowest window, which is where captures get skipped.
+priv fn reaches(fen: str, value: i32) -> bool
+needs { std.sys.Clock, Control } fails { board.FenError } {
+    let b = board.Board.from_fen(fen)?
+    quiesce(mut Searcher.new(1), mut b, 6, value - 1, value) >= value
+}
+
+test "captures that cannot catch up are skipped, but none that matter" {
+    provide { std.sys.Clock.Fixed, Control.Quiet } {
+        for fen in [
+            // Promotions, with and without a capture. They win far more than what they take.
+            "3r2k1/P4ppp/8/8/8/8/5PPP/1r4K1 w - - 0 1", "1n1r2k1/P4ppp/8/8/8/8/5PPP/1r4K1 w - - 0 1",
+            "1R4k1/5ppp/8/8/8/8/p4PPP/3R2K1 b - - 0 1",
+            // Taking the last pawn leaves a knight or bishop that cannot win alone: a draw.
+            "7k/8/8/8/8/2n5/6p1/6K1 w - - 0 1", "6k1/6P1/8/2B5/8/8/8/7K b - - 0 1",
+            // Taking the last piece.
+            "6k1/5ppp/8/3r4/4P3/8/5PPP/6K1 w - - 0 1",
+            // Ordinary captures, en passant among them.
+            "r2q1rk1/ppp2ppp/2n5/3pp3/4P3/2N2N2/PPP2PPP/R2Q1RK1 w - - 0 1",
+            "r2q1rk1/ppp2ppp/2n5/3Pp3/8/2N2N2/PPP2PPP/R2Q1RK1 w - e6 0 1", KIWIPETE,
+        ] {
+            let b = board.Board.from_fen(fen)?
+            let value = quiesce(mut Searcher.new(1), mut b, 6, -score.INF, score.INF)
+            std.test.assert_eq(fen, reaches(fen, value)?, true)
+            std.test.assert_eq(fen, reaches(fen, value + 1)?, false)
+        }
+    }
+}
+
+test "skipping every capture still gives a usable bound" {
+    provide { std.sys.Clock.Fixed, Control.Quiet } {
+        let b = board.Board.from_fen("r2q1rk1/ppp2ppp/2n5/3pp3/4P3/2N2N2/PPP2PPP/R2Q1RK1 w - - 0 1")?
+        let s = Searcher.new(1)
+        // A queen up would not be enough here, so exd5 is not worth a look.
+        let value = quiesce(mut s, mut b, 6, 1500, 1501)
+        assert s.nodes == 1 && value <= 1500 && value >= eval.evaluate(b)
+        // In check nothing is skipped, however bad things are.
+        let checked = board.Board.from_fen("r3k2r/8/8/8/8/2n5/4q3/R3K3 w - - 0 1")?
+        assert quiesce(mut s, mut checked, 6, 1500, 1501) == score.mated_at(6)
+    }
+}
+
 /// Collects what a search reports.
 priv shareable service Seen { fn all() -> str; }
 

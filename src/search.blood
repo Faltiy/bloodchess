@@ -376,9 +376,19 @@ needs { std.sys.Clock, Control } {
         movegen.captures(b, mut s.moves[ply])
     }
     s.rate_moves(b, ply, MOVE_NONE)
+    let stand = best
+    let may_skip = !checked && has_pieces_to_spare(b, us.flip())
 
     for i in 0..s.moves[ply].len() {
         let m = if checked { s.next_move(b, ply, i) } else { s.best_left(ply, i) }
+        if may_skip && !m.is_promotion() {
+            // Too far behind for this capture to help, so do not look at it (delta pruning).
+            let most = most_after(b, m, stand)
+            if most <= low {
+                if most > best { best = most }
+                continue
+            }
+        }
         // A capture that loses material is unlikely to beat stopping here.
         if !checked && !see.at_least(b, m, 0) { continue }
         s.played[ply] = m
@@ -402,6 +412,23 @@ needs { std.sys.Clock, Control } {
     }
     if best == -score.INF { return score.mated_at(ply) }
     best
+}
+
+/// How much more than the captured piece a capture may gain, through better squares and pawns.
+priv const DELTA_MARGIN: i32 = 200
+
+/// The most a capture that does not promote is expected to lead to, from a static value of `stand`.
+priv fn most_after(b: board.Board, m: Move, stand: i32) -> i32 {
+    let victim = if m.is_en_passant() { PieceType.Pawn } else { b.piece_at(m.to()).kind() }
+    stand + eval.VALUES[victim.index()] + DELTA_MARGIN
+}
+
+/// Whether `side` has at least two pieces besides king and pawns. Taking the last one, or a pawn
+/// from a side with only one, can decide the game or make it a draw, which is worth far more
+/// than the captured piece.
+priv fn has_pieces_to_spare(b: board.Board, side: Color) -> bool {
+    let plain = b.pieces_of(side, PieceType.Pawn) | b.pieces_of(side, PieceType.King)
+    std.u64.clear_lowest(b.color_mask(side) & ~plain) != 0
 }
 
 /// Makes `m`, followed by the best line of the next ply, the best line of this one.
