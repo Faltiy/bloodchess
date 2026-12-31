@@ -239,3 +239,28 @@ test "movetime stops by the clock" {
         assert bests == 3
     }
 }
+
+/// Sends the knights out and back until `plies` moves are made, a multiple of 4.
+priv fn push_shuffle(mut line: str, plies: u64) {
+    for _ in 0..plies / 4 { line.push(" g1f3 g8f6 f3g1 f6g8") }
+}
+
+test "a game longer than a u16 can count does not stop the engine" {
+    // 65,536 moves without a capture or pawn move.
+    provide { FakeGui } {
+        let line = "position startpos moves"
+        push_shuffle(mut line, 65_536)
+        let reply = reply_to("$line\nd\ngo depth 1\n")?
+        assert reply.contains("Fen: rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 9999 9999\n")
+        assert reply.contains("bestmove ")
+    }
+    // Enough moves for the move number to pass 65,535 too. The pawn moves restart the other counter.
+    provide { FakeGui } {
+        let line = "position fen rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 9999 moves"
+        push_shuffle(mut line, 60_000)
+        line.push(" a2a3 a7a6")
+        push_shuffle(mut line, 60_000)
+        let reply = reply_to("$line\nd\n")?
+        assert reply.contains("Fen: rnbqkbnr/1ppppppp/p7/8/8/P7/1PPPPPPP/RNBQKBNR w KQkq - 9999 9999\n")
+    }
+}

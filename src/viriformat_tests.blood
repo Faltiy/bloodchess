@@ -201,3 +201,19 @@ test "reserved records are passed over, and a zero move number reads as 1" {
     assert g.start.fullmove == 1 && g.steps.len() == 5
     assert error_after_good(hex("0000000000000000 0500 0300 aa")?)? == .Some(ReadError.Truncated)
 }
+
+test "reads a game longer than a u16 can count" {
+    let b = board.Board.startpos()
+    let r = Recorder.new(b)
+    for _ in 0..16_384 {
+        for text in ["g1f3", "g8f6", "f3g1", "f6g8"] {
+            play(mut b, mut r, text, 0)?
+            b.compact_history()
+        }
+    }
+    let out = std.bytes.Bytes.new()
+    Recorder.finish(move r, .Draw, mut out)
+    let at: u64 = 0
+    assert next(out, mut at)?.steps.len() == 65_536
+    assert at == out.len()
+}

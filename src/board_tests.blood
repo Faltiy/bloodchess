@@ -120,3 +120,19 @@ test "compacting history keeps the newest entries" {
     b.compact_history()
     assert b.history_len == 100 && b.history[0].hash == 150 && b.history[99].hash == 249
 }
+
+test "both move counters stop at the largest a FEN may have" {
+    let b = Board.from_fen("6k1/8/8/8/8/8/P7/K7 w - - 9998 9998")?
+    for text in ["a1b1", "g8h8", "b1a1", "h8g8"] {
+        b.make_move(movegen.parse_uci(b, text)?)
+        b.compact_history()
+    }
+    assert b.halfmove_clock == MAX_FEN_CLOCK && b.fullmove == MAX_FEN_CLOCK
+    assert b.broken_invariant().is_none()
+    // The position can still be written and read.
+    assert Board.from_fen(b.to_fen())?.hash == b.hash
+    // A pawn move restarts one counter and leaves the other at its limit.
+    b.make_move(movegen.parse_uci(b, "a2a3")?)
+    b.compact_history()
+    assert b.halfmove_clock == 0 && b.fullmove == MAX_FEN_CLOCK
+}
