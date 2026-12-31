@@ -284,6 +284,22 @@ priv fn isolated_balance(b: board.Board) -> i32 {
     isolated_pawns(b, Color.Black).popcount().to_i32() - isolated_pawns(b, Color.White).popcount().to_i32()
 }
 
+/// Centipawns lost for each pawn beyond the first on a file.
+priv const MG_DOUBLED: i32 = 8
+priv const EG_DOUBLED: i32 = 18
+
+/// The pawns of a color with another of the same color somewhere below them on the same file.
+/// That leaves out one pawn on each file, whichever way the color moves.
+priv fn doubled_pawns(b: board.Board, color: Color) -> u64 {
+    let ours = b.pieces_of(color, PieceType.Pawn)
+    ours & fill_north(bitboard.north(ours))
+}
+
+/// How many more doubled pawns Black has than White.
+priv fn doubled_balance(b: board.Board) -> i32 {
+    doubled_pawns(b, Color.Black).popcount().to_i32() - doubled_pawns(b, Color.White).popcount().to_i32()
+}
+
 /// The score without mobility, from the side to move's point of view, and the phase.
 priv fn piece_score(b: board.Board) -> (i32, i32) {
     let mg: i32 = 0
@@ -302,7 +318,10 @@ priv fn piece_score(b: board.Board) -> (i32, i32) {
     mg += white_mg - black_mg
     eg += white_eg - black_eg
     let isolated = isolated_balance(b)
-    let white = taper(mg + MG_ISOLATED * isolated, eg + EG_ISOLATED * isolated, phase)
+    let doubled = doubled_balance(b)
+    mg += MG_ISOLATED * isolated + MG_DOUBLED * doubled
+    eg += EG_ISOLATED * isolated + EG_DOUBLED * doubled
+    let white = taper(mg, eg, phase)
     (TEMPO + (if b.side == Color.White { white } else { -white }), phase)
 }
 
