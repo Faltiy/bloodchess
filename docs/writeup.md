@@ -130,6 +130,12 @@ flowchart LR
 
 ---
 
+### 4.5 UCI Edge Cases
+
+- **Bad moves:** `position ... moves` stops before the first move that is malformed or illegal, keeps the moves before it, ignores the rest, and says so in an `info string`. A bad FEN leaves the old position in place. The message goes to stdout because GUIs log `info string` but often discard stderr.
+- **Shutting down:** `quit`, end of input, a closed stdout and Ctrl+C each end a running search in under 100 ms (`scripts/shutdown_test.py`). A closed stdout is noticed at the next write. Ctrl+C is left to the operating system: the engine has no files to save, so it needs no handler.
+- **End of input with a limited search:** the search finishes first, so commands can be piped in from a file.
+
 ## 5. Development Environment & Toolchain
 
 Primary target is **native Windows 10/11 x86-64** (`x86_64-pc-windows-msvc`, experimental in Blood `0.x`):
