@@ -1,6 +1,7 @@
 # Blood build artifacts & caches
 target/
 *.exe
+/bloodchess
 *.obj
 *.pdb
 *.lib

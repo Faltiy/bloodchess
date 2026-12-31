@@ -1,0 +1,50 @@
+name: verify
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      slow:
+        description: Also run tests tagged slow
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: verify-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # Change both together. The digest is in SHA256SUMS.txt of the Blood release.
+  BLOOD_VERSION: 0.0.27
+  BLOOD_SHA256: cf8ed8424b7a6bf28425c3464ba9f4d4c005bd0a3c424a14df612ece0e28878a
+
+jobs:
+  linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install Blood
+        run: |
+          archive="$RUNNER_TEMP/blood.tar.gz"
+          curl -fsSL --retry 3 -o "$archive" \
+            "https://github.com/anomalyco/blood/releases/download/v$BLOOD_VERSION/blood-$BLOOD_VERSION-linux-x86_64.tar.gz"
+          echo "$BLOOD_SHA256  $archive" | sha256sum -c -
+          mkdir "$RUNNER_TEMP/blood"
+          tar -xzf "$archive" -C "$RUNNER_TEMP/blood"
+          echo "$RUNNER_TEMP/blood" >> "$GITHUB_PATH"
+      - run: blood --version && clang --version
+      - run: blood check
+      - run: blood lint
+      - name: blood test
+        run: blood test ${{ inputs.slow && ' ' || '--skip-tag slow' }}
+      - run: blood build main -o bloodchess
+      - name: Smoke test
+        run: |
+          test -z "$(./bloodchess < /dev/null)"
+          printf 'uci\nquit\n' | ./bloodchess | grep -x uciok

@@ -15,10 +15,10 @@ Build a fast, correct, **club-level** UCI chess engine **from scratch** in **Blo
 
 Why Blood makes an interesting host for a chess engine:
 - **Zero-GC, lifetime-free ownership** with native LLVM compilation (`x86_64-pc-windows-msvc`, Linux, macOS, and WebAssembly).
-- **Hardware bit-manipulation intrinsics** in `std/bits.blood` (`std.u64.trailing_zeros`, `leading_zeros`, `popcount`, `swap_bytes`, `reverse_bits`, `mul_hi`, `mul_wide`).
+- **Hardware bit-manipulation intrinsics** in `std/bits.blood` (`std.u64.trailing_zeros`, `leading_zeros`, `popcount`, `clear_lowest`, `mask_below`, `bit`, `prefix_xor`, `clmul`, `swap_bytes`, `reverse_bits`, `mul_hi`, `mul_wide`).
 - **Built-in verification & profiling primitives** directly suited to engine correctness and NPS tuning:
-  - `@overflow(wrap)` per function for Zobrist hashing, magic bitboards, and `bb & (bb - 1)`.
-  - `@budget(max_heap_allocs: 0)` to enforce **zero heap allocations** inside hot search/movegen paths via tests.
+  - `@overflow(wrap)` per function for Zobrist hashing and magic bitboards. Release builds keep overflow checks everywhere else.
+  - `@budget(max_heap_allocs: 0)` to enforce **zero heap allocations** inside hot search/movegen paths, placed on private test wrappers because a budget stops inlining.
   - Typed effects (`needs { ... }`, `provide { ... }`) to test the UCI loop deterministically with fake stdin/stdout/clock.
   - Built-in property-based testing (with automatic shrinking) and `blood bench` / `blood profile` (`--asm`, `--alloc`, `--compare`).
 - **Bonus target:** Blood compiles to compact WebAssembly, leaving the door open for a browser-playable version later.
@@ -77,8 +77,8 @@ flowchart LR
 | `src/eval.blood` | Tapered evaluation (midgame/endgame phase), PSTs, material, optional pawn/mobility terms | Pure `Copy` arithmetic |
 | `src/search.blood` | Iterative deepening, Alpha-Beta/PVS, Quiescence, move ordering, time management | `needs { std.sys.Clock }` for mockable time |
 | `src/uci.blood` | Stdin/stdout UCI parser & emitter, `go wtime/btime/depth/nodes/movetime`, `perft` | `needs { std.sys.Stdio, std.sys.Clock }` |
-| `src/main.blood` | Entry point providing `std.sys.Host` (or granular `Stdio` + `Clock`) | `pub fn main() -> u8` |
-| `tests/` | Perft suite, FEN round-trip tests, property tests, zero-alloc `@budget` tests, mocked UCI tests | `provide { ... }`, property shrinking |
+| `src/main.blood` | Entry point. `provide { std.sys.Host }` is allowed only in roots (`main` and tests) and is lazy | `pub fn main() -> u8` |
+| `src/*_tests.blood` | Perft suite, FEN round-trip tests, property tests, zero-alloc `@budget` tests, mocked UCI tests | `provide { ... }`, property shrinking |
 
 ---
 
@@ -92,8 +92,8 @@ flowchart LR
   - Bits `6..=11`: `to` square (0–63)
   - Bits `12..=15`: flags (quiet, double pawn push, king/queen castle, capture, en passant, 4 promotion types, 4 capture-promotion types)
 - **Undo stack:** Fixed-size history array storing `captured_piece`, `castling`, `ep_square`, `halfmove_clock`, and `zobrist_hash` — zero allocation, instant `unmake_move`.
-- **Bitboard helpers (`@overflow(wrap)`):**
-  - `pop_lsb`: `sq = bb.trailing_zeros()`, `bb = bb & (bb - 1)`
+- **Bitboard helpers:**
+  - `pop_lsb`: `sq = bb.trailing_zeros()`, `bb = std.u64.clear_lowest(bb)`
   - Vertical flip (for Black PST indexing): `sq ^ 56` (or `bb.swap_bytes()` for whole bitboards)
 
 ### 4.2 Sliding Piece Attacks
@@ -103,8 +103,8 @@ flowchart LR
 
 ### 4.3 Arithmetic & Safety Nuances in Blood
 - **Checked arithmetic by default:** Blood traps integer overflow unless a function is annotated `@overflow(wrap)`.
-  - Annotate Zobrist hashing, PRNG, magic indexing, and `bb & (bb - 1)` explicitly with `@overflow(wrap)`.
-  - Keep evaluation/search math checked during debug/tests to catch accidental score overflows early (e.g., mate score ± ply edge cases).
+  - Annotate Zobrist hashing, PRNG, and magic indexing explicitly with `@overflow(wrap)`.
+  - Keep evaluation/search math checked (in release builds too) to catch accidental score overflows early (e.g., mate score ± ply edge cases).
 - **No implicit integer casts (`as`):** Use explicit `.to_u64()`, `.to_u32()`, `.to_i32()`, etc.
 - **No trailing semicolons; `let` is mutable by default** (use `let x: T = ...`, not `let mut`).
 - **Explicit `pub` / `priv`** visibility on all items and struct fields.
@@ -131,6 +131,11 @@ Primary target is **native Windows 10/11 x86-64** (`x86_64-pc-windows-msvc`, exp
   - Visual Studio C++ Build Tools (desktop C++ workload)
   - Windows 10 or 11 SDK
   - CPU: `x86-64-v3` (AVX2) default; set `BLOOD_CPU=generic` or `x86-64` on older CPUs
+- **Release flags:** all of these build and run on Windows with Blood 0.0.27 and LLVM 23: `--opt 3`, `--lto thin`, `--lto full`, `BLOOD_CPU=native`, and PGO. No speed is claimed yet, since there is no engine to measure. For PGO:
+  1. `blood build main --pgo generate=prof -o pgo.exe`, then run it on a typical workload.
+  2. `llvm-profdata merge -o m.profdata prof\*.profraw` (`C:\Program Files\LLVM\bin`).
+  3. `blood build main --pgo use=m.profdata -o bloodchess.exe`.
+- **CI:** `.github/workflows/verify.yml` runs the gate on Linux x86-64 with Blood pinned to 0.0.27 by SHA-256. It covers the Linux build; Windows is checked with `scripts/verify.ps1`.
 - **Fallback:** WSL2 Linux x86-64 if experimental Windows quirks block progress (WSL2 also supports `blood rewrite`).
 
 ### 5.1 Windows setup notes
@@ -185,6 +190,8 @@ See [`docs/issues.md`](issues.md) for the full 141-issue engineering backlog (`B
 
 *To be filled in as milestones land.*
 
-| Milestone | Date | Commit | `startpos` perft(6) | Search NPS | Notes |
-|---|---|---|---|---|---|
-| Baseline | — | — | — | — | — |
+Record one row per measured change, on an idle machine, with the exact build flags. NPS is nodes per second. Leave a cell as — when it was not measured.
+
+| Milestone | Date | Commit | Build flags | CPU | `startpos` perft(6) NPS | Kiwipete perft(5) NPS | Search NPS | SPRT Elo | Notes |
+|---|---|---|---|---|---|---|---|---|---|
+| Baseline | — | — | — | — | — | — | — | — | — |

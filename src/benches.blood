@@ -1,0 +1,15 @@
+// Benchmarks for `blood bench`. Each is a `pub fn bench_*(mut b: std.perf.Bencher) -> u64`
+// with no `needs`, `fails`, `requires` or type parameters.
+
+/// Checks that the harness runs. Drains one bitboard per step.
+pub fn bench_smoke(mut b: std.perf.Bencher) -> u64 {
+    let acc: u64 = 0
+    while b.step() {
+        let bb: u64 = 0x8100_0000_0000_0081u64.black_box()
+        while bb != 0 {
+            acc = acc.wrapping_add(bb.trailing_zeros())
+            bb = std.u64.clear_lowest(bb)
+        }
+    }
+    acc
+}
