@@ -1,0 +1,69 @@
+namespace eval
+
+priv fn eval_of(fen: str) -> i32 fails { board.FenError } { evaluate(board.Board.from_fen(fen)?) }
+
+/// The same position with the colors swapped and the board turned over.
+priv fn mirror(fen: str) -> str {
+    let fields = fen.split(" ")
+    let ranks = fields[0].split("/")
+    let out = ""
+    for i in 0..8 {
+        if i > 0 { out.push("/") }
+        out.push(swap_case(ranks[7 - i]))
+    }
+    out.push(if fields[1] == "w" { " b " } else { " w " })
+    out.push(swap_case(fields[2]))
+    out.push(" ")
+    out.push(fields[3].replace("3", "x").replace("6", "3").replace("x", "6"))
+    out.push(" ${fields[4]} ${fields[5]}")
+    out
+}
+
+priv fn swap_case(s: str) -> str {
+    let out = ""
+    for i in 0..s.len() {
+        let c = s.byte(i) & 127
+        let letter = c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z'
+        out.push_byte(if letter { (c ^ 32) & 127 } else { c })
+    }
+    out
+}
+
+test "a mirrored position scores exactly the same" {
+    for fen in [
+        "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1",
+        "r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1",
+        "8/2p5/3p4/KP5r/1R3p1k/8/4P1P1/8 w - - 0 1",
+        "r3k2r/Pppp1ppp/1b3nbN/nP6/BBP1P3/q4N2/Pp1P2PP/R2Q1RK1 w kq - 0 1",
+        "rnbq1k1r/pp1Pbppp/2p5/8/2B5/8/PPP1NnPP/RNBQK2R w KQ - 1 8",
+        "4k3/8/8/3pP3/8/8/8/4K3 w - d6 0 1",
+    ] {
+        assert eval_of(mirror(fen))? == eval_of(fen)?
+        assert mirror(mirror(fen)) == fen
+    }
+}
+
+test "the score is for the side to move" {
+    assert eval_of("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1")? == 0
+    let white_up = "4k3/8/8/8/8/8/8/Q3K3"
+    assert eval_of("$white_up w - - 0 1")? > 800
+    assert eval_of("$white_up b - - 0 1")? == -eval_of("$white_up w - - 0 1")?
+}
+
+test "the tables are the right way up" {
+    // A pawn about to promote beats one at home, for both colors.
+    assert eval_of("4k3/P7/8/8/8/8/8/4K3 w - - 0 1")? == eval_of("4k3/8/8/8/8/8/P7/4K3 w - - 0 1")? + 45
+    assert eval_of("4k3/8/8/8/8/8/p7/4K3 b - - 0 1")? == eval_of("4k3/p7/8/8/8/8/8/4K3 b - - 0 1")? + 45
+    // Castled beats the center, and a central knight beats one in the corner.
+    assert eval_of("4k3/8/8/8/8/8/8/6K1 w - - 0 1")? == eval_of("4k3/8/8/8/8/8/8/4K3 w - - 0 1")? + 30
+    assert eval_of("4k3/8/8/8/3N4/8/8/4K3 w - - 0 1")? == eval_of("4k3/8/8/8/8/8/8/N3K3 w - - 0 1")? + 70
+    // The queen's table is the only lopsided one: b3 is 5 and g3 is 0.
+    assert eval_of("4k3/8/8/8/8/1Q6/8/4K3 w - - 0 1")? == eval_of("4k3/8/8/8/8/6Q1/8/4K3 w - - 0 1")? + 5
+}
+
+@budget(max_heap_allocs: 0, max_buffer_copies: 0)
+priv fn evaluate_without_heap(b: board.Board) -> i32 { evaluate(b) }
+
+test "evaluating never touches the heap" {
+    assert evaluate_without_heap(board.Board.startpos()) == 0
+}
