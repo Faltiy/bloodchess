@@ -140,7 +140,7 @@ Fruit beat much larger engines with a few well-tuned evaluation terms, so `eval.
 3. **Is symmetric:** the test that compares positions with their mirror images passes, with a position that uses the term.
 4. **Wins its own match:** `scripts/match.py` accepts it against the build without it. Test one term at a time.
 
-Add terms in this order, each measured before the next: tapered piece-square tables, mobility, basic pawn structure, then anything else.
+Add terms in this order, each measured before the next: tapered piece-square tables, mobility, basic pawn structure, then anything else. A first version of mobility was rejected (section 7.1): it was not worth its cost in speed.
 
 | Term | Why it is there | Match |
 |---|---|---|
@@ -157,7 +157,7 @@ python scripts/match.py new.exe old.exe --tc 8+0.08          # needs an idle one
 
 - The match is a sequential probability ratio test: it stops when the result clearly fits "worth `--elo1`" (default 10) or "worth `--elo0`" (default 0), each with a 5% chance of error.
 - Openings are 8 random legal moves that the old build scores within a pawn of level, each played twice with the colors swapped. They come from a seed, so no opening file or license is needed.
-- `--nodes` does not notice a slower engine. For a change that costs speed, compare nodes per second too, or use `--tc`.
+- `--nodes` does not notice a slower engine. For a change that costs speed, measure the CPU time per node of both builds and give the old one as many more nodes with `--old-nodes`, or use `--tc`.
 - Log every result in section 7.1, rejected changes included, so that nobody tries them again blindly.
 
 ---
@@ -251,3 +251,4 @@ One row per tested change, rejected ones included. All matches use `scripts/matc
 |---|---|---|---|---|---|---|---|---|
 | 2026-12-30 | Tapered PeSTO tables (BC-054) | One middlegame table | 10,000 nodes | 206 | 136 / 17 / 53 | +148 ± 50 | Accepted | Seed 1. About 16% fewer nodes per second (2.60 M against 3.11 M, median of 12 alternating runs, other programs running), which a node limit does not count. |
 | 2026-12-30 | 10 centipawns for the side to move (BC-054) | Tapered tables without it | 3,000 nodes | 856 | 425 / 104 / 327 | +40 ± 22 | Accepted | Seed 2. |
+| 2026-12-30 | Mobility of knights, bishops, rooks and queens (BC-055) | Tapered tables and tempo | 5,000 nodes, 6,100 for the old build | 3,856 | 1603 / 621 / 1632 | -3 ± 10 | Rejected | Seed 3. Safe squares above a usual number, with the linear weights of Fruit 2.1. It needs about 22% more CPU time per node (median of 16 alternating runs from 0.93 to 1.68 times, other programs running), so the old build got 22% more nodes. The code is on branch `bc-055-mobility`. |
