@@ -94,6 +94,54 @@ test "draws by the 50-move rule are forgotten once the clock is lower" {
     }
 }
 
+/// Searches without reusing scores from the table, so that the order of moves cannot matter.
+priv fn score_in_order(fen: str, depth: u64) -> i32
+needs { std.sys.Clock, Control } fails { board.FenError } {
+    let b = board.Board.from_fen(fen)?
+    let s = Searcher.new(1)
+    s.reuse_scores = false
+    s.run(mut b, Limits { depth }).score
+}
+
+// Catches a term with the wrong sign for one color, which the same test for the evaluation
+// cannot see if the search adds it. Repeat it with every option that shifts scores, such as
+// contempt, set to something other than 0: at 0 a wrong sign makes no difference.
+//
+// Pruning that depends on the order of moves, such as late move reductions, has to be turned
+// off here as well.
+priv const COLOR_FENS: [str; 10] = [
+    STARTPOS,
+    KIWIPETE,
+    "8/2p5/3p4/KP5r/1R3p1k/8/4P1P1/8 w - - 0 1",
+    "rnbq1k1r/pp1Pbppp/2p5/8/2B5/8/PPP1NnPP/RNBQK2R w KQ - 1 8",
+    "r4rk1/1pp1qppp/p1np1n2/2b1p1B1/2B1P1b1/P1NP1N2/1PP1QPPP/R4RK1 w - - 0 10",
+    "6k1/5ppp/8/3q4/8/2N5/5PPP/3Q2K1 w - - 60 40",
+    // Reusing scores makes this one differ by a centipawn at depth 5.
+    "8/5k2/8/8/3R4/4K3/3P4/7r w - - 0 1",
+    // A mate, a draw by the 50-move rule, and one by perpetual check.
+    "7k/8/5K2/8/8/8/8/Q7 w - - 0 1",
+    "8/8/8/3k4/8/8/8/R3K3 w - - 97 100",
+    "6k1/6p1/8/7Q/8/8/qr6/7K w - - 0 1",
+]
+
+priv fn assert_same_for_both_colors(first: u64, last: u64)
+needs { std.sys.Clock, Control, std.test.Asserts } fails { board.FenError } {
+    for fen in COLOR_FENS {
+        for depth in first..=last {
+            std.test.assert_eq("$fen, depth $depth", score_in_order(eval.mirror(fen), depth)?, score_in_order(fen, depth)?)
+        }
+    }
+}
+
+test "the search scores a position and its mirror image the same" {
+    provide { std.sys.Clock.Fixed, Control.Quiet } { assert_same_for_both_colors(1, 3)? }
+}
+
+@tag("slow")
+test "the same for both colors, deeper" {
+    provide { std.sys.Clock.Fixed, Control.Quiet } { assert_same_for_both_colors(4, 5)? }
+}
+
 test "finished games have no best move" {
     provide { std.sys.Clock.Fixed, Control.Quiet } {
         let mated = solve("R5k1/5ppp/8/8/8/8/8/4K3 b - - 0 1", 5)?
