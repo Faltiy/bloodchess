@@ -2,7 +2,7 @@
 
 A club-level UCI chess engine built from scratch in [Blood](https://github.com/anomalyco/blood) (`v0.0.27`).
 
-> **Status:** Playable over UCI (Milestone 2). No transposition table or pruning yet, so it is not strong.
+> **Status:** Playable over UCI (Milestone 2). It has a transposition table but no pruning yet, so it is not strong.
 
 ## Overview
 

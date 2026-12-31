@@ -7,7 +7,7 @@ priv const KIWIPETE: str = "r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3
 priv fn solve(fen: str, depth: u64) -> Found
 needs { std.sys.Clock, Control } fails { board.FenError } {
     let b = board.Board.from_fen(fen)?
-    let s = Searcher.new()
+    let s = Searcher.new(1)
     s.run(mut b, Limits { depth })
 }
 
@@ -63,7 +63,7 @@ test "the winning side does not repeat a third time" {
         for text in "e1d1 e8d8 d1e1 d8e8 e1d1 e8d8 d1e1 d8e8".split(" ") {
             b.make_move(movegen.parse_uci(mut b, text)?)
         }
-        let s = Searcher.new()
+        let s = Searcher.new(1)
         let found = s.run(mut b, Limits { depth: 3 })
         assert found.best.to_uci() != "e1d1" && found.score > 500
     }
@@ -87,7 +87,7 @@ test "finished games have no best move" {
 
 test "quiescence search sees mate when in check" {
     provide { std.sys.Clock.Fixed, Control.Quiet } {
-        let s = Searcher.new()
+        let s = Searcher.new(1)
         let mated = board.Board.from_fen("R5k1/5ppp/8/8/8/8/8/4K3 b - - 0 1")?
         assert quiesce(mut s, mut mated, 6, -score.INF, score.INF) == score.mated_at(6)
         // In check but not mated: it may not take the static value, which ignores the rook.
@@ -137,7 +137,7 @@ test "each depth is reported with a line of legal moves" {
 
 test "stopping anywhere gives a legal move and an intact board" {
     provide { std.sys.Clock.Fixed, Control.Quiet } {
-        let s = Searcher.new()
+        let s = Searcher.new(1)
         let b = board.Board.from_fen(KIWIPETE)?
         let hash = b.hash
         let nodes: u64 = 1
@@ -158,7 +158,7 @@ test "an unfinished depth does not lose the move already found" {
         let first = solve(fen, 1)?.nodes
         for extra in 0..60 {
             let b = board.Board.from_fen(fen)?
-            let s = Searcher.new()
+            let s = Searcher.new(1)
             let found = s.run(mut b, Limits { nodes: first + 1 + extra * 7 })
             assert found.best.to_uci() == "e4d5"
         }
@@ -171,7 +171,7 @@ test "time limits" {
         // after each depth.
         std.sys.Clock.Test.set_step(std.time.millis(1))
         let b = board.Board.from_fen(KIWIPETE)?
-        let s = Searcher.new()
+        let s = Searcher.new(1)
         let hard = s.run(mut b, Limits { hard_ms: 10 })
         assert hard.nodes <= 10 * 1024 && hard.nodes & 1023 == 0 && !hard.best.is_none()
         let soft = s.run(mut b, Limits { soft_ms: 1 })
@@ -193,19 +193,63 @@ test "a stop request ends the search within 1,024 nodes" {
     }
 }
 
-test "the same search twice gives the same result" {
+test "a cleared table gives the same search again, a kept one a quicker search" {
     provide { std.sys.Clock.Fixed, Control.Quiet } {
-        let s = Searcher.new()
+        let s = Searcher.new(1)
         let b = board.Board.from_fen(KIWIPETE)?
-        let first = s.run(mut b, Limits { depth: 3 })
-        let again = s.run(mut b, Limits { depth: 3 })
+        let first = s.run(mut b, Limits { depth: 4 })
+        let kept = s.run(mut b, Limits { depth: 4 })
+        s.table.clear()
+        let again = s.run(mut b, Limits { depth: 4 })
         assert first.nodes == again.nodes && first.best == again.best && first.score == again.score
+        assert kept.nodes < first.nodes && kept.best == first.best
+    }
+}
+
+/// Fills the table with nonsense for every position within `depth` moves, as if each hash
+/// belonged to some other position too.
+priv fn poison(mut s: Searcher, mut b: board.Board, depth: u64, mut t: std.Tape) {
+    let m = Move.new(Square.from_index(t.pick(64)), Square.from_index(t.pick(64)), t.pick(16).to_u16())
+    let bound = match t.pick(3) { 0 => tt.Bound.Exact, 1 => tt.Bound.Lower, _ => tt.Bound.Upper }
+    s.table.store(b.hash, m, t.pick(58_001).to_i32() - 29_000, t.pick(128), bound, 0)
+    if depth == 0 { return }
+    let list = MoveList.new()
+    movegen.legal(mut b, mut list)
+    for i in 0..list.len() {
+        b.make_move(list.at(i))
+        poison(mut s, mut b, depth - 1, mut t)
+        b.unmake_move(list.at(i))
+    }
+}
+
+test "colliding hashes never lead to an illegal move" (seed: u64, mut t: std.Tape) {
+    provide { std.sys.Clock.Fixed, Control.Quiet } {
+        let s = Searcher.new(1)
+        let b = board.Board.from_fen(if t.pick(2) == 0 { KIWIPETE } else { "8/2p5/3p4/KP5r/1R3p1k/8/4P1P1/8 w - - 0 1" })?
+        let fen = b.to_fen()
+        // As in the search to come, so that none of it counts as outdated.
+        s.table.new_search()
+        poison(mut s, mut b, 1, mut t)
+        let found = s.run(mut b, Limits { depth: 2 })
+        assert movegen.parse_uci(mut b, found.best.to_uci())? == found.best
+        assert b.to_fen() == fen && b.broken_invariant() == Option.None
+        for i in 0..s.line.len() { b.make_move(movegen.parse_uci(mut b, s.line[i].to_uci())?) }
+    }
+}
+
+test "searchmoves does not leave a false result behind" {
+    provide { std.sys.Clock.Fixed, Control.Quiet } {
+        let s = Searcher.new(1)
+        let b = board.Board.from_fen("4k3/8/8/3q4/4P3/8/8/4K3 w - - 0 1")?
+        s.only.push(movegen.parse_uci(mut b, "e1e2")?)
+        let _ = s.run(mut b, Limits { depth: 3 })
+        assert s.table.probe(b.hash).is_none()
     }
 }
 
 test "the deepest line fits on the stack" {
     provide { std.sys.Clock.Fixed, Control.Quiet } {
-        let s = Searcher.new()
+        let s = Searcher.new(1)
         s.limits.nodes = 50_000
         s.line.push(MOVE_NONE)
         let b = board.Board.from_fen(KIWIPETE)?
@@ -223,7 +267,7 @@ needs { std.sys.Clock, Control } {
 
 test "searching never touches the heap" {
     provide { std.sys.Clock.Fixed, Control.Quiet } {
-        let s = Searcher.new()
+        let s = Searcher.new(1)
         let b = board.Board.from_fen(KIWIPETE)?
         assert run_without_heap(mut s, mut b) > 1000
     }

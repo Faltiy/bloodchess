@@ -63,20 +63,25 @@ flowchart LR
     Board --> Zobrist["zobrist.blood\n(Incremental Hashing)"]
 ```
 
-### Planned Module Layout
+### Module Layout
 
 | File | Responsibility | Key Blood Features Used |
 |---|---|---|
-| `package.blood` | Package manifest, entry point, capabilities (`.Stdio`, `.Clock`) | Data-in-Blood config |
+| `package.blood` | Package manifest, entry point, capabilities (`.Stdio`, `.Clock`, `.Process`, `.Scheduler`) | Data-in-Blood config |
 | `src/types.blood` | `Square`, `Color`, `Piece`, packed `Move` (`u16`), `CastlingRights`, `UndoInfo` | `@derive(Copy, Eq)` value types |
 | `src/attacks.blood` | Precomputed knight/king/pawn tables + plain magic bitboards for rook/bishop/queen | `@overflow(wrap)`, fixed arrays `[u64; 64]` |
-| `src/zobrist.blood` | Deterministic PRNG (SplitMix64/xoshiro) keys for pieces, side, castling, ep | `@overflow(wrap)`, startup init |
-| `src/board.blood` | 12 piece bitboards + 3 occupancy bitboards, mailbox `[u8; 64]`, FEN parse/format, `make_move` / `unmake_move` | `std.u64.trailing_zeros`, `popcount`, `swap_bytes` |
-| `src/movegen.blood` | Pseudo-legal & legal move generation, attack detection, `is_in_check`, `perft` | Fixed stack buffers (zero heap alloc) |
-| `src/tt.blood` | Power-of-two Transposition Table (exact/lower/upper flags, depth, score, best move) | `std.u64.mul_hi` indexing (no `%`) |
-| `src/eval.blood` | Tapered evaluation (midgame/endgame phase), PSTs, material, optional pawn/mobility terms | Pure `Copy` arithmetic |
-| `src/search.blood` | Iterative deepening, Alpha-Beta/PVS, Quiescence, move ordering, time management | `needs { std.sys.Clock }` for mockable time |
-| `src/uci.blood` | Stdin/stdout UCI parser & emitter, `go wtime/btime/depth/nodes/movetime`, `perft` | `needs { std.sys.Stdio, std.sys.Clock }` |
+| `src/bitboard.blood` | File and rank masks, shifts that never wrap, `pop_lsb` | `std.u64` helpers |
+| `src/zobrist.blood` | SplitMix64 keys for pieces, side, castling and en passant file | `@overflow(wrap)`, compile-time `const` table |
+| `src/board.blood` | 12 piece bitboards + 3 occupancy bitboards, mailbox, incremental hash, attack detection, `make_move` / `unmake_move`, invariant check | Fixed-size history, `priv` fields only `board` can write |
+| `src/fen.blood` | FEN reading with typed errors, and writing | `fails { FenError }` |
+| `src/movegen.blood` | Pseudo-legal & legal move generation, UCI move parsing, `perft` | Fixed stack buffers (zero heap alloc) |
+| `src/rules.blood` | Mate, stalemate and the draw rules | Exhaustive `match` |
+| `src/score.blood` | Score limits, mate distances, UCI score text | Overflow checks stay on |
+| `src/tt.blood` | Transposition table: 16-byte entries, one per slot, any size from 1 to 1024 MB | `std.u64.mul_hi` indexing (no `%`) |
+| `src/eval.blood` | Material and piece-square bonuses (tapering is BC-054) | Pure `Copy` arithmetic |
+| `src/search.blood` | Iterative deepening, alpha-beta, quiescence search, move ordering | `needs { std.sys.Clock, Control }`, so tests can fake time and `stop` |
+| `src/uci.blood` | UCI commands, options, output and time per move | `needs { std.sys.Stdio, std.sys.Clock }` |
+| `src/link.blood` | Reads stdin on a second task, so commands are heard during a search | `scope` / `fork`, `std.sync.Channel` |
 | `src/main.blood` | Entry point. `provide { std.sys.Host }` is allowed only in roots (`main` and tests) and is lazy | `pub fn main() -> u8` |
 | `src/*_tests.blood` | Perft suite, FEN round-trip tests, property tests, zero-alloc `@budget` tests, mocked UCI tests | `provide { ... }`, property shrinking |
 
@@ -167,7 +172,7 @@ See [`docs/issues.md`](issues.md) for the full 141-issue engineering backlog (`B
   - Rename `Faltiy/Chess_Engine` → `Faltiy/bloodchess` (private, MIT) — done.
   - Install Blood `v0.0.27` + LLVM/Clang/lld-link + MSVC Build Tools / Windows SDK.
   - Verify `blood --version`, `blood test`, `blood check`, `blood build`.
-- [ ] **Milestone 1 — Board, FEN & Move Generator**
+- [x] **Milestone 1 — Board, FEN & Move Generator**
   - `types.blood`, `attacks.blood`, `zobrist.blood`, `board.blood`, `movegen.blood`.
   - Pass full `perft` suite (`startpos`, Kiwipete, Pos 3–6).
   - Verify Zobrist consistency and zero heap allocations via `@budget`.

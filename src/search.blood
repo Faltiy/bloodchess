@@ -25,6 +25,8 @@ pub struct Progress {
     pub score: i32
     pub nodes: u64
     pub time_ms: u64
+    /// How full the transposition table is, in thousandths.
+    pub hashfull: u64
 }
 
 /// When to stop. The defaults never do, short of the deepest depth.
@@ -53,6 +55,8 @@ pub struct Found {
 pub struct Searcher {
     /// If not empty, the only moves to consider at the root. Kept until changed.
     pub only: Vec<Move>
+    /// Kept between searches of one game. Clear it for a new one.
+    pub table: tt.Table
     priv limits: Limits
     priv start_ns: u64
     priv nodes: u64
@@ -68,7 +72,8 @@ pub struct Searcher {
     priv pv_len: Vec<u64>
 }
 
-pub fn Searcher.new() -> Searcher {
+/// Uses a table of `hash_mb` megabytes.
+pub fn Searcher.new(hash_mb: u64) -> Searcher {
     let moves: Vec<MoveList> = Vec.with_capacity(score.MAX_PLY)
     let scores: Vec<MoveScores> = Vec.with_capacity(score.MAX_PLY)
     for _ in 0..score.MAX_PLY {
@@ -77,6 +82,7 @@ pub fn Searcher.new() -> Searcher {
     }
     Searcher {
         only: []
+        table: tt.Table.new(hash_mb)
         limits: Limits {}
         start_ns: 0
         nodes: 0
@@ -102,6 +108,7 @@ needs { std.sys.Clock, Control } {
     s.seldepth = 0
     s.stopped = false
     s.line.clear()
+    s.table.new_search()
 
     let legal = MoveList.new()
     movegen.legal(mut b, mut legal)
@@ -135,7 +142,8 @@ needs { std.sys.Clock, Control } {
         found.depth = depth
         let time_ms = s.elapsed_ms()
         let nodes = s.nodes
-        Control.report(Progress { depth, seldepth: s.seldepth, score: value, nodes, time_ms }, s.line)
+        let hashfull = s.table.permille_used()
+        Control.report(Progress { depth, seldepth: s.seldepth, score: value, nodes, time_ms, hashfull }, s.line)
         if time_ms >= limits.soft_ms { break }
     }
     found.nodes = s.nodes
@@ -178,12 +186,24 @@ needs { std.sys.Clock, Control } {
     if ply > 0 && is_draw(mut b, ply) { return score.DRAW }
     if ply >= score.MAX_PLY - 1 { return eval.evaluate(b) }
 
+    let hint = MOVE_NONE
+    if s.table.probe(b.hash) is .Some(known) {
+        hint = known.best
+        if ply > 0 && known.depth.to_u64() >= depth && settles(known, ply, alpha, beta)
+            && b.halfmove_clock < NEAR_FIFTY {
+            return known.score_at(ply)
+        }
+    }
+    // The last depth's best line is a better guide at the root than the table.
+    if ply == 0 { hint = s.line[0] }
+
     let us = b.side
     s.moves[ply].clear()
     movegen.pseudo_legal(b, mut s.moves[ply])
-    s.rate_moves(b, ply)
+    s.rate_moves(b, ply, hint)
 
     let best = -score.INF
+    let best_move = MOVE_NONE
     let low = alpha
     for i in 0..s.moves[ply].len() {
         let m = s.next_move(ply, i)
@@ -200,6 +220,7 @@ needs { std.sys.Clock, Control } {
             best = value
             if value > low {
                 low = value
+                best_move = m
                 s.extend_line(ply, m)
                 if low >= beta { break }
             }
@@ -207,7 +228,27 @@ needs { std.sys.Clock, Control } {
     }
     // Only a position without a legal move leaves `best` unset.
     if best == -score.INF { return if b.in_check(us) { score.mated_at(ply) } else { score.DRAW } }
+    let bound = if best >= beta { tt.Bound.Lower } else if best > alpha { tt.Bound.Exact } else { tt.Bound.Upper }
+    // With `searchmoves` the root's result is not the position's true value.
+    if ply > 0 || s.only.is_empty() { s.table.store(b.hash, best_move, best, depth, bound, ply) }
     best
+}
+
+/// The table does not know how close the 50-move rule is, so from here on its scores are not
+/// trusted, only its moves.
+priv const NEAR_FIFTY: u16 = 80
+
+/// Whether a stored score answers the question a search with this window asks. An exact score
+/// inside the window would too, but taking it would cut the best line short, so such positions
+/// are searched again. That is cheap: they are few, and their best move is known.
+priv fn settles(e: tt.Entry, ply: u64, alpha: i32, beta: i32) -> bool {
+    let s = e.score_at(ply)
+    match e.bound {
+        .Exact => s <= alpha || s >= beta
+        .Lower => s >= beta
+        .Upper => s <= alpha
+        .None => false
+    }
 }
 
 /// Follows captures and queen promotions until the position is quiet. The side to move may
@@ -234,7 +275,7 @@ needs { std.sys.Clock, Control } {
         if best > low { low = best }
         movegen.captures(b, mut s.moves[ply])
     }
-    s.rate_moves(b, ply)
+    s.rate_moves(b, ply, MOVE_NONE)
 
     for i in 0..s.moves[ply].len() {
         let m = s.next_move(ply, i)
@@ -269,9 +310,9 @@ priv fn Searcher.extend_line(mut s: Searcher, ply: u64, m: Move) {
     s.pv_len[ply] = n + 1
 }
 
-/// Gives every move of this ply a score to be tried by: the best move of the last depth at
-/// the root, then the most valuable victim taken by the least valuable attacker, then the rest.
-priv fn Searcher.rate_moves(mut s: Searcher, b: board.Board, ply: u64) {
+/// Gives every move of this ply a score to be tried by: `hint` first if it is among them, then
+/// the most valuable victim taken by the least valuable attacker, then the rest.
+priv fn Searcher.rate_moves(mut s: Searcher, b: board.Board, ply: u64, hint: Move) {
     for i in 0..s.moves[ply].len() {
         let m = s.moves[ply].at(i)
         let rating: i32 = 0
@@ -280,7 +321,7 @@ priv fn Searcher.rate_moves(mut s: Searcher, b: board.Board, ply: u64) {
             rating = 10 * eval.VALUES[victim.index()] - b.piece_at(m.from()).kind().index().to_i32()
         }
         if m.is_promotion() { rating += eval.VALUES[m.promotion_kind().index()] }
-        if ply == 0 && m == s.line[0] { rating = score.INF }
+        if m == hint { rating = score.INF }
         s.scores[ply].set(i, rating)
     }
 }

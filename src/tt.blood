@@ -1,0 +1,122 @@
+// The transposition table: results of earlier searches, found again by position hash. The same
+// position is often reached by different move orders, and at every new depth.
+//
+// Each position has one slot. A stored move is only a hint for ordering: the search looks for
+// it among the moves it generated, so a wrong one, from two positions with equal hashes, can
+// never be played.
+
+namespace tt
+
+/// What a stored score says about the true one.
+@derive(Copy, Eq, Show)
+pub enum Bound {
+    /// The slot is empty.
+    None
+    Exact
+    /// The search was cut off: the true score is at least this.
+    Lower
+    /// No move was good enough: the true score is at most this.
+    Upper
+}
+
+/// 16 bytes, so four fit in a cache line.
+@derive(Copy)
+pub struct Entry {
+    priv key: u64
+    /// `MOVE_NONE` if no move stood out.
+    pub best: Move
+    /// Relative to this position. Read it with `Entry.score_at`.
+    priv score: i16
+    pub depth: u8
+    pub bound: Bound
+    priv age: u8
+}
+
+priv const EMPTY: Entry = Entry { key: 0, best: MOVE_NONE, score: 0, depth: 0, bound: Bound.None, age: 0 }
+
+pub const DEFAULT_MB: u64 = 16
+pub const MAX_MB: u64 = 1024
+
+pub struct Table {
+    priv entries: Vec<Entry>
+    /// Counts searches, wrapping around, to tell old results from new.
+    priv age: u8
+}
+
+/// A size outside 1 to `MAX_MB` is moved into that range.
+pub fn Table.new(mb: u64) -> Table { Table { entries: Vec.filled(slots(mb), EMPTY), age: 0 } }
+
+priv fn slots(mb: u64) -> u64 { std.num.clamp(mb, 1, MAX_MB) * 65_536 }
+
+/// Changes the size and forgets everything. Frees the old table before making the new one.
+pub fn Table.resize(mut t: Table, mb: u64) {
+    t.entries = []
+    t.entries = Vec.filled(slots(mb), EMPTY)
+}
+
+pub fn Table.clear(mut t: Table) {
+    for i in 0..t.entries.len() { t.entries[i] = EMPTY }
+    t.age = 0
+}
+
+/// Call once per search, so that it can replace results of earlier ones.
+@overflow(wrap)
+pub fn Table.new_search(mut t: Table) { t.age += 1 }
+
+/// Scales the hash to the number of slots without a division. Always below `len`.
+priv fn slot(hash: u64, len: u64) -> u64 { std.u64.mul_hi(hash, len) }
+
+pub fn Table.probe(t: Table, hash: u64) -> Option<Entry> {
+    let e = t.entries[slot(hash, t.entries.len())]
+    if e.key == hash && e.bound != Bound.None { .Some(e) } else { .None }
+}
+
+/// Saves a result found `ply` moves into the search. A result from an earlier search always
+/// makes way. One from this search does unless it is more than three plies deeper.
+pub fn Table.store(mut t: Table, hash: u64, best: Move, value: i32, depth: u64, bound: Bound, ply: u64)
+requires depth < 256 {
+    let i = slot(hash, t.entries.len())
+    let old = t.entries[i]
+    let same = old.key == hash && old.bound != Bound.None
+    if old.bound != Bound.None && old.age == t.age && depth + 3 < old.depth.to_u64() && bound != Bound.Exact {
+        return
+    }
+    t.entries[i] = Entry {
+        key: hash
+        // A search that found no good move should not erase one found before.
+        best: if best.is_none() && same { old.best } else { best }
+        score: from_root(value, ply)
+        depth: depth.to_u8()
+        bound
+        age: t.age
+    }
+}
+
+/// The score as seen `ply` moves into the current search.
+pub fn Entry.score_at(e: Entry, ply: u64) -> i32 {
+    let s = e.score.to_i32()
+    if s > score.MATE_BOUND { s - ply.to_i32() } else if s < -score.MATE_BOUND { s + ply.to_i32() } else { s }
+}
+
+/// Mate scores count moves from the root. The same position may be met at another distance, so
+/// they are stored counting from the position instead.
+priv fn from_root(value: i32, ply: u64) -> i16 {
+    let s = if value > score.MATE_BOUND {
+        value + ply.to_i32()
+    } else if value < -score.MATE_BOUND {
+        value - ply.to_i32()
+    } else {
+        value
+    }
+    s.to_i16()
+}
+
+/// How many slots in a thousand the current search has filled, judged by the first thousand.
+pub fn Table.permille_used(t: Table) -> u64 {
+    let n: u64 = 0
+    for i in 0..1000 {
+        let e = t.entries[i]
+        if e.bound != Bound.None && e.age == t.age { n += 1 }
+    }
+    n
+}

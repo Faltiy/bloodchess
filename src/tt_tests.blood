@@ -1,0 +1,95 @@
+namespace tt
+
+priv const HASH: u64 = 0x1234_5678_9ABC_DEF0
+
+priv fn a_move() -> Move { Move.new(Square.from_index(12), Square.from_index(28), FLAG_QUIET) }
+
+test "an entry takes 16 bytes" { assert std.mem.size_of<Entry>() == 16 }
+
+test "what is stored is found again, and nothing else" {
+    let t = Table.new(1)
+    assert t.probe(HASH).is_none() && t.probe(0).is_none()
+    for bound in [Bound.Exact, Bound.Lower, Bound.Upper] {
+        t.clear()
+        t.store(HASH, a_move(), -57, 9, bound, 3)
+        let .Some(e) = t.probe(HASH) else { assert false; return }
+        assert e.best == a_move() && e.score_at(8) == -57 && e.depth == 9 && e.bound == bound
+        // Same slot, different position.
+        assert t.probe(HASH ^ 1).is_none()
+    }
+    t.clear()
+    assert t.probe(HASH).is_none()
+}
+
+test "a mate keeps its distance from the position, not from the root" {
+    let t = Table.new(1)
+    // Found 4 plies in: mate on ply 9, so 5 plies from here. Met again 1 ply in, that is ply 6.
+    t.store(HASH, a_move(), score.MATE - 9, 5, Bound.Exact, 4)
+    assert (t.probe(HASH) ?? EMPTY).score_at(1) == score.MATE - 6
+    assert (t.probe(HASH) ?? EMPTY).score_at(4) == score.MATE - 9
+    t.store(HASH, a_move(), score.mated_at(10), 5, Bound.Exact, 4)
+    assert (t.probe(HASH) ?? EMPTY).score_at(2) == score.mated_at(8)
+    // The extremes still fit.
+    for ply in [0u64, 127] {
+        for value in [score.mated_at(ply), -score.mated_at(ply), score.MATE_BOUND, -score.MATE_BOUND] {
+            t.store(HASH, a_move(), value, 127, Bound.Exact, ply)
+            assert (t.probe(HASH) ?? EMPTY).score_at(ply) == value
+        }
+    }
+}
+
+test "deeper results of the same search are kept" {
+    let t = Table.new(1)
+    let other = HASH ^ 1
+    t.store(HASH, a_move(), 1, 10, Bound.Lower, 0)
+    t.store(other, a_move(), 2, 6, Bound.Lower, 0)
+    assert t.probe(HASH).is_some() && t.probe(other).is_none()
+    t.store(other, a_move(), 2, 7, Bound.Lower, 0)
+    assert t.probe(HASH).is_none() && t.probe(other).is_some()
+    // An exact score always goes in, and so does anything once a new search has begun.
+    t.store(HASH, a_move(), 1, 1, Bound.Exact, 0)
+    assert t.probe(HASH).is_some()
+    t.store(HASH, a_move(), 1, 60, Bound.Exact, 0)
+    t.new_search()
+    t.store(other, a_move(), 2, 1, Bound.Upper, 0)
+    assert t.probe(other).is_some()
+}
+
+test "a result without a move keeps the known one for that position only" {
+    let t = Table.new(1)
+    t.store(HASH, a_move(), 1, 3, Bound.Lower, 0)
+    t.store(HASH, MOVE_NONE, -5, 4, Bound.Upper, 0)
+    assert (t.probe(HASH) ?? EMPTY).best == a_move() && (t.probe(HASH) ?? EMPTY).bound == Bound.Upper
+    t.store(HASH ^ 1, MOVE_NONE, -5, 4, Bound.Upper, 0)
+    assert (t.probe(HASH ^ 1) ?? EMPTY).best.is_none()
+}
+
+test "slots stay in range for every hash and size" {
+    for mb in [0u64, 1, 2, 3, 16, 1000, 1024, 5000, std.u64.MAX] {
+        let n = slots(mb)
+        assert n >= 65_536 && n <= 1024 * 65_536
+        for hash in [0u64, 1, HASH, 1 << 63, std.u64.MAX - 1, std.u64.MAX] { assert slot(hash, n) < n }
+        assert slot(std.u64.MAX, n) == n - 1
+    }
+}
+
+test "resizing empties the table each time" {
+    let t = Table.new(1)
+    for mb in [2u64, 1, 4, 1, 0, 3] {
+        t.resize(mb)
+        assert t.entries.len() == slots(mb) && t.probe(std.u64.MAX).is_none()
+        t.store(std.u64.MAX, a_move(), 1, 1, Bound.Exact, 0)
+        assert t.probe(std.u64.MAX).is_some()
+    }
+}
+
+test "the age wraps around and usage counts the current search only" {
+    let t = Table.new(1)
+    for _ in 0..255 { t.new_search() }
+    assert t.permille_used() == 0
+    // Slot `i` of 65,536 begins at hash `i << 48`.
+    for i in 0..250u64 { t.store(i * 4 << 48 | 1, a_move(), 0, 1, Bound.Exact, 0) }
+    assert t.permille_used() == 250
+    t.new_search()
+    assert t.age == 0 && t.permille_used() == 0
+}

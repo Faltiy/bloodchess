@@ -23,7 +23,7 @@ test "engine is silent without input" {
 
 test "handshake" {
     provide { FakeGui } {
-        let want = "id name bloodchess 0.0.1\nid author Faltiy\noption name Move Overhead type spin default 30 min 0 max 5000\nuciok\nreadyok\n"
+        let want = "id name bloodchess 0.0.1\nid author Faltiy\noption name Hash type spin default 16 min 1 max 1024\noption name Clear Hash type button\noption name Move Overhead type spin default 30 min 0 max 5000\nuciok\nreadyok\n"
         assert reply_to("uci\nisready\nquit\n")? == want
     }
 }
@@ -72,7 +72,7 @@ test "each depth gives one info line and then a move" {
             assert lines.len() == depth + 1
             for i in 0..depth {
                 assert lines[i].starts_with("info depth ${i + 1} seldepth ")
-                for part in [" score cp ", " nodes ", " nps ", " time 0 ", " pv "] {
+                for part in [" score cp ", " nodes ", " nps ", " hashfull ", " time 0 ", " pv "] {
                     assert lines[i].contains(part)
                 }
             }
