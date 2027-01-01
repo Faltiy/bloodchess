@@ -67,9 +67,10 @@ test "the printed table" {
         "Pieces, pawns  | 3224",
         "Mobility       | 100 (limited from 112)",
         "Side to move   | -10",
+        "Material left  | all times 276 / 320",
         "",
         "Score for the side to move:",
-        "cp -3314",
+        "cp -2858",
     ]
     let got = text.lines()
     assert got.len() == lines.len()

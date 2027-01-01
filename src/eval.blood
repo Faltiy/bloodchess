@@ -333,8 +333,24 @@ priv fn king_race(b: board.Board, color: Color, passed: u64) -> i32 {
     eg
 }
 
-/// The score without mobility, from the side to move's point of view, and the phase.
-priv fn piece_score(b: board.Board) -> (i32, i32) {
+/// The scale with all material on the board, and how much of it is left without any: 4 fifths.
+priv const FULL_MATERIAL: i32 = 320
+priv const NO_MATERIAL: i32 = 256
+
+/// How much a score counts by the material left: 2 for each point of phase and 1 for each pawn on
+/// top of `NO_MATERIAL`, out of `FULL_MATERIAL`. An advantage is easier to win with more pieces and
+/// pawns left. Tapering differs: it chooses between two sets of values and ignores pawns.
+priv fn material_scale(b: board.Board) -> i32 {
+    let pawns = (b.pieces_of(Color.White, PieceType.Pawn) | b.pieces_of(Color.Black, PieceType.Pawn)).popcount().to_i32()
+    NO_MATERIAL + 2 * std.num.min(b.phase, MAX_PHASE) + pawns
+}
+
+/// Shrinks a score, toward zero for both signs. Never changes the sign.
+priv fn scaled(x: i32, scale: i32) -> i32 { x * scale / FULL_MATERIAL }
+
+/// The score without mobility, from the side to move's point of view, the phase, and the scale that
+/// mobility still needs.
+priv fn piece_score(b: board.Board) -> (i32, i32, i32) {
     let mg = b.mg
     let eg = b.eg
     let white_passed = passed_pawns(b, Color.White)
@@ -352,7 +368,8 @@ priv fn piece_score(b: board.Board) -> (i32, i32) {
     eg += EG_ISOLATED * isolated + EG_OPEN * open + EG_HALF_OPEN * half_open
     eg += king_race(b, Color.White, white_passed) - king_race(b, Color.Black, black_passed)
     let white = taper(mg, eg, b.phase)
-    (TEMPO + (if b.side == Color.White { white } else { -white }), b.phase)
+    let scale = material_scale(b)
+    (scaled(TEMPO + (if b.side == Color.White { white } else { -white }), scale), b.phase, scale)
 }
 
 /// How much better the side to move's mobility is, never more than `MAX_MOBILITY` either way.
@@ -373,18 +390,18 @@ pub fn adjust(raw: i32) -> i32 { std.num.clamp(raw, -score.MATE_BOUND, score.MAT
 /// Centipawns from the side to move's point of view: positive means it stands better. Never a
 /// mate score.
 pub fn evaluate(b: board.Board) -> i32 {
-    let (pieces, phase) = piece_score(b)
-    adjust(pieces + mobility_score(b, phase))
+    let (pieces, phase, scale) = piece_score(b)
+    adjust(pieces + scaled(mobility_score(b, phase), scale))
 }
 
 /// `evaluate` for a search that only needs the exact score between `alpha` and `beta`. If
 /// mobility cannot bring the score back there, it is not counted. The result is then a bound:
 /// at least `beta` and no more than the exact score, or at most `alpha` and no less than it.
 pub fn evaluate_within(b: board.Board, alpha: i32, beta: i32) -> i32 {
-    let (pieces, phase) = piece_score(b)
+    let (pieces, phase, scale) = piece_score(b)
     let least = adjust(pieces - MAX_MOBILITY)
     if least >= beta { return least }
     let most = adjust(pieces + MAX_MOBILITY)
     if most <= alpha { return most }
-    adjust(pieces + mobility_score(b, phase))
+    adjust(pieces + scaled(mobility_score(b, phase), scale))
 }

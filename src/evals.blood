@@ -22,8 +22,8 @@ priv const UNKNOWN: i32 = -32_768
 pub fn Cache.evaluate(mut c: Cache, b: board.Board) -> i32 {
     let (pieces, known) = find(c, b.hash)
     if known != UNKNOWN { return adjust(pieces + known) }
-    let (fresh, phase) = piece_score(b)
-    let moves = mobility_score(b, phase)
+    let (fresh, phase, scale) = piece_score(b)
+    let moves = scaled(mobility_score(b, phase), scale)
     save(mut c, b.hash, fresh, moves)
     adjust(fresh + moves)
 }
@@ -38,14 +38,14 @@ pub fn Cache.evaluate_within(mut c: Cache, b: board.Board, alpha: i32, beta: i32
         if most <= alpha { return most }
         if known != UNKNOWN { return adjust(pieces + known) }
     }
-    let (fresh, phase) = piece_score(b)
+    let (fresh, phase, scale) = piece_score(b)
     let least = adjust(fresh - MAX_MOBILITY)
     let most = adjust(fresh + MAX_MOBILITY)
     if least >= beta || most <= alpha {
         save(mut c, b.hash, fresh, UNKNOWN)
         return if least >= beta { least } else { most }
     }
-    let moves = mobility_score(b, phase)
+    let moves = scaled(mobility_score(b, phase), scale)
     save(mut c, b.hash, fresh, moves)
     adjust(fresh + moves)
 }

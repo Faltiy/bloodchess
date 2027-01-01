@@ -48,22 +48,42 @@ test "a mirrored position scores exactly the same" {
     }
 }
 
+/// The score before the material scale: the piece tables and terms can be read off it exactly.
+priv fn unscaled_of(fen: str) -> i32 fails { board.FenError } {
+    let t = trace(board.Board.from_fen(fen)?)
+    let white = t.pieces_mixed + t.mobility_limited + t.tempo
+    if t.tempo > 0 { white } else { -white }
+}
+
+test "the material scale is whole with everything on the board and never turns a score around" {
+    assert material_scale(board.Board.startpos()) == FULL_MATERIAL
+    assert material_scale(board.Board.from_fen("4k3/8/8/8/8/8/8/4K3 w - - 0 1")?) == NO_MATERIAL
+    assert material_scale(board.Board.from_fen("QQQQQQ1k/QQQ5/8/8/8/8/8/7K b - - 0 1")?) == NO_MATERIAL + 48
+    for scale in NO_MATERIAL..FULL_MATERIAL + 1 {
+        for x in -400..400i32 {
+            let y = scaled(x, scale)
+            assert y == -scaled(-x, scale) && y * x >= 0 && y.abs() <= x.abs() && (y != 0 || x.abs() < 2)
+            assert y <= scaled(x + 1, scale)
+        }
+    }
+}
+
 test "the score is for the side to move" {
     assert eval_of("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1")? == TEMPO
     let white_up = "4k3/8/8/8/8/8/8/Q3K3"
-    assert eval_of("$white_up w - - 0 1")? > 800
+    assert unscaled_of("$white_up w - - 0 1")? > 800
     // Only the bonus for having the move does not change sign.
-    assert eval_of("$white_up b - - 0 1")? - TEMPO == -(eval_of("$white_up w - - 0 1")? - TEMPO)
+    assert unscaled_of("$white_up b - - 0 1")? - TEMPO == -(unscaled_of("$white_up w - - 0 1")? - TEMPO)
 }
 
 test "the tables are the right way up" {
     // Only kings and pawns, so these are endgame values. a7 against a2, for both colors: 165
     // from the table, 90 for a passed pawn and 45 because the kings are 5 and 4 steps from a8.
-    assert eval_of("4k3/P7/8/8/8/8/8/4K3 w - - 0 1")? == eval_of("4k3/8/8/8/8/8/P7/4K3 w - - 0 1")? + 165 + 90 + 45
-    assert eval_of("4k3/8/8/8/8/8/p7/4K3 b - - 0 1")? == eval_of("4k3/p7/8/8/8/8/8/4K3 b - - 0 1")? + 165 + 90 + 45
+    assert unscaled_of("4k3/P7/8/8/8/8/8/4K3 w - - 0 1")? == unscaled_of("4k3/8/8/8/8/8/P7/4K3 w - - 0 1")? + 165 + 90 + 45
+    assert unscaled_of("4k3/8/8/8/8/8/p7/4K3 b - - 0 1")? == unscaled_of("4k3/p7/8/8/8/8/8/4K3 b - - 0 1")? + 165 + 90 + 45
     // e1 is -28, g1 is -24 and e4 is 27.
-    assert eval_of("4k3/8/8/8/8/8/8/6K1 w - - 0 1")? == eval_of("4k3/8/8/8/8/8/8/4K3 w - - 0 1")? + 4
-    assert eval_of("4k3/8/8/8/4K3/8/8/8 w - - 0 1")? == eval_of("4k3/8/8/8/8/8/8/4K3 w - - 0 1")? + 55
+    assert unscaled_of("4k3/8/8/8/8/8/8/6K1 w - - 0 1")? == unscaled_of("4k3/8/8/8/8/8/8/4K3 w - - 0 1")? + 4
+    assert unscaled_of("4k3/8/8/8/4K3/8/8/8 w - - 0 1")? == unscaled_of("4k3/8/8/8/8/8/8/4K3 w - - 0 1")? + 55
 }
 
 test "the king hides in the middlegame and comes out in the endgame" {

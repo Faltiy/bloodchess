@@ -587,7 +587,7 @@ priv const BOUND_FENS: [str; 8] = [
 priv fn windows_near(value: i32) -> [(i32, i32); 9] {
     [
         (value - 300, value - 299), (value - 300, value - 100), (value - 1, value), (value - 1, value + 1), (value, value + 1),
-        (value - 50, value + 50), (value, value + 200), (value + 160, value + 300), (value + 299, value + 300),
+        (value - 50, value + 50), (value, value + 200), (value + 165, value + 300), (value + 299, value + 300),
     ]
 }
 
