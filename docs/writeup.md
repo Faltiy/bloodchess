@@ -89,7 +89,7 @@ flowchart LR
 | `src/san.blood` | Moves in algebraic notation (`Nxf7+`), written strictly and read forgivingly | Not on a hot path; no UCI command uses it |
 | `src/epd.blood` | EPD test positions: `bm`, `am`, `id`, `ce`, and `c0` point lists | Parses text; reading the file is up to the caller |
 | `src/viriformat.blood` | Training games to bytes and back, in the format the bullet trainer reads | `std.bytes`, typed read errors |
-| `src/datagen.blood` | The `datagen` command: the engine plays itself and writes training games | A game depends only on seed, number, node limit and engine, so a killed run can continue |
+| `src/datagen.blood` | The `datagen` command: the engine plays itself and writes training games | A game depends only on seed, number, node limit, net and engine, so a killed run can continue |
 | `src/dataset.blood` | The `check-data` command: accepts or rejects a file of training games and reports what is in it | `needs { std.sys.Fs }`, tested on an in-memory file system |
 | `src/nnue.blood` | Neural nets: the `pack-net` command, the checks behind `EvalFile`, and the score of a position | `std.simd.i16x16`; tested to match the trainer's own code exactly |
 | `src/tracker.blood` | Follows the net's first layer from move to move during a search | One row per ply, allocated once; tested against a full rebuild |

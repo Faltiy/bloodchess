@@ -240,6 +240,14 @@ pub fn Net.evaluate_plain(net: Net, b: board.Board) -> i32 {
 /// Reads the net in `path`, or says why it cannot be used. Looks at the size first, so a huge file
 /// named by mistake is not read into memory.
 pub fn load(path: str) -> Result<Net, str> needs { std.sys.Fs } {
+    match load_with_digest(path) {
+        .Ok((net, _)) => .Ok(net)
+        .Err(why) => .Err(why)
+    }
+}
+
+/// The same, with the SHA-256 of the very bytes the net was made from.
+pub fn load_with_digest(path: str) -> Result<(Net, str), str> needs { std.sys.Fs } {
     let data = std.bytes.Bytes.new()
     try {
         let about = std.sys.Fs.stat(path)?
@@ -252,7 +260,7 @@ pub fn load(path: str) -> Result<Net, str> needs { std.sys.Fs } {
         std.sys.IoError { kind, .. } => { return .Err("it cannot be read ($kind)") }
     }
     match try Net.parse(data.view_of()) {
-        .Ok(net) => .Ok(net)
+        .Ok(net) => .Ok((net, std.enc.hex_str(std.crypto.sha256(data.view_of()))))
         .Err(e) => .Err(e.to_text())
     }
 }
