@@ -1,12 +1,11 @@
 # bloodchess — Comprehensive Issues & Engineering Backlog
 
 > **Status:** Living backlog v0.4 (full overlap audit + missed gaps added)  
-> **Repository:** `Faltiy/bloodchess` (private)  
+> **Repository:** `Faltiy/bloodchess` (public)  
 > **Language:** Blood `v0.0.27` (pre-alpha; Windows `x86_64-pc-windows-msvc` is experimental)  
-> **Total Tracked Issues:** 171 (`BC-001` through `BC-171`)  
 > **Last Updated:** 2026-12-31
 
-This document captures every engineering issue required to take `bloodchess` from its current Milestone 0 scaffold (`src/main.blood` stub) to a verified, rock-solid, club-level UCI chess engine — plus polish and v2 stretch goals. It is structured so each issue can be promoted directly into a GitHub Issue on `Faltiy/bloodchess` once reviewed.
+This document captures the engineering issues that take `bloodchess` from its first scaffold to a verified, rock-solid, club-level UCI chess engine — plus polish and v2 stretch goals. Each one has a GitHub Issue on `Faltiy/bloodchess`, which shows whether it is still open.
 
 ---
 
@@ -61,10 +60,13 @@ flowchart LR
 | **Where Stockfish Is Weak** | `BC-163` – `BC-165` | 3 | Mates and zugzwangs hidden by pruning, blocked positions and fortresses, real rating and distance to Stockfish |
 | **Same Search, Less Time** | `BC-166` – `BC-170` | 5 | Honest `bench` timing, full link-time optimization, cheaper evaluation, legality and check tests, all with the same node count |
 | **Attribution** | `BC-171` | 1 | Credit Claude Code in the README, not as a contributor |
+| **Top-Engine Study, December 2026** | `BC-172` – `BC-181` | 10 | Longer test matches, matches that can be continued, training games with a net, hash table near the 50-move limit, mate distance, four search ideas, larger nets, Chess960, documents, overview |
 
 ---
 
-## Findings Already Observed in Current Repo (`daa84e7`)
+## History: Findings in the First Scaffold (`daa84e7`)
+
+> **History:** this describes the repository before BC-001 was started, not the current code. BC-002, BC-003, BC-004, BC-006, BC-007 and BC-035 dealt with these findings.
 
 Inspecting the repository against the locally installed Blood `v0.0.27` toolchain (`%LOCALAPPDATA%\Programs\Blood\bin\blood.exe` and `share\blood\`) turned up concrete discrepancies immediately:
 
@@ -2084,6 +2086,126 @@ Changes that make each node cheaper and leave the search exactly as it is. The r
   - Work through the checklist in #245 until one full pass finds nothing. It covers the rule, a CI check, the history and the other branches.
 - **Acceptance Criteria:**
   - No commit on `main` names Claude as author, committer or co-author, and CI rejects new ones.
+
+---
+
+## Top-Engine Study, December 2026 (`BC-172`–`BC-181`)
+
+What the strongest engines share and we lack, from reading the source of many of them. The measurements and the full steps are in the GitHub issues. BC-181 (#270) has the overview and the order of work.
+
+### BC-172 — Judge search ideas at realistic search lengths, and retest the ones we rejected (`docs/writeup.md`) (#261)
+- **Priority:** `P1` | **Labels:** `testing`, `search` | **Depends on:** nothing. BC-173 (#262) makes it much easier
+- **Scope:**
+  - Ideas that nearly every top engine uses keep failing here, mostly in matches with 5,000 to 10,000 nodes per move. A real game searches far more, and history tables and depth-based ideas need that. This is a hypothesis.
+  - Change section 4.10 of `docs/writeup.md`: a large change that fails at 10,000 nodes is logged as "Rejected at 10,000 nodes". It is final only after a match with at least 100,000 nodes per move, or at `8+0.08` on an idle PC.
+  - Check the hypothesis first with late move reductions (#51), on against off, at 10,000 and at 100,000 nodes.
+  - Then retest one idea at a time: continuation history (#82), correction history (#83), hash table in quiescence search (#125), `improving` (#53), singular extensions (#80). Choose the seed before the first game.
+- **Acceptance Criteria:**
+  - Section 4.10 has the new rule.
+  - Section 7.1 has both late move reduction matches and one long match for each of the five ideas, whatever the result.
+  - Each of the five issues has a comment with its long result: kept, or closed as not useful here.
+
+### BC-173 — Let `match.py` save its games and continue an interrupted match (`scripts/match.py`) (#262)
+- **Priority:** `P1` | **Labels:** `testing`, `toolchain` | **Depends on:** nothing
+- **Scope:**
+  - A match that is stopped is lost, and so are its games. Matches must be able to run overnight and go on the next day.
+  - Add `--save FILE`: a first line with everything that defines the match, then one line per finished pair of games. If the file exists and its first line agrees, go on with the missing pairs. If not, stop with exit code 3 and say what differs.
+  - Ignore a cut-off last line. Ctrl+C prints the totals and `UNDECIDED`, and exits with 2.
+  - The decision rule stays the same: one SPRT over all pairs, old and new.
+- **Acceptance Criteria:**
+  - A match killed half way and continued ends with the same wins, draws and losses as one that was not.
+  - Continuing with another engine, seed or limit is refused, with the reason.
+  - CI runs a short match, stops it and continues it. Section 4.6 of `docs/writeup.md` shows the command.
+
+### BC-174 — Let `datagen` play with a net, so that later nets can learn from it (`src/datagen.blood`) (#263)
+- **Priority:** `P1` | **Labels:** `eval`, `testing` | **Depends on:** BC-150 (#167). Needed by BC-154 (#171)
+- **Scope:**
+  - BC-154 trains each net on games of the one before. `datagen` always uses the classical evaluation, so that cannot start.
+  - Add `--net FILE`, also to `scripts/datagen.ps1`. If the net does not load, print the reason and exit with 2. Never fall back to the classical evaluation. Without `--net` nothing changes.
+  - Print the net's SHA-256 at the start, or "classical evaluation". Refuse to continue a file made with another net.
+  - Check the limits that end games early against the net's own scale (BC-153, #170).
+- **Acceptance Criteria:**
+  - The same seed, net and node limit give the same file twice, also after a stop in the middle.
+  - A missing or damaged net writes no games and exits with 2.
+  - `check-data` accepts a file made with a net.
+  - `docs/training.md` has the command and the measured positions per second with a net.
+
+### BC-175 — Keep the hash table useful when the 50-move clock is high (`src/search.blood`) (#264)
+- **Priority:** `P2` | **Labels:** `search`, `tt`, `perf` | **Depends on:** nothing. Follows BC-155 (#188)
+- **Scope:**
+  - Endings without pawns take many times more nodes when the clock is high. From clock 80 on no stored score is used, and a score that a 50-move draw has touched is never stored.
+  - From clock 80 on, mix the exact clock into the table key at every `probe` and `store`. Leave `b.hash` alone, because repetitions depend on it. Then use and store scores normally there. Below 80 keep today's rule.
+  - #264 has the two test positions and the results of a prototype, which must be measured again on current `main`.
+- **Acceptance Criteria:**
+  - Both positions need at most 10 times as many nodes to depth 12 at clock 90 as at clock 0.
+  - The tests from BC-155 and `src/mate_tests.blood` pass, slow ones too.
+  - A match with `--elo0 -10 --elo1 0` is accepted and logged, and `bench.txt` has the new number.
+
+### BC-176 — Stop looking for mates longer than one already found (`src/search.blood`) (#265)
+- **Priority:** `P3` | **Labels:** `search`, `good first issue` | **Depends on:** nothing
+- **Scope:**
+  - Mate distance pruning: once a mate is known, a longer line cannot be better. It is a proof and not a guess, so it cannot hide a mate. Expect almost no Elo, but mates are found and confirmed sooner.
+  - In `negamax`, after the draw and `MAX_PLY` tests and before the table is probed, and never at the root.
+  - Keep it behind `trust_order`, or adapt the fail-soft tests, which compare narrow windows with full ones.
+- **Acceptance Criteria:**
+  - `src/mate_tests.blood` and the fail-soft tests pass.
+  - The nodes on the mate positions go down, and no mate distance changes.
+  - A match with `--elo0 -10 --elo1 0` is accepted, and `bench.txt` has the new number.
+
+### BC-177 — Four search ideas from top engines that the backlog lacked, with first results (`src/search.blood`) (#266)
+- **Priority:** `P3` | **Labels:** `search`, `enhancement` | **Depends on:** BC-172 (#261), BC-151 (#168). Do **not** start before both
+- **Scope:**
+  - A: correct a reduction in hindsight, when the position looks better or worse than the parent expected.
+  - B: return softer scores above beta from reverse futility pruning and standing pat.
+  - C: reduce late losing captures too, not only quiet moves.
+  - D: raise a quiet move's history at once if it made our evaluation better.
+  - First versions of A, B and C won nothing in short matches. #266 has what was tried and the results.
+  - Do BC-073 (#73) first. Then one idea per branch and match, in the order D, A, C, B, at 100,000 nodes. Do not copy other engines' margins: they are tuned for their nets.
+- **Acceptance Criteria:**
+  - Each idea has a logged match at 100,000 nodes or more with a net loaded.
+  - Only accepted ones are merged. Then the issue is closed, whatever the results.
+
+### BC-178 — Plan the net's growth after width 512 (`docs/training.md` + `src/nnue.blood`) (#267)
+- **Priority:** `P3` | **Labels:** `eval`, `enhancement` | **Depends on:** BC-154 (#171)
+- **Scope:**
+  - BC-154 stops at width 512, and BC-099 (#99) goes straight to threat inputs. The step between them is missing.
+  - One change per net, in this order: finish BC-154, king input buckets (needs the cached refreshes of BC-092, #92), two small layers after the first, skipping zeros in the first of them (BC-102, #102), then pawn pairs and threats (BC-099).
+  - Larger nets need more data. If net 1 disappoints, try more data first.
+  - For each change, write the format and the overflow proof first, raise `VERSION` in `src/nnue.blood`, and get exact agreement from `scripts/net_check.py` before training.
+- **Acceptance Criteria:**
+  - `docs/training.md` has this order with the data needed for each step.
+  - Each step has a row in the net log with both matches.
+  - Stop when two steps in a row are not accepted at `8+0.08`.
+
+### BC-179 — Support Chess960, for testing and for more varied training games (`src/board.blood` + `src/movegen.blood` + `src/uci.blood`) (#268)
+- **Priority:** `P4` | **Labels:** `enhancement`, `movegen`, `uci` | **Depends on:** BC-151 (#168), BC-060 (#60)
+- **Scope:**
+  - Games from shuffled starting positions show the net positions that normal openings never reach. Until this is done, do not advertise `UCI_Chess960`.
+  - Store the starting square of each castling rook in `Board`. Write castling inside the engine as "king takes own rook", and take both pieces off before putting both back.
+  - Every square the king crosses must be safe, both paths must be free apart from these two pieces, and the rook may be pinned along the first rank.
+  - Read and write Shredder-FEN and X-FEN. Check `src/tracker.blood` and `src/viriformat.blood` too. Only then add `datagen --frc`.
+- **Acceptance Criteria:**
+  - Chess960 perft positions match published counts, and `diff_fuzz.py` agrees with Stockfish on 10,000 shuffled games.
+  - Normal chess keeps the same `bench` number, and `speed.py` shows no loss.
+  - `scripts/verify.ps1 -Slow` passes.
+
+### BC-180 — Bring the README and the documents up to date (`README.md` + `docs/`) (#269)
+- **Priority:** `P1` | **Labels:** `documentation`, `good first issue` | **Depends on:** nothing
+- **Scope:**
+  - The repository is public, and its README undersold the engine and was wrong in places. Correct the status, the feature list, the roadmap and this file, checking every line against the code.
+- **Acceptance Criteria:**
+  - The outdated statements listed in #269 are gone, except in text marked as history.
+  - Every feature listed as working can be found in `src/`.
+  - No engine change, so `bench.txt` stays the same.
+
+### BC-181 — Top-engine study: what they share, what we lack, and what to do first (#270)
+- **Priority:** `P1` | **Labels:** `documentation`, `architecture` | **Depends on:** nothing
+- **Scope:**
+  - The overview of this section. The work is in the issues it links.
+  - In short: top engines have a good net, and a way of testing that lets many small gains add up. Those are our two largest gaps.
+  - Order: first be able to trust a result (BC-180, BC-173, BC-172, BC-165), then the net (BC-151, BC-174, BC-154), then the search, retested with a net.
+- **Acceptance Criteria:**
+  - Every box in #270 is ticked, or has a comment saying why not.
 
 ---
 

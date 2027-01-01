@@ -199,6 +199,35 @@ test "the side to move and the color of a piece matter" {
     }
 }
 
+/// The largest weight bullet can save: clipped at 1.98, multiplied by `by` and rounded to the nearest.
+priv fn clipped(by: i64) -> i64 { (198 * by + 50) / 100 }
+
+/// The largest number that `scale` divides at the end.
+priv fn inner_at(width: i64) -> i64 {
+    (2 * width * QA.to_i64() * MAX_OUTPUT.to_i64() + MAX_OUTPUT_BIAS.to_i64()) * SCALE.to_i64()
+}
+
+test "the bounds follow from the trainer's limit and fit their types" {
+    let (qa, qb) = (QA.to_i64(), QB.to_i64())
+    let (feature, output) = (MAX_FEATURE.to_i64(), MAX_OUTPUT.to_i64())
+    assert feature == clipped(qa) && output == clipped(qb) && MAX_OUTPUT_BIAS.to_i64() == clipped(qa * qb)
+
+    let i16_max: i64 = 32_767
+    let i32_max: i64 = 2_147_483_647
+    // The first layer adds the bias and one column for each of at most 32 pieces.
+    assert 33 * feature == 16_665 && 33 * feature <= i16_max
+    // `activate` keeps the product with the weight in i16.
+    assert qa * output == 32_385 && qa * output <= i16_max
+    // A lane gets two products from each register, and there are two players.
+    let registers = (MAX_WIDTH / WIDTH_STEP).to_i64()
+    let lane = 2 * 2 * registers * qa * output * qa
+    assert lane == 2_114_092_800 && lane <= i32_max
+    // The sum of the lanes, and its scaling, need i64: in i32 even width 128 would overflow.
+    assert 8 * lane > i32_max && inner_at(128) > i32_max
+    // The score in centipawns fits `i32` again.
+    assert inner_at(MAX_WIDTH.to_i64()) / (qa * qb) <= i32_max
+}
+
 test "the largest weights do not overflow at any width" {
     // Both have 32 pieces, the first with every pawn promoted.
     let boards = [board.Board.from_fen("NNNNNNNN/NN6/K1BBRRQ1/8/8/1q1rrbb1/7k/nnnnnnnn w - - 0 1")?, board.Board.startpos()]
@@ -208,7 +237,7 @@ test "the largest weights do not overflow at any width" {
                 if i < 769 * width { MAX_FEATURE } else if i < 771 * width { sign * MAX_OUTPUT } else { sign * MAX_OUTPUT_BIAS }
             })
             // Every input is at its limit of 255: 2 * width * 255 * 255 * 127 / 255, and so on.
-            let inner = 2 * width.to_i64() * 255 * 127 + 32_313
+            let inner = 2 * width.to_i64() * 255 * 127 + 32_314
             let want = sign.to_i32() * (inner * 400 / 16_320).to_i32()
             for b in boards { assert net.evaluate(b) == want && net.evaluate_plain(b) == want }
 
@@ -217,7 +246,7 @@ test "the largest weights do not overflow at any width" {
                 if i < 769 * width { -MAX_FEATURE } else if i < 771 * width { MAX_OUTPUT } else { sign * MAX_OUTPUT_BIAS }
             })
             for b in boards {
-                assert low.evaluate(b) == sign.to_i32() * (32_313 * 400 / 16_320)
+                assert low.evaluate(b) == sign.to_i32() * (32_314 * 400 / 16_320)
                 assert low.evaluate_plain(b) == low.evaluate(b)
             }
         }
@@ -238,7 +267,7 @@ test "both divisions round towards zero" {
 test "weights beyond what training can give are refused" {
     for (at, value) in [
         (0u64, 506i16), (768 * 16 - 1, -506), (768 * 16, 506), (769 * 16 - 1, -506), (769 * 16, 128),
-        (771 * 16 - 1, -128), (771 * 16, 32_314), (771 * 16, -32_768),
+        (771 * 16 - 1, -128), (771 * 16, 32_315), (771 * 16, -32_768),
     ] {
         let raw = raw_net(16)
         raw.put_u16_le(2 * at, if value < 0 { (value.to_i32() + 65_536).to_u16() } else { value.to_u16() })
