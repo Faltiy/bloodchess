@@ -1,0 +1,85 @@
+// Copyright (C) 2026 Faltiy
+// SPDX-License-Identifier: GPL-3.0-only
+
+// Builds the engine and a board as one web page. Run it from the top folder:
+//
+//     blood run scripts/build_web.blood -- board.html
+//
+// Open the page in a browser: it needs no server. This copies the source and the Blood files in `web`
+// to `target/web`, tests and builds there for WebAssembly, and puts the result into `web/board.html`.
+// Self-contained, because a script cannot use the package.
+namespace build_web
+
+priv const WORK: str = "target/web"
+priv const MARK: str = "@ENGINE@</script>"
+/// As much as Linux usually gives the native engine. The default is 1 MiB.
+priv const STACK_BYTES: str = "8388608"
+
+/// Runs `blood` in the copy and returns whether it succeeded. If not, says why.
+priv fn succeeds(args: [str]) -> bool needs { std.sys.Process, std.sys.Stdio } {
+    let cmd = std.sys.command("blood")
+    std.sys.in_dir(mut cmd, WORK)
+    for a in args { std.sys.arg(mut cmd, a) }
+    try {
+        let _ = std.sys.Process.run(cmd)?
+        true
+    } catch {
+        std.sys.Nonzero { output } => {
+            std.sys.Stdio.eprintln("${output.stdout}\n${output.stderr}\nbuild_web: blood ${args[0]} failed")
+            false
+        }
+        std.sys.IoError { .. } => {
+            std.sys.Stdio.eprintln("build_web: cannot run blood")
+            false
+        }
+    }
+}
+
+priv fn run(out: str) -> bool
+needs { std.sys.Process, std.sys.Stdio, std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    // A file that was deleted since would still be built.
+    if std.sys.Fs.exists(WORK)? { std.sys.Fs.remove_tree(WORK)? }
+    std.sys.Fs.make_dir_all("$WORK/src")?
+    for name in ["legal.blood", "legal_tests.blood"] { let _ = std.sys.Fs.copy_file("web/$name", "$WORK/src/$name")? }
+    for e in std.sys.Fs.list("src")? {
+        if e.name.ends_with(".blood") && !e.name.ends_with("_tests.blood") {
+            let _ = std.sys.Fs.copy_file("src/${e.name}", "$WORK/src/${e.name}")?
+        }
+    }
+    let page = std.sys.Fs.read_text("web/board.html")?
+    if !page.contains(MARK) {
+        std.sys.Stdio.eprintln("build_web: web/board.html has no `$MARK`")
+        return false
+    }
+    // The tests run outside a browser, so they need the engine's own manifest.
+    let _ = std.sys.Fs.copy_file("package.blood", "$WORK/package.blood")?
+    if !succeeds(["test", "src/legal_tests.blood"]) { return false }
+    let _ = std.sys.Fs.copy_file("web/package.blood", "$WORK/package.blood")?
+    let _ = std.sys.Fs.copy_file("web/web.blood", "$WORK/src/web.blood")?
+    if !succeeds(["build", "web", "--opt", "3", "--lto", "full", "--target", "wasm32-unknown-unknown",
+        "--emit", "cdylib", "--wasm-stack-size", STACK_BYTES, "-o", "engine.wasm"]) { return false }
+    let engine = std.enc.base64_str(std.sys.Fs.read("$WORK/engine.wasm")?, std.enc.Base64.Standard)
+    std.sys.Fs.write_atomic(out, std.bytes.of_str(page.replace(MARK, "$engine</script>")))?
+    true
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let args = std.os.args()
+        if args.len() != 1 {
+            std.sys.Stdio.eprintln("usage: blood run scripts/build_web.blood -- OUTPUT.html")
+            return 1
+        }
+        let done = run(args[0]) catch {
+            std.sys.IoError { path, .. } => {
+                std.sys.Stdio.eprintln("build_web: cannot read or write $path")
+                return 1
+            }
+            std.Malformed { .. } => {
+                std.sys.Stdio.eprintln("build_web: web/board.html is not valid text")
+                return 1
+            }
+        }
+        if done { 0 } else { 1 }
+    }
+}

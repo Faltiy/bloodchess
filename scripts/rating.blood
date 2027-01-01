@@ -22,6 +22,7 @@
 // If the opponents disagree, the margin grows. The handicap games use fixed nodes on both sides,
 // so they do not notice speed, and the machine does not matter.
 //
+// Every engine gets 16 MB of hash, one thread and no book of its own, if it has those options.
 // All rules come from ENGINE, which needs the debug commands `d` and `perft`. Every opening is 8
 // random legal moves that ENGINE scores within a pawn of level, played twice with colors swapped.
 // Exits with 0 when done, 2 if the arguments make no sense, 3 if an engine failed.
@@ -67,6 +68,14 @@ priv fn start(path: str, level: u64) -> Engine needs { std.sys.Process } fails {
 priv fn prepare(mut e: Engine, level: u64) fails { Broken } {
     let hello = ask(mut e, "uci\n", "uciok")?
     let setup = "setoption name Hash value $HASH_MB\n"
+    // Known ratings are for one thread, and a book would replace our openings. Some engines use
+    // every core or their own book unless told not to. Toga has its own name for threads.
+    for line in hello {
+        for name in ["Threads", "Number of Threads"] {
+            if line.starts_with("option name $name type ") { setup.push("setoption name $name value 1\n") }
+        }
+        if line.starts_with("option name OwnBook type ") { setup.push("setoption name OwnBook value false\n") }
+    }
     if level > 0 {
         let known = false
         for line in hello { if line.starts_with("option name UCI_Elo ") { known = true } }

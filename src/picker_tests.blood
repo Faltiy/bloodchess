@@ -21,7 +21,7 @@ priv const FENS: [str; 8] = [
 priv fn drain(b: board.Board, o: ordering.Ordering, hint: Move, killers: [Move; 2], counter: Move, skip_at: u64, mut out: MoveList) {
     let moves = MoveList.new()
     let scores = MoveScores.new()
-    let p = Picker.new(b, hint, killers, counter)
+    let p = Picker.new(hint, killers, counter)
     for i in 0..MAX_MOVES {
         let m = p.next(b, o, mut moves, mut scores, i)
         if i == skip_at && !m.is_none() && !p.skip_quiets(b, mut moves, mut scores, i) {
@@ -126,7 +126,7 @@ test "quiet moves are not generated before their turn" {
     let hint = movegen.parse_uci(b, "e1g1")?
     let moves = MoveList.new()
     let scores = MoveScores.new()
-    let p = Picker.new(b, hint, [MOVE_NONE; 2], MOVE_NONE)
+    let p = Picker.new(hint, [MOVE_NONE; 2], MOVE_NONE)
     assert p.next(b, o, mut moves, mut scores, 0) == hint && moves.len() == 1
     assert p.next(b, o, mut moves, mut scores, 1).is_capture()
     for i in 1..moves.len() { assert !moves.at(i).is_quiet() }

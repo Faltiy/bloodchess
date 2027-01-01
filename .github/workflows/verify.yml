@@ -87,6 +87,10 @@ jobs:
           got=$(./bloodchess bench | sed -n 's/^Nodes searched *: //p')
           echo "bench: $got nodes, bench.txt says $(cat bench.txt)"
           test "$got" = "$(cat bench.txt)"
+      - name: Release build
+        run: |
+          blood run scripts/build_release.blood
+          cd target/release && sha256sum -c SHA256SUMS.txt
       - name: Search statistics
         run: |
           if ./bloodchess bench | grep 'Search statistics'; then exit 1; fi  # only for the special build
@@ -94,6 +98,10 @@ jobs:
           ./stats bench | tee stats.txt
           grep -x "Nodes searched  : $(cat bench.txt)" stats.txt
           grep '^First move cutoffs ' stats.txt
+      - name: Browser build
+        run: |
+          blood run scripts/build_web.blood -- board.html
+          test "$(wc -c < board.html)" -gt 1000000  # the engine is in it
       - name: Speed comparison script
         run: python3 scripts/speed.py ./bloodchess ./bloodchess --depth 3 --runs 2 --core 0
       - name: Shutdown test
@@ -109,6 +117,10 @@ jobs:
           test $code = 2  # four games decide nothing
           match --new-net made-up.bin
           test $code = 3  # not a net file, so there must be no match
+          match --new-option Hash=8 --old-option Hash=4
+          test $code = 2
+          match --new-option Nothing=1
+          test $code = 3  # no such option
       - name: Tactical suite
         run: |
           ./bloodchess tactics ./bloodchess suites/lichess.epd --nodes 1000 | tee tactics.txt

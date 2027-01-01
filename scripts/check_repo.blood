@@ -42,6 +42,10 @@ priv const NOT_CODE: [str; 11] = [
     "trainer/rustfmt.toml",
 ]
 
+/// Pages for a browser, which can only start WebAssembly from JavaScript. Keep that to what Blood
+/// cannot do there.
+priv const PAGES: [str; 1] = ["web/board.html"]
+
 priv const LICENSE_LINE: str = "SPDX-License-Identifier: GPL-3.0-only"
 
 priv fn listed(names: [str], path: str) -> bool {
@@ -49,7 +53,7 @@ priv fn listed(names: [str], path: str) -> bool {
     false
 }
 
-priv fn is_source(path: str) -> bool { path.ends_with(".blood") || listed(OLD_CODE, path) }
+priv fn is_source(path: str) -> bool { path.ends_with(".blood") || listed(OLD_CODE, path) || listed(PAGES, path) }
 
 /// A file that has no business here, or `None`.
 priv fn misplaced(path: str) -> Option<str> {
