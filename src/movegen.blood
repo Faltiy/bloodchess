@@ -186,6 +186,16 @@ priv fn pawn_moves(b: board.Board, captures_only: bool, r: Restriction, mut out:
     let after_first = if white { bitboard.RANK_3 } else { bitboard.RANK_6 }
 
     let pawns = b.pieces_of(us, PieceType.Pawn)
+    if captures_only {
+        // Leave out the pawns with nothing to take, which are most of them.
+        let prey = if b.ep_square.is_none() { enemy } else { enemy | bitboard.of(b.ep_square) }
+        let takers = if white {
+            bitboard.south_east(prey) | bitboard.south_west(prey)
+        } else {
+            bitboard.north_east(prey) | bitboard.north_west(prey)
+        }
+        pawns &= takers | before_last
+    }
     while pawns != 0 {
         let from = bitboard.pop_lsb(mut pawns)
         let pawn = bitboard.of(from)

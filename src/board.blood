@@ -5,7 +5,7 @@
 // history that undoing moves and detecting repetitions need.
 //
 // The bitboards, the mailbox, the hash and the sum of piece values describe the same pieces four
-// ways. Only `put`, `take` and `unmake_move` change them, so they cannot drift apart. Other files of the package may read every field
+// ways. Only `put`, `take`, `shift` and `unmake_move` change them, so they cannot drift apart. Other files of the package may read every field
 // but not write one.
 
 namespace board
@@ -112,6 +112,27 @@ priv fn take(mut b: Board, s: Square) -> Piece requires !b.piece_at(s).is_none()
     let p = take_back(mut b, s)
     b.hash ^= zobrist.piece(p, s)
     b.placed -= eval.placed(p, s)
+    p
+}
+
+/// Moves the piece on `from` to an empty square. The same as `take` and `put`, but quicker.
+priv fn shift(mut b: Board, from: Square, to: Square) -> Piece
+requires !b.piece_at(from).is_none() && b.piece_at(to).is_none() {
+    let p = shift_back(mut b, from, to)
+    b.hash ^= zobrist.piece(p, from) ^ zobrist.piece(p, to)
+    b.placed += eval.placed(p, to) - eval.placed(p, from)
+    p
+}
+
+/// `shift` for undoing a move.
+priv fn shift_back(mut b: Board, from: Square, to: Square) -> Piece {
+    let p = b.piece_at(from)
+    let both = bitboard.of(from) | bitboard.of(to)
+    b.pieces[p.index()] ^= both
+    b.colors[p.color().index()] ^= both
+    b.occupied ^= both
+    b.mailbox[from.index()] = NO_PIECE
+    b.mailbox[to.index()] = p
     p
 }
 
@@ -332,12 +353,15 @@ pub fn Board.make_move(mut b: Board, m: Move) requires !m.is_none() {
     toggle_state(mut b)
 
     if m.is_capture() { let _ = take(mut b, victim) }
-    let moved = take(mut b, from)
-    put(mut b, if m.is_promotion() { Piece.new(us, m.promotion_kind()) } else { moved }, to)
+    let moved = if m.is_promotion() {
+        put(mut b, Piece.new(us, m.promotion_kind()), to)
+        take(mut b, from)
+    } else {
+        shift(mut b, from, to)
+    }
     if m.is_castle() {
         let (rook_from, rook_to) = castling_rook(to)
-        let rook = take(mut b, rook_from)
-        put(mut b, rook, rook_to)
+        let _ = shift(mut b, rook_from, rook_to)
     }
 
     b.castling = b.castling.without(RIGHTS_LOST[from.index()].with(RIGHTS_LOST[to.index()]))
@@ -367,11 +391,14 @@ pub fn Board.unmake_move(mut b: Board, m: Move) requires !m.is_none() && b.histo
 
     if m.is_castle() {
         let (rook_from, rook_to) = castling_rook(to)
-        let rook = take_back(mut b, rook_to)
-        put_back(mut b, rook, rook_from)
+        let _ = shift_back(mut b, rook_to, rook_from)
     }
-    let moved = take_back(mut b, to)
-    put_back(mut b, if m.is_promotion() { Piece.new(us, PieceType.Pawn) } else { moved }, from)
+    if m.is_promotion() {
+        let _ = take_back(mut b, to)
+        put_back(mut b, Piece.new(us, PieceType.Pawn), from)
+    } else {
+        let _ = shift_back(mut b, to, from)
+    }
     let captured = b.history[b.history_len - 1].captured
     if m.is_capture() { put_back(mut b, captured, if m.is_en_passant() { ep_victim(m) } else { to }) }
     restore(mut b)
