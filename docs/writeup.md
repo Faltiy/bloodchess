@@ -43,7 +43,7 @@ Why Blood makes an interesting host for a chess engine:
 ### Non-Goals (for v1)
 - NNUE / machine-learned evaluation. The engine can already run a net given with `EvalFile`, but none comes with it. It follows once the classical search is strong enough to teach it: see [`training.md`](training.md).
 - Multi-threaded search was not a goal of the first version. It came later (section 4.29).
-- Endgame tablebases (Syzygy), or an opening book that comes with the engine. It can read one you supply: see `BookFile` in section 4.7.
+- An opening book or endgame tables that come with the engine. It can read those you supply: see `BookFile` in section 4.7 and `SyzygyPath` in section 4.30.
 - Custom GUI (use standard UCI clients first; native `pkg/ui` or WebAssembly UI is an optional stretch goal).
 
 ---
@@ -116,6 +116,7 @@ Commit `7dac46b` of `main`. The project is still changing, and this is not a rel
 | `src/ordering.blood` | Which moves to try first: MVV-LVA with capture history, killers, countermoves, history, losing captures | Scores bounded by construction, so no overflow |
 | `src/picker.blood` | Hands out moves best first, in stages: hinted move, good captures, killers and countermove, the rest. Quiet moves are generated only if the earlier ones fail | Tested to hand out every legal move exactly once |
 | `src/params.blood` | Every number of the search, move ordering, clock and evaluation terms that can be tuned (section 4.19) | One `Copy` struct, constant in normal builds |
+| `src/spsa.blood` | The `spsa` command: tunes those numbers by playing games (section 4.21) | Pure steps, so the tests need no games |
 | `src/stack.blood` | What the search remembers about each ply: move, killers, static value, check, counters | Empty frames on both sides, so looking back from the root needs no test and no bounds check |
 | `src/checks.blood` | Which quiet moves give check, told without making them | Tested against making every move |
 | `src/search.blood` | Iterative deepening, principal variation search with pruning and reductions, quiescence search | `needs { std.sys.Clock, Control }`, so tests can fake time and `stop` |
@@ -133,6 +134,7 @@ Commit `7dac46b` of `main`. The project is still changing, and this is not a rel
 | `src/sparse.blood` | An experiment the engine does not use: skipping zeros in the output layer of a net (section 4.17) | `std.simd` against plain code, equal bit for bit |
 | `src/tracker.blood` | Follows the net's first layer from move to move during a search | One row per ply, allocated once; tested against a full rebuild |
 | `src/polyglot.blood`, `src/polyglot_keys.blood` | Polyglot opening books behind `BookFile`: the format's own position hash, lookup and choice of move | Binary search over the file's bytes, tested on an in-memory file system |
+| `src/syzygy.blood`, `src/syzygy_file.blood`, `src/syzygy_index.blood` | Syzygy endgame tables behind `SyzygyPath`: probing and the choice at the root, the file format, and the numbering of positions (section 4.30) | Every offset in a file is checked with typed errors; tests write their own small tables |
 | `src/uci.blood` | UCI commands, options, output and time per move | `needs { std.sys.Stdio, std.sys.Clock, std.sys.Fs }` |
 | `src/wdl.blood` | Win, draw and loss chances from score and material, for `UCI_ShowWDL` (section 4.25) | None |
 | `src/wdl_fit.blood` | The command `fit-wdl`, which fits those chances to our own games | `needs { std.sys.Stdio, std.sys.Fs }` |
@@ -257,6 +259,7 @@ python scripts/match.py new.exe old.exe --nodes 100000 --save games.jsonl   # ca
 - **Stopping mid-search:** the answer is always a legal move. It is the last whole depth's move, unless the unfinished depth has already shown another one to be better. From depth 3 on, a depth first looks only within 25 centipawns of the last score; if every move falls below that, nothing from that pass is played, because it says only that all moves are worse than hoped. Stopped before any move was judged, the engine plays the first legal one. `0000` is sent only if no legal move exists, or `searchmoves` allows none.
 - **Net files:** `EvalFile` keeps the capitals and spaces of a path. Any file that is not a good net gives an `info string` with the reason and the classical evaluation, see `docs/training.md`.
 - **Opening books:** `BookFile` takes the path of a Polyglot `.bin` book; none is included, and without one nothing changes. While the position is in the book, `go` answers at once with one of its moves, chosen at random in proportion to their weights, and says so in an `info string`. A move of weight 0 is never played, and neither is an illegal one. `go infinite`, `go ponder`, `go mate` and `searchmoves` always search, and `bench` never uses a book. The random choice comes from the clock, so leave the book off when comparing two builds. A file that is not a book gives an `info string` with the reason. Books are keyed by Polyglot's hash, not ours: besides the other numbers, it counts an en passant square even if the capture would be illegal.
+- **Endgame tables:** `SyzygyPath` takes one or more folders with Syzygy files, separated by `;`. See section 4.30.
 - **Bounds and lines:** when a depth must be searched again because its score fell outside the window, an `info` line says so with `lowerbound` or `upperbound`. A program that reads scores should skip those, as `scripts/match.py` does. After a drop the line shown is still the last depth's. Lines come only from the search's own line table, never from the hash table, whose entries can be overwritten or lead round in circles. The fuzz test replays every line shown to see that it is legal.
 - **Forced mates:** once a depth goes past the end of a forced mate, no further depth is started, so the clock is not spent on a decided position. This holds for `go depth` too. `go mate n` stops at the first mate in `n` moves or fewer. `go infinite` keeps searching. `go ponder` stops searching, but holds its answer back (section 4.22).
 - **Between moves of a game:** each `go` clears the killers, halves the history scores and keeps the countermoves and the hash table. `ucinewgame` clears them all, so the same game gives the same moves again.
@@ -374,6 +377,12 @@ It needs an idle machine and prints two numbers:
 
 - **Rating:** from timed games against Stockfish held to its own `UCI_Elo` levels, and against any engine given with `--rated ELO:PATH`. All games are fitted together. Stockfish's developers set the levels on the CCRL scale, but with a clock of 120+1, and a weakened engine does not play like a naturally weaker one. So treat the rating as an estimate, and compare only numbers made with the same options and the same Stockfish.
 - **Handicap:** the nodes per move with which full-strength Stockfish scores 50% against our fixed 100,000. This is the progress measure: the closer to ours, the better. It does not depend on the machine, and it does not notice speed.
+
+**Engines with a known rating:** Ubuntu packages `fruit`, `toga2` and `glaurung`, which speak UCI and have CCRL ratings. Its `crafty` does not speak UCI. The script turns off their books and gives them one thread, so use ratings for one CPU. CCRL plays with a much longer clock, so this rating is an estimate too:
+
+```bash
+blood run --release scripts/rating.blood -- ./bloodchess --levels 0 --rated 2695:/usr/games/fruit --rated 2846:/usr/games/toga2 --rated 2779:/usr/games/glaurung --stockfish /usr/games/stockfish --seed 211
+```
 
 Run it after each large change and log both in section 7.2. The lost games are saved as `position` commands that any UCI engine can load.
 
@@ -551,10 +560,27 @@ blood run scripts/build_tune.blood -- tune.exe
 - **Messages:** the engine runs in a Web Worker. Each message to it is one UCI line, and each message back is one line of the answer. One command is not UCI: `legal startpos|fen <fen> [moves ...]` lists the legal moves and says whether the game is over. The page knows no rules itself, and plays only moves from this list, the engine's too.
 - **Target:** `wasm32-unknown-unknown`. `wasm32-wasip1` does not link the whole engine: `wasm-ld` misses `__wasi_clock_time_get` and `close`, because Blood supports only `std.sys.Stdio` there. Without WASI, two layers in `web.blood` get the time and the output from the page.
 - **`stop`:** Blood has no threads on WebAssembly, so the worker hears nothing during a search. "Move now" ends the worker, plays the first move of its last line and starts a new worker, which forgets the hash table. `go` without a limit and `go ponder` are refused, since nothing could end them.
-- **Files:** there are none, so `EvalFile` and `BookFile` only report an error.
+- **Files:** there are none, so `EvalFile`, `BookFile` and `SyzygyPath` only report an error.
 - **Memory:** 42 MiB with the default 16 MB hash table, after `bench` and a search of one second (Node.js 22).
 - **JavaScript:** browsers can only start WebAssembly from it, so `web/board.html` is the one page that `scripts/check_repo.blood` allows.
 - **Tested** in Edge 159 on Windows 11, without a window, opened from disk with the network off: whole games of the engine against itself, and of random legal moves by mouse against the engine. They ended in mate or, once, by repetition. Stockfish 19 agreed with every move and every ending. Castling, en passant, promotion, "Move now" and "Take back" were tried by mouse too. Other browsers and phones were not tested.
+
+### 4.21 SPSA Tuning
+
+`bloodchess spsa` looks for better values of the numbers in section 4.19 by playing games. In each iteration it moves every number up or down at random, plays that engine against the opposite one, and moves all numbers a little towards the winner.
+
+```
+blood run scripts/build_tune.blood -- tune.exe
+bloodchess.exe spsa tune.exe --log spsa.csv --only RfpMargin,LmrBase,LmrScale --iterations 1000 --games 32 --nodes 10000
+```
+
+- **Run it** from the top folder, with both engines built from the same source. `scripts/match.py` plays the games. On Linux add `--python python3`. Without `--only` it tunes all numbers.
+- **Settings:** an iteration plays at most 98 games, because `match.py` may end longer matches early. `--rate` (10) sets how fast it learns, `--seed` the directions and openings. Each number is first moved by its step, and by half of that after 1,000 iterations, but at least by 1.
+- **The log** is a CSV file with the score of each iteration and the values after it, so a spreadsheet can plot them. The same command goes on after a stop, and refuses a log made with other settings, ranges or defaults. It cannot tell if the engine changed.
+- **The result is only a suggestion.** At the end it prints a match of the new values against the defaults (`--new-option` of `match.py`). If that is accepted, put the values in `DEFAULT`, and follow section 4.10 as for any functional change.
+- **Tested without games** in `src/spsa_tests.blood`: with a made-up strength whose best values are known, and drawn results, 1,000 iterations of 32 games bring four numbers from 154 Elo below the best to less than 3 below, with each of ten seeds. If the numbers do not matter, they end about one step from the start. Real numbers interact and matter less, so expect to need more games.
+
+So far only a run of 6 iterations with 8 games of 1,000 nodes each was made, to test the command: it was stopped after 2 iterations and went on from its log. It says nothing about the values. So short a run learns in large jumps, here up to three steps at once, because the slow start is a tenth of the run. A real tuning run is still to be made.
 
 ### 4.22 Pondering and MultiPV
 
@@ -800,13 +826,14 @@ Work on #64, in steps. The shared table, the helper threads and the `Threads` op
 
 **Tests.** One test puts mixed words into a slot by hand. Another lets two threads store in the same slot and read from it, with results whose parts all follow from one number, so a mixed one shows. With the plain hash as the second word this test fails, so torn entries do happen in it. It also passes with `blood test --tsan`.
 
-**Helper threads.** With `Threads` above 1, each further thread runs the same search from the same position, with its own history tables, killers and evaluation. They share only the transposition table, and a result that one stores saves the others work (Lazy SMP). `src/helpers.blood` has the code.
+**Helper threads.** With `Threads` above 1, each further thread runs the same search from the same position, with its own history tables, killers and evaluation. They share the transposition table and the endgame tables (section 4.30), and a result that one stores saves the others work (Lazy SMP). `src/helpers.blood` has the code.
 
 - **The main thread decides.** It alone looks at the clock, writes `info` lines and gives the move. When it is done it sets a flag, which each helper reads every 1,024 positions, and `bestmove` comes after the last helper has ended. `stop`, `quit` and a closed stdin reach the main thread as before.
 - **Nodes:** `info nodes` and `go nodes` count all threads. Each helper counts in steps of 1,024, so the total can be up to 1,023 per helper too low.
+- **Endgame tables:** every thread asks the same tables, which a search only reads. `SyzygyPath` and the DTZ file for the root are read from disk between searches, when no helper runs. `tbhits` counts the main thread only.
 - **Not repeatable:** with two or more threads the node count and sometimes the move differ from run to run. `bench` always uses one.
 - **Memory:** every helper has its own copy of a net loaded with `EvalFile`.
-- **Blood:** a `fork` may only borrow what several tasks may use at once, and a searcher is not that. So the helpers go into one `std.sync.Mutex`, and a single task takes them out and starts the rest with `par_for_chunks_mut`. The table is an argument of the search functions, not a field they reach through the searcher.
+- **Blood:** a `fork` may only borrow what several tasks may use at once, and a searcher is not that. So the helpers go into one `std.sync.Mutex`, and a single task takes them out and starts the rest with `par_for_chunks_mut`. What the threads share is an argument of the search functions (`search.Shared`), not a field they reach through the searcher.
 - **WebAssembly** has no threads. Blood runs a forked task there on the spot, and a helper would never end. So the maximum is 1, and the page calls `Session.handle_alone`, which cannot start any.
 
 `scripts/shutdown_test.py` runs every case with one and with two threads, and `scripts/uci_fuzz.py` sets two in about half of its runs. The first such run found that `go perft` started a search when there were helpers.
@@ -814,9 +841,9 @@ Work on #64, in steps. The shared table, the helper threads and the `Threads` op
 **Still to measure,** on an idle PC with at least 6 cores, with one build `E.exe`. Nothing here has been run yet:
 
 ```
-python scripts/match.py E.exe E.exe --new-threads 2 --tc 8+0.08 --hash 64 --concurrency 2
-python scripts/match.py E.exe E.exe --new-threads 4 --tc 8+0.08 --hash 64 --concurrency 1
-python scripts/match.py E.exe E.exe --new-threads 6 --tc 8+0.08 --hash 64 --concurrency 1
+python scripts/match.py E.exe E.exe --new-option Threads=2 --tc 8+0.08 --hash 64 --concurrency 2
+python scripts/match.py E.exe E.exe --new-option Threads=4 --tc 8+0.08 --hash 64 --concurrency 1
+python scripts/match.py E.exe E.exe --new-option Threads=6 --tc 8+0.08 --hash 64 --concurrency 1
 ```
 
 For the speed, send `setoption name Threads value N`, `position startpos` and `go movetime 10000` for N = 1, 2, 4 and 6, and compare the last `nps`. Do not use `--nodes` for these matches: it counts all threads, so it hides the gain.
@@ -824,6 +851,29 @@ For the speed, send `setoption name Threads value N`, `position startpos` and `g
 **Cost with one thread.** With only the shared table, `bench` stays at 193,921 nodes. `bench 13` takes 3.076 billion instructions instead of 3.058 billion, 0.6% more (`perf stat`, 5 runs each, Linux). `scripts/speed.py` at depth 12 gave 1.034x by CPU cost (0.866 to 1.162) on a busy PC, which is too wide to show a difference this small. With the helpers `bench` is still 193,921, and `bench 13` takes 3.124 billion instructions, 2.2% more than before both changes.
 
 **Three entries per 32 bytes (#77).** A slot of 10 bytes has no room for a second word, but the same idea fits. Of the four words in a cluster, each of the first three holds one result with 16 bits of its key, which makes 64 bits. The fourth holds 16 more key bits for each, XORed with the other parts of their result. A result is then never mixed in itself, and one that does not fit its part of the fourth word is not used.
+
+### 4.30 Endgame Tables
+
+`SyzygyPath` names one or more folders with Syzygy files, separated by `;` on every system. None are included, and without them nothing changes. WDL files (`.rtbw`) say who wins; DTZ files (`.rtbz`) say how many plies it takes to the next capture or pawn move. The code is our own and all Blood; the way the format works was learned from Stockfish (`THIRD_PARTY_NOTICES.md`).
+
+- **Loading:** all WDL files are read and checked when the option is set, so a search never waits for a disk. At most 5 men and 1 GB. A DTZ file is read when its material is at the root. A file that is missing, cut off or damaged is named in an `info string` and left out; the others still work.
+- **In the search:** a position is looked up only right after a capture or pawn move. The transposition table does not know the halfmove clock, and with a higher clock a win could be spoiled, so the answer is not stored there. Positions with castling rights are not looked up. Captures, en passant among them, are tried before the table is asked, because the tables leave both out.
+- **Scores:** a win `n` plies away scores `TABLE_WIN - n` (27,500), below every mate and above every evaluation. It is printed as `cp`, since the distance to mate is not known. Wins and losses that the 50-move rule spoils score 0. In the transposition table these scores count plies like mate scores.
+- **At the root:** with DTZ, only the moves that win fastest, or lose slowest, are left, and the search chooses among them without looking anything up, so that it finds mates as usual. The halfmove clock counts. With WDL only, the moves that keep the result are left. With `MultiPV` above 1 or `go mate` all moves stay.
+- **`d`** prints the WDL and DTZ values of the position.
+
+**Checked** on 2027-01-01 with the real files of all 35 materials with 3 and 4 men:
+
+| Check | Result |
+|---|---|
+| WDL and DTZ of 63,000 random positions, 810 of them with en passant, against python-chess 1.0.0 | No difference |
+| 1,200 endings played out at 1,000 nodes a move, the wins with a random halfmove clock that still allows the win | All 550 wins ended in mate, none of the 650 draws was lost |
+| 2,358 files cut off, lengthened or with changed bytes | No crash or hang; the slowest run took 0.11 s |
+| Speed without `SyzygyPath` (section 4.9), on a busy computer | 0.986x by CPU cost (0.969 to 1.005); `bench` unchanged |
+
+**Not checked:** files with 5 men, which are supported but were not downloaded, and the gain in strength.
+
+---
 
 ## 5. Development Environment & Toolchain
 
@@ -1031,6 +1081,7 @@ One row per tested change, rejected ones included. All matches use `scripts/matc
 | 2027-01-01 | The same, moved to a newer `main`, where positions with a high 50-move clock have table entries of their own (BC-125) | The same build without it (`1a0d170`) | 40,000 nodes, 41,600 for the old build | 598 | 211 / 225 / 162 | +29 ± 21 | Accepted | Seed 12540, with `--elo0 -10 --elo1 0`, a test that nothing is lost. CPU time per node is 1.04 times the old build's (median of 10 alternating runs from 1.01 to 1.08, other programs running). Merged with the staged move generation of BC-074 after this match. |
 | 2027-01-01 | Trying half as many quiet moves, from depth 2 on, and reducing late moves by one ply more where the static value is no better than on the side's last turn (BC-053, retest for BC-172) | The same build without it (`3cbc7a8`) | 10,000 nodes, 10,300 for the old build | 1,804 | 588 / 591 / 625 | -7 ± 13 | Rejected at 10,000 nodes | Seed 53. The idea of the earlier BC-053 match, but every position not in check has a static value to compare, and after a check the turn before counts. 1.028 times the CPU time per node (median of 24 alternating runs from 1.001 to 1.047). Halving at depth 1 too hid Morphy's mate in two again, which was seen before any match. |
 | 2027-01-01 | The same, moved to a newer `main`, with longer searches (BC-053, retest for BC-172) | The same build without it (`d218dcd`) | 100,000 nodes, 101,000 for the old build | 1,368 | 399 / 528 / 441 | -11 ± 14 | Rejected | Seed 1053, chosen before the first game. 1.012 times the CPU time per node (median of 24 alternating runs from 0.994 to 1.039). Longer searches did not help this idea. Only this pair of numbers was tried, the two parts were not tested alone, and the margin of reverse futility pruning was left as it is. Played before BC-125 was merged. The code is on branch `bc-053-improving`. |
+| 2027-01-01 | Seeing a repetition one move early: where a draw is enough for a cutoff, a cuckoo hash table tells whether one move repeats a position, in the main and the quiescence search (BC-078) | The same build without it (`2ea3288`) | 10,000 nodes each | 19,916 | 6976 / 6187 / 6753 | +4 ± 4 | Rejected at 10,000 nodes | Seed 78, limits and seed chosen before the first game. Probably a small gain, but less than the test asks for. `bench` goes from 202,166 to 196,904. CPU time per node is the same (speed 1.001 times, 95% 0.981 to 1.023, other programs running), measured with a build that asks and ignores the answer. The detector agrees with trying every legal move in 600 random games. No longer match was played. The code is on branch `bc-078-cuckoo`. |
 
 #### Gains of the accepted changes
 
@@ -1077,6 +1128,7 @@ One row per run of `scripts/rating.blood` (section 4.11). Margins are 95%, and d
 | Date | Commit | Opponents | Clock, machine | Rated games | Rating | Stockfish nodes for 50% against our 100,000 | Notes |
 |---|---|---|---|---|---|---|---|
 | 2027-01-01 | `2f27faf` | Stockfish 17.1, `UCI_Elo` 2200, 2400, 2600 and 2800 | 2+0.02, Xeon at 2.30 GHz, cloud machine, 3 games at once | 400 | 2647 ± 79 | 1,448 (1,206 to 1,738), 69 times fewer, 200 games | Seed 1. By level, + = −: 88 / 4 / 8, 77 / 4 / 19, 63 / 10 / 27 and 16 / 13 / 71. Alone they would mean 2582, 2630, 2731 and 2585. No losses on time. No other engines with CCRL ratings were played. |
+| 2027-01-01 | `d782ae4` | Fruit 2.1 (2695), Toga II 3.0 (2846) and Glaurung 2.2 (2779), from Ubuntu 24.04 | 2+0.02, Xeon at 2.10 GHz, otherwise idle cloud machine, 3 games at once | 300 | 2922 ± 108 | 1,883 (1,465 to 2,420), 53 times fewer, 200 games, Stockfish 16 | Seed 211. By opponent, + = −: 75 / 18 / 7, 61 / 15 / 24 and 51 / 11 / 38. Alone they would mean 2983, 2981 and 2824: they disagree, so the margin is wide. No losses on time. The ratings are from CCRL 40/15, one CPU, read through a web search because the site could not be opened: two searches agree on Fruit, only one showed the other two. Not comparable with the row above: other opponents, and another Stockfish for the handicap. |
 
 ### 7.3 Evaluation Error Log
 

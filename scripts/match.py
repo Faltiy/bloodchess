@@ -55,7 +55,7 @@ class EngineError(Exception):
 
 
 class Engine:
-    def __init__(self, path, hash_mb, net=None, threads=1):
+    def __init__(self, path, hash_mb, net=None, options=()):
         self.path = path
         # Of all searches so far, without the last depth of each if it was not finished.
         self.searched, self.ms = 0, 0
@@ -67,10 +67,12 @@ class Engine:
         self.lines = queue.Queue()
         threading.Thread(target=self._pump, daemon=True).start()
         self.send("uci")
-        self.until("uciok")
+        offered = [x.split(" type ")[0] for x in self.until("uciok")]
         self.send(f"setoption name Hash value {hash_mb}")
-        if threads > 1:
-            self.send(f"setoption name Threads value {threads}")
+        for name, value in options:
+            if f"option name {name}" not in offered:
+                raise EngineError(f"{self.path} has no option {name}")
+            self.send(f"setoption name {name} value {value}")
         if net:
             self.load(net)
         self.new_game()
@@ -290,6 +292,13 @@ def net_path(text):
     return os.path.abspath(text)
 
 
+def option(text):
+    name, equals, value = text.partition("=")
+    if not name or not equals or not value:
+        raise argparse.ArgumentTypeError(f"{text} is not NAME=VALUE")
+    return name, value
+
+
 def sha256(path):
     with open(path, "rb") as f:
         return hashlib.sha256(f.read()).hexdigest()
@@ -320,9 +329,9 @@ class Saved:
             "elo0": args.elo0, "elo1": args.elo1, "alpha": args.alpha, "beta": args.beta,
             "opening_plies": args.opening_plies, "max_plies": args.max_plies,
         }
-        # Only if set, so that files from before this option can still be continued.
-        if (args.new_threads, args.old_threads) != (1, 1):
-            rules["threads"] = [args.new_threads, args.old_threads]
+        # Only if given, so that matches saved before there were options can go on.
+        if args.new_option or args.old_option:
+            rules["new_option"], rules["old_option"] = ([list(x) for x in o] for o in (args.new_option, args.old_option))
         first = json.dumps(rules).encode() + b"\n"
         try:
             self.file = open(path, "a+b")
@@ -375,9 +384,13 @@ class Saved:
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("new", type=os.path.abspath)
-    p.add_argument("old", nargs="?", type=os.path.abspath, help="may be left out to compare nets")
+    p.add_argument("old", nargs="?", type=os.path.abspath, help="may be left out to compare nets or options")
     p.add_argument("--new-net", type=net_path, help="net file for NEW")
     p.add_argument("--old-net", type=net_path, help="net file for OLD")
+    p.add_argument("--new-option", type=option, action="append", default=[], metavar="NAME=VALUE",
+                   help="UCI option for NEW, such as one of a tuning build; may be repeated")
+    p.add_argument("--old-option", type=option, action="append", default=[], metavar="NAME=VALUE",
+                   help="UCI option for OLD")
     p.add_argument("--nodes", type=int, help="positions per move")
     p.add_argument("--old-nodes", type=int, help="positions per move for OLD, if not the same")
     p.add_argument("--tc", type=time_control, help="seconds+increment, such as 8+0.08")
@@ -389,8 +402,6 @@ def main():
     p.add_argument("--beta", type=float, default=0.05, help="chance of rejecting a change worth elo1")
     p.add_argument("--concurrency", type=int, default=4, help="games at once")
     p.add_argument("--hash", type=int, default=16, help="megabytes per engine")
-    p.add_argument("--new-threads", type=int, default=1, help="search threads of NEW; lower --concurrency to match")
-    p.add_argument("--old-threads", type=int, default=1, help="search threads of OLD")
     p.add_argument("--opening-plies", type=int, default=8)
     p.add_argument("--max-plies", type=int, default=600, help="then it is a draw")
     p.add_argument("--seed", type=int, default=1, help="picks the openings")
@@ -402,8 +413,8 @@ def main():
     if args.old_nodes and not args.nodes:
         p.error("--old-nodes needs --nodes")
     if not args.old:
-        if not args.new_net and not args.old_net:
-            p.error("give OLD, or a net to compare")
+        if not (args.new_net or args.old_net or args.new_option or args.old_option):
+            p.error("give OLD, or a net or option to compare")
         args.old = args.new
 
     if args.new_net or args.old_net:
@@ -469,8 +480,8 @@ def match(args, tc, saved):
     def worker():
         engines = []
         try:
-            engines += [Engine(args.new, args.hash, args.new_net, args.new_threads)]
-            engines += [Engine(args.old, args.hash, args.old_net, args.old_threads)]
+            engines += [Engine(args.new, args.hash, args.new_net, args.new_option)]
+            engines += [Engine(args.old, args.hash, args.old_net, args.old_option)]
             new, old = engines
             with lock:
                 running.extend(engines)

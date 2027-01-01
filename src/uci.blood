@@ -53,6 +53,7 @@ pub fn banner() -> str {
     out.push("option name UCI_ShowWDL type check default false\n")
     out.push("option name EvalFile type string default $NO_FILE\n")
     out.push("option name BookFile type string default $NO_FILE\n")
+    out.push("option name SyzygyPath type string default $NO_FILE\n")
     if params.ENABLED { out.push(params.options()) }
     out.push("uciok\n")
     out
@@ -132,6 +133,8 @@ needs { std.sys.Stdio, std.sys.Clock, std.sys.Fs } {
                 link.send("info string ${use_net(mut s, path)}\n")
             } else if file_option(line, words, "bookfile") is .Some(path) {
                 link.send("info string ${use_book(mut s, path)}\n")
+            } else if file_option(line, words, "syzygypath") is .Some(path) {
+                link.send(use_tables(mut s, path))
             } else {
                 set_option(mut s, words)
             }
@@ -143,7 +146,10 @@ needs { std.sys.Stdio, std.sys.Clock, std.sys.Fs } {
         "bench" => {
             if bench_reply(words) is .Some(text) { link.send(text) }
         }
-        "d" => link.send(describe(s.board))
+        "d" => {
+            link.send(describe(s.board))
+            if s.searcher.tables.covers(s.board) { link.send(s.describe_tables()) }
+        }
         "knobs" if params.ENABLED => link.send(params.table())
         "eval" => {
             link.send(eval.trace(s.board).to_text())
@@ -276,6 +282,66 @@ priv fn use_book(mut s: Session, path: str) -> str needs { std.sys.Fs } {
         }
         .Err(why) => "BookFile: cannot use $path: $why. Playing without a book"
     }
+}
+
+/// How many unusable tables are named. The rest are only counted.
+priv const MAX_PROBLEMS: u64 = 5
+
+/// Opens the endgame tables in `path`, or closes the current ones if there is no path. Good files are
+/// used even if others are bad. What was learned with other tables is forgotten.
+priv fn use_tables(mut s: Session, path: str) -> str needs { std.sys.Fs } {
+    s.searcher.tables = syzygy.Tables.none()
+    s.searcher.clear()
+    for i in 0..s.helpers.len() { s.helpers[i].clear() }
+    if path.is_empty() || path == NO_FILE { return "info string SyzygyPath: no endgame tables\n" }
+    let opened = syzygy.open(path)
+    let out = ""
+    for i in 0..opened.problems.len() {
+        if i == MAX_PROBLEMS {
+            out.push("info string SyzygyPath: ${opened.problems.len() - i} more problems\n")
+            break
+        }
+        out.push("info string SyzygyPath: ${opened.problems[i]}\n")
+    }
+    let t = opened.tables
+    out.push("info string SyzygyPath: ${t.wdl_count()} WDL and ${t.dtz_count()} DTZ tables, up to ${t.largest} men\n")
+    s.searcher.tables = t
+    out
+}
+
+/// What the endgame tables know about the position, for `d`.
+priv fn Session.describe_tables(mut s: Session) -> str needs { std.sys.Fs } {
+    let out = ""
+    if s.searcher.tables.prepare(s.board) is .Some(why) { out.push("info string SyzygyPath: $why\n") }
+    let wdl = match s.searcher.tables.probe_wdl(mut s.board) {
+        .Some(n) => "$n"
+        .None => "unknown"
+    }
+    let dtz = match s.searcher.tables.probe_dtz(mut s.board) {
+        .Some(n) => "$n"
+        .None => "unknown"
+    }
+    out.push("Tables: WDL $wdl DTZ $dtz\n")
+    out
+}
+
+/// Leaves the search only the moves that keep a result known from the endgame tables. Not if several
+/// lines or a mate are asked for: those want to see other moves too.
+priv fn Session.ask_tables(mut s: Session, mut go: Go, link: Link) needs { std.sys.Stdio, std.sys.Fs } {
+    if !s.searcher.tables.covers(s.board) || go.limits.lines > 1 || go.limits.mate > 0 { return }
+    if s.searcher.tables.prepare(s.board) is .Some(why) { link.send("info string SyzygyPath: $why\n") }
+    let .Some(advice) = s.searcher.tables.advise(mut s.board, s.searcher.only) else { return }
+    // The moves are right already. Without table scores the search can find the mate itself.
+    if advice.has_distance { go.limits.use_tables = false }
+    let result = match advice.wdl {
+        2 => "won"
+        1 => "won but for the 50-move rule"
+        0 => "drawn"
+        -1 => "lost but for the 50-move rule"
+        _ => "lost"
+    }
+    link.send("info string endgame tables: $result, ${advice.moves.len()} moves to choose from\n")
+    s.searcher.only = advice.moves
 }
 
 priv fn push_word(mut text: str, word: str) {
@@ -415,7 +481,7 @@ priv fn hundredths(x: u64, part: i32) -> u64 {
 }
 
 /// Reads a `go` and gets ready to search. `None` if the book has answered already.
-priv fn Session.prepare(mut s: Session, words: Vec<str>, link: Link) -> Option<Go> needs { std.sys.Stdio, std.sys.Clock } {
+priv fn Session.prepare(mut s: Session, words: Vec<str>, link: Link) -> Option<Go> needs { std.sys.Stdio, std.sys.Clock, std.sys.Fs } {
     let go = parse_go(s.searcher.tune(), words, s.board.side, s.overhead_ms)
     go.limits.lines = s.lines
     s.searcher.only.clear()
@@ -429,6 +495,7 @@ priv fn Session.prepare(mut s: Session, words: Vec<str>, link: Link) -> Option<G
         link.send("info string book move ${m.to_uci()}\nbestmove ${m.to_uci()}\n")
         return .None
     }
+    if s.may_move(go) { s.ask_tables(mut go, link) }
     begin_search(link, go.infinite, go.limits.ponder)
     .Some(go)
 }
@@ -444,7 +511,7 @@ priv fn answer_of(found: search.Found) -> str {
     answer
 }
 
-priv fn Session.go(mut s: Session, words: Vec<str>, link: Link) needs { std.sys.Stdio, std.sys.Clock } {
+priv fn Session.go(mut s: Session, words: Vec<str>, link: Link) needs { std.sys.Stdio, std.sys.Clock, std.sys.Fs } {
     let .Some(go) = s.prepare(words, link) else { return }
     let answer = if s.may_move(go) { s.think(go.limits, link, search.Crew.new(0)) } else { no_move() }
     wait_for_permission(link)
@@ -496,7 +563,8 @@ pub fn info_line(p: search.Progress, line: [Move], pieces: Option<i32>) -> str {
         .Upper => out.push(" upperbound")
         .Exact | .None => {}
     }
-    out.push(" nodes ${p.nodes} nps $nps hashfull ${p.hashfull} time ${p.time_ms} pv")
+    let hits = if p.table_hits > 0 { " tbhits ${p.table_hits}" } else { "" }
+    out.push(" nodes ${p.nodes} nps $nps hashfull ${p.hashfull}$hits time ${p.time_ms} pv")
     for m in line { out.push(" ${m.to_uci()}") }
     out.push("\n")
     out

@@ -167,13 +167,13 @@ requires depth < 256 {
 /// The score as seen `ply` moves into the current search.
 pub fn Entry.score_at(e: Entry, ply: u64) -> i32 {
     let s = e.score.to_i32()
-    if s > score.MATE_BOUND { s - ply.to_i32() } else if s < -score.MATE_BOUND { s + ply.to_i32() } else { s }
+    if s > score.PROVEN_BOUND { s - ply.to_i32() } else if s < -score.PROVEN_BOUND { s + ply.to_i32() } else { s }
 }
 
 /// The largest stored score, either way. Not -32,768, whose negation does not fit in an `i16`.
 priv const MAX_STORED: i32 = 32_767
 
-/// Mate scores count moves from the root. The same position may be met at another distance, so
+/// Mate scores, and those from endgame tables, count moves from the root. The same position may be met at another distance, so
 /// they are stored counting from the position instead.
 ///
 /// No real score comes near `MAX_STORED`. The limit is there because overflow stops the engine in
@@ -181,9 +181,9 @@ priv const MAX_STORED: i32 = 32_767
 priv fn from_root(value: i32, ply: u64) -> i16 {
     // Before the ply is added as well as after, because that could overflow too.
     let v = limited(value)
-    let s = if v > score.MATE_BOUND {
+    let s = if v > score.PROVEN_BOUND {
         v + ply.to_i32()
-    } else if v < -score.MATE_BOUND {
+    } else if v < -score.PROVEN_BOUND {
         v - ply.to_i32()
     } else {
         v

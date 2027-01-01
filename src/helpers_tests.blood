@@ -32,21 +32,56 @@ test "a helper searches until it is told to stop, and its nodes count" {
         let helpers = s.make_helpers(1)
         let b = board.Board.startpos()
         let crew = Crew.new(1)
+        let shared = s.lend()
         let h = std.mem.replace(mut helpers, [])
         let team = std.sync.Mutex.new(move h)
         scope {
-            let work = fork { team.with { mut all => help(mut all[0], s.table, b, crew, 0) } }
+            let work = fork { team.with { mut all => help(mut all[0], shared, b, crew, 0, true) } }
             while crew.nodes() < 20_000 { let _ = std.tasks.scope_cancelled() }
             crew.stop.value.store(true, .Relaxed)
             work.join_ok()
         }
         let _ = std.sync.Mutex.into_inner(move team)
-        assert crew.nodes() >= 20_000 && s.table.probe(b.hash).is_some()
+        assert crew.nodes() >= 20_000 && shared.table.probe(b.hash).is_some()
         // Told before it starts, it does nothing.
         let done = crew.nodes()
         let late = s.make_helpers(1)
-        help(mut late[0], s.table, b, crew, 0)
+        help(mut late[0], shared, b, crew, 0, true)
         assert crew.nodes() == done
+    }
+}
+
+test "a helper asks the endgame tables while another thread does, unless they are turned off" {
+    provide { std.sys.MemFs } {
+        syzygy.write_test_tables()?
+        let s = Searcher.new(1)
+        s.tables = syzygy.open("t").tables
+        // Taking the pawn leaves a position that is in the tables.
+        let b = board.Board.from_fen("8/8/8/3pP3/8/8/8/K6k w - d6 0 1")?
+        for use_tables in [true, false] {
+            let crew = Crew.new(2)
+            let team = std.sync.Mutex.new(s.make_helpers(2))
+            let shared = s.lend()
+            provide { std.tasks.PoolTasks } {
+                scope {
+                    let work = fork {
+                        team.with { mut all =>
+                            std.tasks.par_for_chunks_mut(mut all, 1) { index, mut one =>
+                                help(mut one[0], shared, b, crew, index, use_tables)
+                            }
+                        }
+                    }
+                    while crew.nodes() < 20_000 { let _ = std.tasks.scope_cancelled() }
+                    crew.stop.value.store(true, .Relaxed)
+                    work.join_ok()
+                }
+            }
+            s.take_back(move shared)
+            assert s.tables.largest == 4
+            let hits: u64 = 0
+            for h in std.sync.Mutex.into_inner(move team) { hits += h.table_hits }
+            assert (hits > 0) == use_tables
+        }
     }
 }
 

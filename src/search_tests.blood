@@ -7,25 +7,25 @@ namespace search
 
 priv fn try_negamax(mut s: Searcher, mut b: board.Board, asked: u64, ply: u64, alpha: i32, beta: i32, node: Node, checked: bool) -> i32
 needs { std.sys.Clock, Control } {
-    let table = std.mem.replace(mut s.table, tt.Table.none())
-    let value = negamax(mut s, table, mut b, asked, ply, alpha, beta, node, checked)
-    s.table = move table
+    let shared = Shared { table: std.mem.replace(mut s.table, tt.Table.none()), tables: syzygy.Tables.none() }
+    let value = negamax(mut s, shared, mut b, asked, ply, alpha, beta, node, checked)
+    s.table = move shared.table
     value
 }
 
 priv fn try_pass(mut s: Searcher, mut b: board.Board, depth: u64, ply: u64, beta: i32, static_eval: i32, node: Node) -> i32
 needs { std.sys.Clock, Control } {
-    let table = std.mem.replace(mut s.table, tt.Table.none())
-    let value = pass(mut s, table, mut b, depth, ply, beta, static_eval, node)
-    s.table = move table
+    let shared = Shared { table: std.mem.replace(mut s.table, tt.Table.none()), tables: syzygy.Tables.none() }
+    let value = pass(mut s, shared, mut b, depth, ply, beta, static_eval, node)
+    s.table = move shared.table
     value
 }
 
 priv fn try_quiesce(mut s: Searcher, mut b: board.Board, ply: u64, alpha: i32, beta: i32, known_check: Option<bool>) -> i32
 needs { std.sys.Clock, Control } {
-    let table = std.mem.replace(mut s.table, tt.Table.none())
-    let value = quiesce(mut s, table, mut b, ply, alpha, beta, known_check)
-    s.table = move table
+    let shared = Shared { table: std.mem.replace(mut s.table, tt.Table.none()), tables: syzygy.Tables.none() }
+    let value = quiesce(mut s, shared, mut b, ply, alpha, beta, known_check)
+    s.table = move shared.table
     value
 }
 
@@ -1103,7 +1103,7 @@ test "a net can never claim a mate" {
                 // Each side thinks the same of itself, so the sign depends on the depth.
                 for depth in 1..=4 {
                     let value = s.run(mut b, Limits { depth }).score
-                    assert !score.is_mate(value) && value.abs() == score.MATE_BOUND
+                    assert !score.is_proven(value) && value.abs() == score.PROVEN_BOUND
                 }
             }
         }
