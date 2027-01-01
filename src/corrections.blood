@@ -53,9 +53,9 @@ pub fn Keys.after(k: Keys, b: board.Board, m: Move) -> Keys {
         out = out.toggled(b.piece_at(at), at)
     }
     if m.is_castle() {
-        let (corner, beside) = if to.file() > from.file() { (7u64, 5u64) } else { (0u64, 3u64) }
-        let rook = Piece.new(p.color(), PieceType.Rook)
-        out = out.toggled(rook, Square.new(corner, from.rank())).toggled(rook, Square.new(beside, from.rank()))
+        let (rook_from, rook_to) = b.setup.rook_squares(m)
+        let rook = b.piece_at(rook_from)
+        out = out.toggled(rook, rook_from).toggled(rook, rook_to)
     }
     out.toggled(if m.is_promotion() { Piece.new(p.color(), m.promotion_kind()) } else { p }, to)
 }
