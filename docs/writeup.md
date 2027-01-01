@@ -110,6 +110,7 @@ flowchart LR
 | `scripts/build_fast.blood` | Builds the fastest engine, with profile-guided optimization | A `std`-only script |
 | `scripts/build_stats.blood` | Builds an engine that prints search statistics after `bench` | A `std`-only script |
 | `scripts/build_tune.blood` | Builds an engine whose search numbers are UCI options (section 4.19) | A `std`-only script |
+| `scripts/build_web.blood`, `web/` | Builds the engine and a board as one page for a browser (section 4.20) | WebAssembly in a Web Worker |
 | `scripts/check_repo.blood` | Fails on new code that is not Blood and on missing license headers | A `std`-only script; reads the file list from stdin |
 | `scripts/check_commits.blood` | Fails on commits that credit Claude as author, committer or co-author | A `std`-only script; reads `git log` from stdin |
 | `trainer/` | Trains the nets with bullet, in Rust. Not part of the engine, see `docs/training.md` | — |
@@ -506,6 +507,19 @@ blood run scripts/build_tune.blood -- tune.exe
 - With default values a tuning build prints the same `bench` as a normal one. It is slower, so never use it in a speed test or against a normal build.
 - A new default is a functional change and must win a match (section 4.10).
 
+### 4.20 In the Browser
+
+`blood run scripts/build_web.blood -- target/board.html` builds the engine for WebAssembly and puts it into one page, with a board. Open the file in a browser: it needs no server and loads nothing else.
+
+- **Parts:** `web/web.blood` exports the engine, `web/legal.blood` answers the page's questions about the rules, and `web/board.html` is the page. The engine's own source is used unchanged, so `bench` gives the number in `bench.txt` there too.
+- **Messages:** the engine runs in a Web Worker. Each message to it is one UCI line, and each message back is one line of the answer. One command is not UCI: `legal startpos|fen <fen> [moves ...]` lists the legal moves and says whether the game is over. The page knows no rules itself, and plays only moves from this list, the engine's too.
+- **Target:** `wasm32-unknown-unknown`. `wasm32-wasip1` does not link the whole engine: `wasm-ld` misses `__wasi_clock_time_get` and `close`, because Blood supports only `std.sys.Stdio` there. Without WASI, two layers in `web.blood` get the time and the output from the page.
+- **`stop`:** Blood has no threads on WebAssembly, so the worker hears nothing during a search. "Move now" ends the worker, plays the first move of its last line and starts a new worker, which forgets the hash table. `go` without a limit and `go ponder` are refused, since nothing could end them.
+- **Files:** there are none, so `EvalFile` and `BookFile` only report an error.
+- **Memory:** 42 MiB with the default 16 MB hash table, after `bench` and a search of one second (Node.js 22).
+- **JavaScript:** browsers can only start WebAssembly from it, so `web/board.html` is the one page that `scripts/check_repo.blood` allows.
+- **Tested** in Edge 159 on Windows 11, without a window, opened from disk with the network off: whole games of the engine against itself, and of random legal moves by mouse against the engine. They ended in mate or, once, by repetition. Stockfish 19 agreed with every move and every ending. Castling, en passant, promotion, "Move now" and "Take back" were tried by mouse too. Other browsers and phones were not tested.
+
 ### 4.22 Pondering and MultiPV
 
 **Pondering** is thinking while the opponent does. The GUI sends the position after the move it expects, with `go ponder` and the clocks.
@@ -783,7 +797,8 @@ See [`docs/issues.md`](issues.md) for the full engineering backlog, including th
   - [ ] The other issues of this milestone that are still open on GitHub.
 - [ ] **Milestone 4 — Polish & Stretch Goals**
   - Document final architecture, Blood DX lessons, pre-alpha friction, and NPS benchmarks.
-  - Stretch ideas: Lazy SMP (Blood structured concurrency), WASM build playable in browser, or native `pkg/ui` board viewer.
+  - Stretch ideas: Lazy SMP (Blood structured concurrency) or native `pkg/ui` board viewer.
+  - [x] WebAssembly build with a board in the browser (section 4.20).
 
 ---
 

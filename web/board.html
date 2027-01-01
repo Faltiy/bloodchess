@@ -1,0 +1,247 @@
+<!-- Copyright (C) 2026 Faltiy
+     SPDX-License-Identifier: GPL-3.0-only
+-->
+<!DOCTYPE html>
+<!-- scripts/build_web.blood replaces @ENGINE@ with the engine. Browsers only start WebAssembly from
+     JavaScript, so this file has some. Anything about chess belongs in legal.blood. -->
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>bloodchess</title>
+<style>
+  :root { color-scheme: light dark; font: 16px system-ui, sans-serif }
+  body { max-width: 34rem; margin: 1rem auto; padding: 0 .5rem }
+  #board { display: grid; grid-template-columns: repeat(8, 1fr); grid-template-rows: repeat(8, 1fr); aspect-ratio: 1; container-type: inline-size }
+  #board button { border: 0; padding: 0; background: #e6d3b1; font-size: 10cqw; line-height: 1; min-width: 0; min-height: 0;
+    overflow: hidden; font-family: "Segoe UI Symbol", "DejaVu Sans", "Apple Symbols", sans-serif }
+  #board button.dark { background: #a97b55 }
+  #board button.last { background: #cdbb5a }
+  #board button.target { box-shadow: inset 0 0 0 .3rem #3d7f4f }
+  #board button.picked { box-shadow: inset 0 0 0 .3rem #1f5fa8 }
+  #board button:focus-visible { outline: 3px solid #1f5fa8; outline-offset: -3px }
+  .white { color: #fff; -webkit-text-stroke: .7cqw #222; paint-order: stroke fill }
+  .black { color: #181818 }
+  .row { display: flex; flex-wrap: wrap; gap: .5rem; align-items: center; margin: .7rem 0 }
+  [hidden] { display: none !important }
+  #status { font-weight: 600; min-height: 1.4em }
+  #info, #moves { overflow-wrap: anywhere }
+  input { width: 5rem }
+</style>
+<h1>bloodchess</h1>
+<div class="row">
+  <label>White <select id="white"><option value="you">You<option value="engine">Engine</select></label>
+  <label>Black <select id="black"><option value="you">You<option value="engine" selected>Engine</select></label>
+  <label>Milliseconds a move <input id="ms" type="number" min="10" max="60000" value="1000"></label>
+</div>
+<div id="status" role="status">Loading</div>
+<div class="row" id="promotion" hidden></div>
+<div id="board"></div>
+<div class="row">
+  <button id="new">New game</button>
+  <button id="back">Take back</button>
+  <button id="now">Move now</button>
+  <button id="flip">Flip board</button>
+</div>
+<p id="info"></p>
+<p id="moves"></p>
+
+<script type="text/plain" id="worker">
+// One message in is one UCI line, one message out is one line of the answer.
+let engine, handle, rest = ''
+const decoder = new TextDecoder()
+const page = {
+  page_now_ms: () => performance.now(),
+  page_write: (at, size) => {
+    const lines = (rest + decoder.decode(new Uint8Array(engine.memory.buffer, at >>> 0, size >>> 0))).split('\n')
+    rest = lines.pop()
+    for (const line of lines) postMessage(line)
+  },
+}
+onmessage = ({ data }) => {
+  if (data instanceof WebAssembly.Module) {
+    engine = new WebAssembly.Instance(data, { env: page }).exports
+    engine.__wasm_call_ctors?.()
+    handle = engine.engine_new()
+    return
+  }
+  const line = new TextEncoder().encode(data)
+  const at = engine.blood_alloc(line.length, 16) >>> 0
+  if (at === 0) throw Error('out of memory')
+  new Uint8Array(engine.memory.buffer, at, line.length).set(line)
+  engine.engine_line(handle, at, line.length)
+  engine.blood_free(at, line.length)
+}
+</script>
+<script type="text/plain" id="engine">@ENGINE@</script>
+<script type="module">
+const $ = id => document.getElementById(id)
+const bytes = Uint8Array.from(atob($('engine').textContent), c => c.charCodeAt(0))
+const workerUrl = URL.createObjectURL(new Blob([$('worker').textContent], { type: 'text/javascript' }))
+
+let module, worker
+let searching = false
+let wantsMove = false // "Move now" came before the search had a line
+let best = ''         // first move of the engine's latest line
+let moves = []        // the game, as UCI moves
+let now = null        // the answer to `legal` for the current position
+let picked = ''
+let flipped = false
+
+// A search cannot hear `stop`, so stopping it means ending its worker. This forgets the hash table.
+function startWorker() {
+  worker?.terminate()
+  searching = wantsMove = false
+  const mine = worker = new Worker(workerUrl)
+  mine.onmessage = e => { if (mine === worker) hear(e.data) }
+  mine.onerror = e => { if (mine === worker) { now = null; draw(); $('status').textContent = `The engine stopped: ${e.message}` } }
+  mine.postMessage(module)
+}
+
+const position = () => 'startpos' + (moves.length ? ' moves ' + moves.join(' ') : '')
+
+function ask() {
+  now = null
+  picked = ''
+  worker.postMessage('legal ' + position())
+}
+
+function hear(line) {
+  const words = line.split(' ')
+  if (words[0] === 'legal') {
+    const [, outcome, side, check, board, ...legal] = words
+    now = { outcome, side, check: check === 'check', board, legal }
+    letEngineMove()
+    draw()
+  } else if (words[0] === 'illegal') {
+    $('status').textContent = line
+  } else if (words[0] === 'info' && words.includes('pv')) {
+    best = words[words.indexOf('pv') + 1]
+    $('info').textContent = line
+    if (wantsMove) moveNow()
+  } else if (words[0] === 'bestmove' && searching) {
+    searching = false
+    play(words[1])
+  }
+}
+
+const mover = () => now.side === 'w' ? 'white' : 'black'
+
+function letEngineMove() {
+  if (searching || !now || now.outcome !== 'Ongoing' || $(mover()).value !== 'engine') return
+  searching = true
+  best = ''
+  worker.postMessage('position ' + position())
+  worker.postMessage(`go movetime ${Math.min(60000, Math.max(10, Math.round(+$('ms').value) || 1000))}`)
+}
+
+function moveNow() {
+  if (!searching) return
+  if (!best) { wantsMove = true; return }
+  const move = best
+  startWorker()
+  play(move)
+}
+
+// Every move, the engine's too, must be in the list of legal ones.
+function play(move) {
+  if (!now?.legal.includes(move)) { $('status').textContent = `Illegal move ${move}`; return }
+  moves.push(move)
+  ask()
+}
+
+function click(square) {
+  if (!now || searching || now.outcome !== 'Ongoing') return
+  const fits = now.legal.filter(m => picked && m.startsWith(picked + square))
+  if (fits.length === 1) return play(fits[0])
+  if (fits.length > 1) return choosePromotion(fits)
+  picked = now.legal.some(m => m.startsWith(square)) && picked !== square ? square : ''
+  draw()
+}
+
+function choosePromotion(choices) {
+  const names = { q: 'Queen', r: 'Rook', b: 'Bishop', n: 'Knight' }
+  choices.sort((a, b) => 'qrbn'.indexOf(a[4]) - 'qrbn'.indexOf(b[4]))
+  $('promotion').replaceChildren('Promote to', ...choices.map(m => {
+    const button = document.createElement('button')
+    button.textContent = names[m[4]]
+    button.onclick = () => play(m)
+    return button
+  }))
+  $('promotion').hidden = false
+}
+
+const ENDINGS = {
+  Stalemate: 'Draw by stalemate', FiftyMoves: 'Draw by the fifty-move rule',
+  Repetition: 'Draw by repetition', InsufficientMaterial: 'Draw: not enough material',
+}
+
+const squares = new Map()
+for (let i = 0; i < 64; i++) {
+  const name = 'abcdefgh'[i % 8] + (8 - (i >> 3))
+  const button = document.createElement('button')
+  button.dataset.square = name
+  button.onclick = () => click(name)
+  squares.set(name, button)
+}
+
+function draw() {
+  $('promotion').hidden = true
+  $('moves').textContent = moves.map((m, i) => i % 2 ? m : `${i / 2 + 1}. ${m}`).join(' ')
+  $('back').disabled = !moves.length
+  $('now').disabled = !searching
+  if (!now) return
+  const pieces = now.board.replace(/\d/g, n => ' '.repeat(+n)).replaceAll('/', '')
+  const last = moves.at(-1) ?? ''
+  let i = 0
+  for (const [name, button] of squares) {
+    const piece = pieces[i]
+    const white = piece !== piece.toLowerCase()
+    // U+FE0E asks for text, not emoji.
+    button.textContent = piece === ' ' ? '' : '♚♛♜♝♞♟'['kqrbnp'.indexOf(piece.toLowerCase())] + '\uFE0E'
+    button.ariaLabel = piece === ' ' ? name : `${name} ${white ? 'white' : 'black'} ${
+      { k: 'king', q: 'queen', r: 'rook', b: 'bishop', n: 'knight', p: 'pawn' }[piece.toLowerCase()]}`
+    button.className = white ? 'white' : 'black'
+    button.classList.toggle('dark', (i + (i >> 3)) % 2 === 1)
+    button.classList.toggle('last', last.slice(0, 2) === name || last.slice(2, 4) === name)
+    button.classList.toggle('picked', picked === name)
+    button.classList.toggle('target', picked !== '' && now.legal.some(m => m.startsWith(picked + name)))
+    i++
+  }
+  const side = mover() === 'white' ? 'White' : 'Black'
+  $('status').textContent =
+    now.outcome === 'Checkmate' ? `Checkmate: ${side === 'White' ? 'Black' : 'White'} wins`
+    : ENDINGS[now.outcome] ?? `${side} ${searching ? 'is thinking' : 'to move'}${now.check ? ', in check' : ''}`
+}
+
+function setMoves(list) {
+  moves = list
+  startWorker()
+  $('info').textContent = ''
+  ask()
+}
+
+$('new').onclick = () => setMoves([])
+$('back').onclick = () => {
+  // Back to your own turn, if you play one side.
+  const sides = [$('white').value, $('black').value]
+  const count = !searching && sides.includes('you') && sides[moves.length % 2] === 'you' && sides.includes('engine') ? 2 : 1
+  setMoves(moves.slice(0, -count))
+}
+$('now').onclick = moveNow
+$('flip').onclick = () => {
+  flipped = !flipped
+  $('board').replaceChildren(...flipped ? [...squares.values()].reverse() : squares.values())
+}
+$('white').onchange = $('black').onchange = () => {
+  if (searching && $(mover()).value !== 'engine') { startWorker(); ask() } else { letEngineMove(); draw() }
+}
+
+$('board').replaceChildren(...squares.values())
+try {
+  module = await WebAssembly.compile(bytes)
+  setMoves([])
+} catch (e) {
+  $('status').textContent = `Cannot start the engine: ${e.message}`
+}
+</script>
+</html>

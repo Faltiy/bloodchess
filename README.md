@@ -24,6 +24,7 @@ What works today:
 - **Evaluation:** material and piece-square tables, mobility, passed and isolated pawns, rook files and king distance to passed pawns, tapered from middlegame to endgame
 - **Neural nets:** set the `EvalFile` option to a net made with the trainer in `trainer/`, see [`docs/training.md`](docs/training.md). Without one, the classical evaluation is used
 - **UCI:** time management, `stop` during a search, pondering, `searchmoves`, and the options `Hash`, `Clear Hash`, `Move Overhead`, `MultiPV`, `UCI_ShowWDL`, `EvalFile` and `BookFile`
+- **Browser:** one page with the engine and a board, which needs no server, see [Play in a browser](#play-in-a-browser)
 - **Training games:** `bloodchess datagen` plays them and `bloodchess check-data` checks them
 - **Tests:** the UCI loop runs against fake input, output and clock, and `@budget(max_heap_allocs: 0)` tests keep the hot paths free of heap allocations
 
@@ -44,6 +45,14 @@ setoption name BookFile value C:\path\to\book.bin
 ```
 
 Leave it unset when you test one version against another.
+
+## Play in a Browser
+
+```powershell
+blood run scripts/build_web.blood -- target/board.html
+```
+
+Then open `target/board.html`. It needs LLVM's `wasm-ld` to build. See [section 4.20](docs/writeup.md#420-in-the-browser) of the writeup.
 
 ## Development
 

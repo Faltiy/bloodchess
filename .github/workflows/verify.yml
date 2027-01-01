@@ -94,6 +94,10 @@ jobs:
           ./stats bench | tee stats.txt
           grep -x "Nodes searched  : $(cat bench.txt)" stats.txt
           grep '^First move cutoffs ' stats.txt
+      - name: Browser build
+        run: |
+          blood run scripts/build_web.blood -- board.html
+          test "$(wc -c < board.html)" -gt 1000000  # the engine is in it
       - name: Speed comparison script
         run: python3 scripts/speed.py ./bloodchess ./bloodchess --depth 3 --runs 2 --core 0
       - name: Shutdown test

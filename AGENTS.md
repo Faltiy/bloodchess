@@ -22,7 +22,7 @@ Club-level UCI chess engine written from scratch in **Blood** (`v0.0.27`).
 - `std.sys.Stdio.read_in` returns raw byte chunks, not lines; use `std.io.StdinLineReader` for lines. `str.push_byte` traps on bytes >= 128, so collect outside input in `std.bytes.Bytes` and convert with `to_str()?`.
 
 ## Blood Only, and Licensing
-- Write all new code in Blood, scripts included: a `std`-only script runs with `blood run scripts/foo.blood`. The Python, PowerShell and Rust files that already exist are listed in `OLD_CODE` in `scripts/check_repo.blood`. Fix those in place or port them, but never add to that list.
+- Write all new code in Blood, scripts included: a `std`-only script runs with `blood run scripts/foo.blood`. The Python, PowerShell and Rust files that already exist are listed in `OLD_CODE` in `scripts/check_repo.blood`. Fix those in place or port them, but never add to that list. The JavaScript in `web/board.html` is the one exception, because browsers need it: keep chess logic out of it.
 - The project is `GPL-3.0-only`. Start every source file, in any language, with these two lines as comments:
   ```
   // Copyright (C) 2026 Faltiy
@@ -41,6 +41,7 @@ Club-level UCI chess engine written from scratch in **Blood** (`v0.0.27`).
 - Benchmarks are `pub fn bench_*(mut b: std.perf.Bencher) -> u64` in `src/benches.blood`, with no `needs`, `fails`, `requires` or type parameters. Run them with `blood bench`.
 - `blood run scripts/build_stats.blood -- stats.exe` builds an engine that prints search statistics after `bench` (section 4.8 of `docs/writeup.md`). Never use it in a match or a speed test.
 - `blood run scripts/build_tune.blood -- tune.exe` builds an engine with the search numbers of `src/params.blood` as UCI options (section 4.19 of `docs/writeup.md`). Never use it in a speed test or against a normal build. Put new search or evaluation numbers in `TuneParams`, not in the code that uses them.
+- `blood run scripts/build_web.blood -- target/board.html` tests the browser version and builds its page (section 4.20 of `docs/writeup.md`). CI only builds it: after changing `web/`, play a game in a browser.
 - `blood run --release scripts/depth.blood -- NEW.exe OLD.exe` shows how deep two builds get with 5,000 nodes. It must stay at a median of 7 for training data (`docs/training.md`), but deeper is not always stronger.
 - `blood run --release scripts/rating.blood -- ENGINE.exe --stockfish STOCKFISH.exe` estimates our rating and the nodes Stockfish needs to score 50% against us. Run it after a large change, on an idle machine, and log it in section 7.2 of `docs/writeup.md` (section 4.11).
 - `bloodchess.exe tactics ENGINE.exe suites/lichess.epd` counts solved tactical positions (section 4.13 of `docs/writeup.md`). Do not commit WAC or STS files: they have no clear license.
