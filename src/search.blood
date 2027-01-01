@@ -719,9 +719,11 @@ needs { std.sys.Clock, Control } {
                 let usual = reduction(s.params, depth, i, s.scores[ply].at(i), has_window)
                 // Where a capture is best, quiet moves seldom are.
                 let extra = if depth > s.tune().lmr_capture_depth.to_u64() && !hint.is_none() && !hint.is_quiet() { 1 } else { 0 }
+                // If the first moves did not reach beta where one should have, a late one seldom does.
+                let cut = if node == Node.Cut && usual > 0 { s.tune().lmr_cut.to_u64() } else { 0 }
                 // A root move keeps half its depth, or a quiet sacrifice that mates could stay hidden.
                 let most = if at_root { (depth - 1) / 2 } else { depth.saturating_sub(2) }
-                std.num.min(usual + extra, most)
+                std.num.min(usual + extra + cut, most)
             }
             // A reduced move is expected to fail, whatever this position is.
             let child = if less > 0 { Node.Cut } else { narrow_child(node) }
