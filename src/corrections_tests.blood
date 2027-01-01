@@ -1,0 +1,58 @@
+// Copyright (C) 2026 Faltiy
+// SPDX-License-Identifier: GPL-3.0-only
+
+namespace corrections
+
+/// Compares the keys of every position up to `depth` moves away with keys worked out afresh.
+priv fn keys_agree(mut b: board.Board, k: Keys, depth: u64) -> bool {
+    if k != Keys.of(b) { return false }
+    if depth == 0 { return true }
+    let moves = MoveList.new()
+    movegen.legal(b, mut moves)
+    for i in 0..moves.len() {
+        let m = moves.at(i)
+        let next = k.after(b, m)
+        b.make_move(m)
+        let same = keys_agree(mut b, next, depth - 1)
+        b.unmake_move(m)
+        if !same { return false }
+    }
+    true
+}
+
+test "the keys follow every kind of move" {
+    for fen in [
+        // Castling on both sides, captures, en passant and promotions.
+        "r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1"
+        "8/2p5/3p4/KP5r/1R3p1k/8/4P1P1/8 w - - 0 1"
+        "n1n5/PPPk4/8/8/8/8/4Kppp/5N1N b - - 0 1"
+    ] {
+        let b = board.Board.from_fen(fen)?
+        assert keys_agree(mut b, Keys.of(b), 2)
+    }
+}
+
+test "corrections lean towards what was found, for the same side and pieces only" {
+    let b = board.Board.startpos()
+    let k = Keys.of(b)
+    let c = Corrections.new()
+    c.learn(Color.White, k, 80, 8)
+    assert c.at(Color.White, k) == 15 && c.at(Color.Black, k) == 0
+    // Other pawns, the same pieces: two of three entries still count.
+    let other = Keys { pawns: k.pawns + 1, white: k.white, black: k.black }
+    assert c.at(Color.White, other) == 10
+    c.learn(Color.White, k, -80, 8)
+    assert c.at(Color.White, k) < 15
+}
+
+test "corrections never pass their limit, and a new game forgets them" {
+    let k = Keys.of(board.Board.startpos())
+    let c = Corrections.new()
+    for (off, want) in [(30_000i32, MAX_CORRECTION), (-30_000, -MAX_CORRECTION)] {
+        for _ in 0..200 { c.learn(Color.White, k, off, 127) }
+        assert c.at(Color.White, k) == want
+        for e in c.entries { assert e.to_i32() <= MAX_ENTRY && e.to_i32() >= -MAX_ENTRY }
+    }
+    c.clear()
+    assert c.at(Color.White, k) == 0
+}
