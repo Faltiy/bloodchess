@@ -175,12 +175,14 @@ Add terms in this order, each measured before the next: tapered piece-square tab
 ```powershell
 python scripts/match.py new.exe old.exe --nodes 10000        # works on a busy machine
 python scripts/match.py new.exe old.exe --tc 8+0.08          # needs an idle one
+python scripts/match.py one.exe --new-net a.net --old-net b.net --nodes 10000 --tc 8+0.08   # two nets
 ```
 
 - The match is a sequential probability ratio test: it stops when the result clearly fits "worth `--elo1`" (default 10) or "worth `--elo0`" (default 0), each with a 5% chance of error.
 - Openings are 8 random legal moves that the old build scores within a pawn of level, each played twice with the colors swapped. They come from a seed, so no opening file or license is needed.
 - `--nodes` does not notice a slower engine. For a change that costs speed, measure the CPU time per node of both builds and give the old one as many more nodes with `--old-nodes`, or use `--tc`.
-- Log every result in section 7.1, rejected changes included, so that nobody tries them again blindly.
+- With both `--nodes` and `--tc` it plays two matches, and the timed one decides. The rules for accepting a net are in `docs/training.md`, and nets are logged there instead of in section 7.1.
+- Log every other result in section 7.1, rejected changes included, so that nobody tries them again blindly.
 
 ---
 
