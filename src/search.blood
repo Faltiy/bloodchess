@@ -112,7 +112,8 @@ pub struct Searcher {
     priv trust_order: bool
     /// The net that judges positions. Off for the classical evaluation. See `use_net`.
     priv tracker: nnue.Tracker
-    /// Classical evaluations of positions seen lately. They depend on nothing but the position.
+    /// Evaluations of positions seen lately. They depend on the position, and on whether a net or the
+    /// classical evaluation judged it, so `use_net` clears them.
     priv evals: eval.Cache
     priv ordering: ordering.Ordering
     /// Change them only through `set_params`.
@@ -241,6 +242,7 @@ pub fn Searcher.tune(s: Searcher) -> params.TuneParams { params.live(s.params) }
 /// Forgets what earlier searches found, since those scores are on another scale.
 pub fn Searcher.use_net(mut s: Searcher, move net: Option<nnue.Net>) {
     s.clear()
+    s.evals.clear()
     s.tracker = match move net {
         .Some(n) => nnue.Tracker.new(n, score.MAX_PLY)
         .None => nnue.Tracker.off()
@@ -464,15 +466,24 @@ priv fn Searcher.make(mut s: Searcher, mut b: board.Board, ply: u64, m: Move) {
     b.make_move(m)
 }
 
+/// What the net thinks of the position at `ply`. Often it has been asked before.
+priv fn Searcher.net_evaluate(mut s: Searcher, b: board.Board, ply: u64) -> i32 {
+    // A test compares the two ways.
+    if !s.tracker.rebuild && s.evals.net_score(b) is .Some(raw) { return eval.adjust(raw) }
+    let raw = s.tracker.evaluate(b, ply)
+    s.evals.save_net_score(b, raw)
+    eval.adjust(raw)
+}
+
 /// The static value of the position at `ply`. Never a mate score.
 priv fn Searcher.evaluate(mut s: Searcher, b: board.Board, ply: u64) -> i32 {
-    if s.tracker.is_on() { return eval.adjust(s.tracker.evaluate(b, ply)) }
+    if s.tracker.is_on() { return s.net_evaluate(b, ply) }
     s.evals.evaluate(b)
 }
 
 /// The same for a search that needs the exact value only between `alpha` and `beta`.
 priv fn Searcher.evaluate_within(mut s: Searcher, b: board.Board, ply: u64, alpha: i32, beta: i32) -> i32 {
-    if s.tracker.is_on() { return eval.adjust(s.tracker.evaluate(b, ply)) }
+    if s.tracker.is_on() { return s.net_evaluate(b, ply) }
     s.evals.evaluate_within(b, alpha, beta)
 }
 
@@ -831,9 +842,15 @@ needs { std.sys.Clock, Control } {
     // A mate found after passing is not proven with a real move.
     if score.is_mate(value) { value = beta }
     if depth < s.tune().null_verify_depth.to_u64() { return value }
+    let known = s.stack.before(ply, 0).tt_hit
     s.verifying = true
     let confirmed = negamax(mut s, mut b, left, ply, beta - 1, beta, Node.All, false)
     s.verifying = false
+    // That searched this very position and left its own notes. If the cutoff does not hold, the
+    // moves are still to come, and the positions after them look back at this frame.
+    s.stack.enter(ply, false)
+    s.stack.frames[stack.slot(ply)].tt_hit = known
+    s.stack.frames[stack.slot(ply)].static_eval = static_eval
     if confirmed >= beta { value } else { confirmed }
 }
 
@@ -877,9 +894,21 @@ needs { std.sys.Clock, Control } {
     if ply > 0 && s.is_draw(mut b, ply) { return score.DRAW }
     if ply >= score.MAX_PLY - 1 { return s.evaluate(b, ply) }
 
+    // A result of any depth will do here.
+    let hint = MOVE_NONE
+    if s.table.probe(table_key(b)) is .Some(known) {
+        hint = known.best
+        if settles(known, ply, alpha, beta) && s.reuse_scores {
+            if known.clocked { s.clock_draws += 1 }
+            return known.score_at(ply)
+        }
+    }
+
     let checked = if known_check is .Some(known) { known } else { b.in_check(b.side) }
     let best = -score.INF
+    let best_move = MOVE_NONE
     let low = alpha
+    let clock_draws = s.clock_draws
     s.moves[ply].clear()
     if checked {
         movegen.legal(b, mut s.moves[ply])
@@ -890,7 +919,7 @@ needs { std.sys.Clock, Control } {
         movegen.captures(b, mut s.moves[ply])
     }
     let counter = s.ordering.counter(b, s.last_move(ply))
-    s.ordering.rate_all(b, s.moves[ply], s.stack.before(ply, 0).killers, MOVE_NONE, counter, mut s.scores[ply])
+    s.ordering.rate_all(b, s.moves[ply], s.stack.before(ply, 0).killers, hint, counter, mut s.scores[ply])
     let static_eval = best
     let may_guess = !checked && s.trust_order && has_pieces_to_spare(b, b.side.flip())
 
@@ -934,12 +963,19 @@ needs { std.sys.Clock, Control } {
             best = value
             if value > low {
                 low = value
+                best_move = m
                 s.extend_line(ply, m)
                 if low >= beta { break }
             }
         }
     }
     if best == -score.INF { return score.mated_at(ply) }
+    // As in `negamax`, but with no use for the move alone: a capture is soon found again. Where only
+    // taking back is tried, the result depends on the last move, which the table does not know.
+    if (s.clock_draws == clock_draws || b.halfmove_clock >= NEAR_FIFTY) && ply < s.leaf + s.tune().free_captures.to_u64() {
+        let bound = if best >= beta { tt.Bound.Lower } else if best > alpha { tt.Bound.Exact } else { tt.Bound.Upper }
+        s.table.store(table_key(b), best_move, best, tt.QUIET_DEPTH, bound, ply, s.clock_draws != clock_draws)
+    }
     best
 }
 

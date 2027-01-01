@@ -79,7 +79,7 @@ flowchart LR
 | `src/score.blood` | Score limits, mate distances, UCI score text | Overflow checks stay on |
 | `src/tt.blood` | Transposition table: 16-byte entries, one per slot, any size from 1 to 1024 MB | `std.u64.mul_hi` indexing (no `%`) |
 | `src/eval.blood` | Material, piece-square bonuses, mobility, passed and isolated pawns, rook files and king distance to passed pawns, tapered from middlegame to endgame | Pure `Copy` arithmetic |
-| `src/evals.blood` | A small table of evaluations of recent positions | Tested to match `evaluate` exactly |
+| `src/evals.blood` | A small table of evaluations of recent positions, classical or by a net | Tested to match `evaluate`, and a net search without it, exactly |
 | `src/eval_trace.blood` | The `eval` command: every evaluation term as a table, for both sides | Never called by the search; tested to match `evaluate` exactly |
 | `src/see.blood` | Whether a series of captures on one square wins enough | Stops once the answer is certain; tested against the full exchange |
 | `src/ordering.blood` | Which moves to try first: MVV-LVA with capture history, killers, countermoves, history, losing captures | Scores bounded by construction, so no overflow |
@@ -425,7 +425,7 @@ Sizes and alignments in bytes, from `std.mem.size_of` and `align_of` on x86-64 L
 
 - **Padding:** Blood orders fields itself, so sorting them by hand saves nothing: `{ u8, u64, u8 }` takes 16 bytes, not the 24 of C.
 - **Alignment:** `@align(64)` works, also for the elements of a `Vec`. We do not use it.
-- **Stack frames** of the release build (`blood profile main --static --release`): `negamax` 344 and 376 bytes (it is compiled twice), `quiesce` 184 and 216, `make_move` 72, `unmake_move` 56, `movegen.legal` 104. None is a danger at 128 plies. The largest, `dataset.command` with 166,984, is not part of the search.
+- **Stack frames** of the release build (`blood profile main --static --release`): `negamax` 344 and 376 bytes (it is compiled twice), `quiesce` 184 and 216, `make_move` 104, `unmake_move` 72 (both on x86-64 Linux, BC-058), `movegen.legal` 104. None is a danger at 128 plies. The largest, `dataset.command` with 166,984, is not part of the search.
 - **Prefetching:** Blood 0.0.27 has no documented way. The guides and `std` do not mention it, and an app may not declare an `@intrinsic`. Declaring LLVM's `llvm.prefetch.p0` as an `extern service` does compile to one `prefetcht0`. But that is undocumented, needs `@repr(C)` on the entry, and puts the service in the `needs` of every caller up to `main`.
 - **SIMD:** `std.simd` has what a net needs in 256 bits: `i16x16` with `madd`, `u8x32` with `usdot`, `compress`, `select` and `bitmask`. The default target, `x86-64-v3`, turns them into AVX2. Older processors need a build with `BLOOD_CPU=generic`.
 
@@ -523,6 +523,7 @@ blood run scripts/build_tune.blood -- tune.exe
 - If time runs out during a depth, the engine plays the best of the lines finished in it, or what the first one had found so far.
 - Only the first search of a depth stores the root in the hash table. The others leave out the best move, so their result is not the position's value.
 - It slows the search down, so leave it at 1 for games. With 1 nothing changes: the search visits the same positions, and the lines carry no `multipv`.
+- Finding all lines in one pass over the root moves was tried and saves little: see section 4.26.
 
 ### 4.23 Packed Magic Tables
 
@@ -549,6 +550,66 @@ These are medians of 28 rounds with 95% ranges, from the processor's counters fo
 - **The smaller entries are not worth a change.** In `bench` their gain is no larger than that of the copy. In perft the 24-byte entry saves 0.5% of the cycles, and the shared line saves nothing.
 - **Correctness:** `src/attacks_tests.blood` compares all 102,400 rook and 5,248 bishop blocker sets with a slow walk, also with pieces added on squares that cannot matter.
 - **Not measured:** other processors, and Windows.
+
+### 4.24 Where the time goes, and what the compiler leaves in
+
+BC-058 profiled the engine, read the assembly of its hot functions and tried the compiler options that were not measured yet. All of it ran on Linux (WSL2) on an AMD Ryzen 5 3500, with `--opt 3 --lto full`. "Old" is main at `d218dcd`.
+
+**Profile.** Share of the CPU cycles in our own code (`perf`), old build:
+
+| Search (`bench 12`) | | Perft (`startpos` 5, Kiwipete 4) | |
+|---|---|---|---|
+| `negamax` | 22.2% | `make_move` | 30.4% |
+| `generate` | 6.5% | `shift` | 18.5% |
+| `mobility` | 5.6% | `unmake_move` | 17.3% |
+| `best_proven` | 4.8% | `shift_back` | 10.3% |
+| `evaluate_within` | 4.7% | `generate` | 7.8% |
+| `see.at_least` | 4.0% | `ep_has_taker` | 3.2% |
+
+An earlier profile, at `1a0d170`, had 62% of the samples of `negamax` on one instruction. That is probably the wait for the hash table in memory, which was not checked further.
+
+**Checks left in the release build**, counted as jumps to a trap. "Other" is mostly `requires` contracts, which stay in a release build:
+
+| Function | Bounds | Overflow | Other |
+|---|---|---|---|
+| `negamax` (main copy) | 12 | 17 | 1 |
+| `quiesce` | 13 | 5 | 2 |
+| `generate` | 5 | 0 | 2 |
+| `see.at_least` | 5 | 4 | 3 |
+| `make_move`, without its helpers | 2 | 2 | 1 |
+| `unmake_move`, without its helpers | 2 | 3 | 1 |
+| `shift` / `shift_back` | 3 / 2 | 2 / 0 | 4 / 3 |
+| `is_attacked`, `attackers_to`, `attacks.rook` | 2 each | 0 | 0 |
+
+- A throwaway build at `1a0d170` with `@overflow(wrap)` in all hot modules was 1.087x as fast as the old code in the search, against 1.044x for the change below alone. So the overflow checks that are left cost about 4%. We keep them: they find bugs.
+- **Copies:** no `Board` and no table is copied. `rate_all` took its `MoveList` by value, and the compiler copied all 520 bytes at each call, because the caller lends `out` from the same `Searcher`. With `view MoveList` the copy is gone. `perft` only clears a new list.
+- `blood profile main --alloc` does not show such a copy (`buf-copies 0`); look for `memcpy` in the assembly. `--prove main` says "0 proved, 0 checked": give it one function, such as `board.Board.make_move`.
+
+**What changed.** `put`, `take`, `shift`, `shift_back`, `put_back` and `take_back` are `@inline(always)`, and `rate_all` borrows its list. Plain `@inline` did not change the instruction count of perft. `make_move` grows from 218 to 523 instructions and `unmake_move` from 152 to 200. No check was turned off: the compiler drops those it sees twice.
+
+**Result.** Same node counts everywhere. Each round ran old, new and a second copy of old in random order, each from a fresh copy of its file. Ratios are old / new in user-mode cycles, with the 95% range of the median. The PC was busy.
+
+| Run | Instructions, old -> new | Copy of old | New |
+|---|---|---|---|
+| `bench 11`, 31 rounds | 1254.8 M -> 1202.3 M (1.044x) | 1.013 (0.990 to 1.022) | 1.030x (1.017 to 1.052) |
+| `bench 13`, 15 rounds | 3147.1 M -> 3017.3 M (1.043x) | 0.985 (0.958 to 1.006) | 1.026x (1.004 to 1.072) |
+| `hidden`, 15 rounds | 2368.3 M -> 2258.4 M (1.049x) | 0.995 (0.979 to 1.017) | 1.010x (0.993 to 1.067) |
+| Perft, 9 rounds | 3865.1 M -> 3169.4 M (1.220x) | 0.998 (0.992 to 1.001) | 1.288x (1.273 to 1.293) |
+
+The gain in perft is clear. In the search it is about 3%: the instruction counts agree on all three runs, but the cycles overlap the copy's range, and on `hidden` they show no clear gain. `scripts/speed.py` at depth 12 gave 1.029x (1.015 to 1.051) by CPU cost, and a median of 3.00 M NPS after 2.91 M.
+
+**Compiler options**, on the new code, as release build / option in cycles. All print the same `bench` number:
+
+| Option | `bench 11` | `hidden` | Perft |
+|---|---|---|---|
+| Copy of the release build | 0.997 (0.981 to 1.020) | 1.026 (0.956 to 1.050) | 1.001 (0.997 to 1.003) |
+| `BLOOD_CPU=native` | 1.033 (1.018 to 1.056) | 1.037 (1.012 to 1.070) | 0.996 (0.994 to 1.001) |
+| `BLOOD_CPU=generic` | 0.976 (0.954 to 1.012) | 0.990 (0.938 to 1.033) | 1.039 (1.036 to 1.043) |
+| Profile-guided, `scripts/build_fast.blood` | 1.143 (1.119 to 1.165) | 1.151 (1.118 to 1.190) | 1.032 (1.029 to 1.036) |
+
+- `BLOOD_CPU=x86-64-v3` gives the same file as the default, byte for byte (checked at `1a0d170`).
+- The profile comes from the `bench` positions. `hidden` uses others, and gains as much.
+- **Advice:** keep the release flags. Use the profile-guided build for the engine you play with. `native` may give about 3%, but ties the exe to one kind of CPU. `generic` is only for old CPUs.
 
 ### 4.25 Win, draw and loss chances
 
@@ -580,6 +641,53 @@ The calibration error sorts the positions into ten groups by the given chance an
 
 ---
 
+### 4.26 One Pass for Several Lines
+
+A design note for #89: can `MultiPV` (section 4.22) find its `K` lines in one pass over the root moves, instead of one search of the root per line? It can, but it saves too little to be worth a second root search, so `MultiPV` stays as it is. The prototype is on the branch `bc-089-prototype`.
+
+**How the two work:**
+
+- **One search per line** (`deepen_all`, in the engine): each search leaves out the moves that already have a line. It is the normal search of the root in a loop, so it gets every improvement of that search for free. A move that is not among the best has to fail up to `K` times, against a lower score each time, but the hash table can answer part of that.
+- **One pass** (`deepen_once`, in the prototype): the moves that had a line in the last depth go first and get exact scores, each with its own window around its last score. From then on, alpha is the score of the `K`-th best line so far. Every other move only has to show that it is no better. One that is better gets an exact score and pushes out the last line.
+
+In both, `K` moves need an exact score with an open window. That is probably most of the work, and one pass does not avoid it.
+
+**Nodes to reach a depth.** 200 quiet positions (every fifth of `src/scale_positions.blood`) and the 24 of `bench`, measured at `ca96d7b` with a new 16 MB table for each search. The ratio is one pass divided by one search per line, as the geometric mean over the positions with its 95% interval. Below 1, one pass needs fewer.
+
+| Positions | Depth | `MultiPV` 3 | `MultiPV` 5 |
+|---|---|---|---|
+| quiet | 8 | 0.931 (0.900 to 0.963) | 0.907 (0.882 to 0.934) |
+| quiet | 10 | 0.950 (0.915 to 0.987) | 0.938 (0.910 to 0.966) |
+| quiet | 12 | 0.960 (0.926 to 0.996) | 0.928 (0.902 to 0.954) |
+| `bench` | 8 | 0.917 (0.867 to 0.970) | 0.875 (0.822 to 0.932) |
+| `bench` | 10 | 0.864 (0.804 to 0.928) | 0.910 (0.857 to 0.967) |
+| `bench` | 12 | 0.832 (0.769 to 0.900) | 0.926 (0.861 to 0.996) |
+
+It differs much from one position to the next: on the quiet ones, one pass needed fewer nodes in 121 to 140 of 200. At depth 12, one search per line visits 2.5 times the nodes of a single line for 3 lines and 3.8 times for 5, in total over the quiet positions. So the loop is already far from `K` times as slow.
+
+**Time.** 50 quiet positions to depth 12, five runs on a busy PC, with the two ways taking turns to go first. One pass took 0.984 to 0.996 of the time for 3 lines and 0.927 to 0.975 for 5. On these 50 positions it visited 0.994 and 0.918 of the nodes. The speed differed more between runs (2.0 to 2.7 million nodes per second) than between the two ways.
+
+**Accuracy.** As the truth we took a search of every legal move alone, 4 plies deeper. "Found" is the share of the lines whose move is among the true best `K`. "Lost" is how many centipawns worse a line's move is than the true move of that rank, and "off" how far its score is from the true one, both as averages per line, with scores limited to 1,000 centipawns. Each cell has one search per line first, then one pass.
+
+| Positions | Depth, truth | `MultiPV` | Found | Lost | Off |
+|---|---|---|---|---|---|
+| quiet | 8, 12 | 3 | 60.8%, 61.2% | 14.9, 12.5 | 25.6, 24.4 |
+| quiet | 8, 12 | 5 | 70.9%, 70.2% | 11.1, 11.7 | 25.8, 27.1 |
+| quiet | 10, 14 | 3 | 64.5%, 63.7% | 11.0, 12.1 | 24.7, 26.4 |
+| quiet | 10, 14 | 5 | 70.6%, 71.6% | 10.1, 9.1 | 25.4, 25.7 |
+| `bench` | 8, 12 | 3 | 73.6%, 73.6% | 26.9, 25.6 | 52.6, 52.2 |
+| `bench` | 8, 12 | 5 | 82.1%, 79.5% | 22.0, 21.1 | 56.2, 56.2 |
+| `bench` | 10, 14 | 3 | 69.4%, 75.0% | 5.4, 3.6 | 64.3, 64.2 |
+| `bench` | 10, 14 | 5 | 82.1%, 79.5% | 6.6, 6.0 | 66.5, 64.2 |
+
+Neither is more accurate: every difference in "lost" and "off" is within its 95% interval, and the signs go both ways.
+
+**Why it is not in the engine:** the saving is 4 to 9% of the nodes on quiet positions and 7 to 17% on those of `bench`, for analysis only, since games use one line. It costs about 100 lines: a second loop over the root moves, with its own copy of the reductions and of the rules for storing the root. Each later change to the root would have to be made twice. Putting it into `negamax` instead would add work to the search that games use.
+
+**Worth another look if** `MultiPV` with many lines becomes important, or if the root gets a loop of its own for another reason.
+
+**Limits:** only the built-in evaluation, one thread, a 16 MB table, and no depth above 12. The deeper search used as the truth is the same engine, so it shares its blind spots.
+
 ## 5. Development Environment & Toolchain
 
 Primary target is **native Windows 10/11 x86-64** (`x86_64-pc-windows-msvc`, experimental in Blood `0.x`):
@@ -589,8 +697,8 @@ Primary target is **native Windows 10/11 x86-64** (`x86_64-pc-windows-msvc`, exp
   - Visual Studio C++ Build Tools (desktop C++ workload)
   - Windows 10 or 11 SDK
   - CPU: `x86-64-v3` (AVX2) default; set `BLOOD_CPU=generic` or `x86-64` on older CPUs
-- **Release flags:** build every exe with `--opt 3 --lto full`, as the gate and CI do. This includes the ones for matches and data generation. Never compare two builds with different flags. A build takes about 15 to 20 s instead of a few (see section 7), so leave the flags out when speed does not matter. `BLOOD_CPU=native` and `--lto thin` showed no gain over this in brief trials (BC-167).
-- **Fastest build:** `blood run scripts/build_fast.blood -- bloodchess.exe "C:\Program Files\LLVM\bin\llvm-profdata.exe"` adds profile-guided optimization, with a profile from a full LTO build. On Linux arm64 it was about 1.15 times as fast as the release flags, with the same node count (section 7). It takes three times as long and needs Clang's profiling runtime. Brief trials on Windows, without such a profile, had shown no gain (BC-167), and the script has not been run there yet. Use it for the engine you play with, not in the gate.
+- **Release flags:** build every exe with `--opt 3 --lto full`, as the gate and CI do. This includes the ones for matches and data generation. Never compare two builds with different flags. A build takes about 15 to 20 s instead of a few (see section 7), so leave the flags out when speed does not matter. `BLOOD_CPU=native` and `--lto thin` showed no gain over this in brief trials (BC-167). On a Ryzen 5 3500 `native` gave about 3% in the search (section 4.24).
+- **Fastest build:** `blood run scripts/build_fast.blood -- bloodchess.exe "C:\Program Files\LLVM\bin\llvm-profdata.exe"` adds profile-guided optimization, with a profile from a full LTO build. On Linux arm64 it was about 1.15 times as fast as the release flags, with the same node count (section 7), and on x86-64 Linux 1.14 times (section 4.24). It takes three times as long and needs Clang's profiling runtime. Brief trials on Windows, without such a profile, had shown no gain (BC-167), and the script has not been run there yet. Use it for the engine you play with, not in the gate.
 - **CI:** `.github/workflows/verify.yml` runs the gate on Linux x86-64 with Blood pinned to 0.0.27 by SHA-256. It covers the Linux build; Windows is checked with `scripts/verify.ps1`.
 - **Fallback:** WSL2 Linux x86-64 if experimental Windows quirks block progress (WSL2 also supports `blood rewrite`).
 
@@ -696,6 +804,8 @@ Record one row per measured change, on an idle machine, with the exact build fla
 | Less work per position | 2026-12-31 | BC-168 to BC-170 | `--opt 3 --lto full` | Arm Cortex-A78 (cloud), 1 thread | — | — | 6.46 M at depth 13 | — | Against main (`ec557f8`), same node counts at depths 9 and 13, by CPU cost: 1.168x (1.166 to 1.172) at depth 13, where main reaches 5.53 M, and 1.128x (1.125 to 1.134) at depth 9. Single steps at depth 9, measured before the last merge: moving a piece in one step, not undoing hash and sums, and skipping pawns with nothing to take; move rating and picking without looking up the list each time 1.041x (1.039 to 1.043); exchanges that stop once their outcome is certain 1.013x (1.011 to 1.016); check asked about once per move, and captures tested without playing them 1.011x (1.010 to 1.016); evaluations of recent positions kept 1.012x (1.009 to 1.015), and 1.035x (1.032 to 1.039) at depth 12. Tried and rejected: reading the transposition table earlier 1.001x, a two-pass maximum for picking moves 0.996x, stopping at the first attacker in king steps 0.996x, one multiplication per piece type in mobility 0.954x. Not measured on x86-64. |
 | Profile-guided build | 2026-12-31 | BC-058 | `scripts/build_fast.blood` | Arm Cortex-A78 (cloud), 1 thread | — | — | 7.39 M at depth 13 | — | The same engine against main (`ec557f8`) with release flags: 1.349x (1.344 to 1.354) at depth 13, 1.267x (1.255 to 1.274) at depth 9. Same node counts. Not tried on Windows. |
 | Check and rare draws asked once | 2027-01-01 | BC-170 | `--opt 3 --lto full` | Intel(R) Xeon(R) Processor, cloud machine, 1 thread | — | — | 4.08 M | — | Same node counts at depths 5 and 9. NPS is the median at depth 12, from 4.01 M. By CPU cost, with `scripts/speed.py`. Testing for check once after each move and passing the answer down: 1.012x (1.009 to 1.025) at depth 12 and 1.034x (1.019 to 1.043) at depth 14. Testing for rare draws only without pawns or with a lone king, on top of that: a very small gain, 1.001x (0.997 to 1.003), 1.004x (0.996 to 1.013), 1.003x (1.001 to 1.014) and 1.012x (1.004 to 1.021) at depths 11 to 14. Both together: 1.015x (1.009 to 1.019) at depth 12 and 1.037x (1.031 to 1.042) at depth 14. Not tried: telling `movegen.legal` too, because it finds the checkers in the same pass as the pinned pieces. A build against its own copy: 1.000x (0.995 to 1.002). Not measured on Windows. |
+| Net evaluations kept | 2027-01-01 | BC-079 | `--opt 3 --lto full` | Intel(R) Xeon(R) Processor, cloud machine, 1 thread | — | — | — | — | The small table of `src/evals.blood` now also keeps what a net said. Same node counts. By CPU cost, with made-up nets on four positions, median of 15 alternating runs and the full range: 1.105x (1.087 to 1.169) at width 512, to depth 15, and 1.033x (0.964 to 1.124) at width 128, to depth 16, so the gain at 128 is not certain. A build against itself: 0.989x (0.957 to 1.115). Random weights give other searches than a trained net, so measure again with one. BC-079 asked for the evaluation in the transposition table instead. That would not reach quiescence search, which does not use that table (BC-125), and its entries have no room left. Not measured on Windows. |
+| Board helpers inlined | 2027-01-01 | BC-058 | `--opt 3 --lto full` | AMD Ryzen 5 3500 (WSL2), 1 thread | — | — | 3.00 M | — | Against main (`d218dcd`), same node counts. NPS is the median at depth 12, from 2.91 M, on a busy PC. By CPU cost: 1.029x (1.015 to 1.051) in the search. By cycles, perft 1.288x (1.273 to 1.293). See section 4.24. |
 
 ### 7.1 Match Log
 
@@ -761,7 +871,11 @@ One row per tested change, rejected ones included. All matches use `scripts/matc
 | 2026-12-31 | Killers, countermoves and history again (BC-043), to show the one-command test (BC-057) | `2962c6d`, the commit before the merge `522032f` | 10,000 nodes each | 268 | 159 / 33 / 76 | +111 ± 40 | Accepted | Seed 57. A repeat of an old match with other openings, not a new change. Under Linux (WSL), one minute, other programs running. |
 | 2026-12-31 | Mate distance pruning: no search for mates longer than one already found (BC-176) | The same build without it (`4f961a2`) | 10,000 nodes each | 100 | 33 / 34 / 33 | 0 | Accepted | Seed 265, with `--elo0 -10 --elo1 0`, a test that nothing is lost. Every pair of games ended level, because the change hardly ever matters in a game, so the script stopped at once and its margin means nothing. To depth 14 on 39 positions of `src/mate_tests.blood` it needs 343,631 nodes instead of 411,190, with the same scores. |
 | 2026-12-31 | The same, with longer searches (BC-176) | The same build without it (`4f961a2`) | 40,000 nodes each | 100 | 28 / 45 / 27 | +3 ± 7 | Accepted | Seed 2650, with `--elo0 -10 --elo1 0`. All but one pair ended level here too. |
+| 2027-01-01 | The stored score in place of the static value for every kind of pruning, if it is exact or shows that the truth lies further up or down (BC-079) | The same build without it (`fbc80cb`) | 10,000 nodes each | 6,118 | 2217 / 1838 / 2063 | +9 ± 7 | Accepted | Seed 79. Not added all the same: it no longer found Morphy's mate in two, not even at depth 8. A shallow search took the sacrifice for a blunder, reverse futility pruning trusted that score, and as it searches nothing, no deeper search put it right. A node costs about 1.01 times the CPU time (median of 15 alternating runs from 0.93 to 1.12), which the match did not make up for. |
+| 2027-01-01 | The same, but reverse futility pruning also needs the static value to agree (BC-079) | The same build without it (`def00b6`) | 10,000 nodes, 10,100 for the old build | 3,784 | 1289 / 1197 / 1298 | -1 ± 9 | Rejected at 10,000 nodes | Seed 791. No longer match was played. It finds the mate again, and needs 12% fewer nodes at bench depth 12. The code is in commit `37054dc`. |
+| 2027-01-01 | Late quiet moves reduced one ply less in positions that are or once were on the best line, remembered in the table (BC-079) | The same build without it (`2aeb4b4`) | 10,000 nodes each | 1,720 | 565 / 546 / 609 | -9 ± 13 | Rejected at 10,000 nodes | Seed 793. No longer match was played. It finds as many of the known mates, a node costs the same, and the nodes to bench depth 12 and 13 are within 2%. The mark fits in the byte that says whether the 50-move rule shaped the score, so an entry still takes 16 bytes. |
 | 2027-01-01 | Moves generated in stages, quiet ones only when their turn comes (BC-074) | `fbc80cb` | 10,000 nodes each | 3,936 | 1323 / 1299 / 1314 | +1 ± 9 | Accepted | Seed 74, with `--elo0 -10 --elo1 0`, a test that nothing is lost. Equal ratings fall in another order and quiet moves are rated later, so the games differ. Fixed nodes do not count the speed: by CPU time per node, `bench 11` on one core of a cloud machine, 70 alternating runs, 1.077x as fast (middle half 1.058 to 1.102). The trees differ, so that is an estimate. |
+| 2027-01-01 | The same idea in a separate version, with longer searches (BC-074) | The same build without it (`3bf2b4f`) | 40,000 nodes each | 2,486 | 802 / 908 / 776 | +4 ± 11 | Accepted | Seed 75, with `--elo0 -10 --elo1 0`, a test that nothing is lost. Played with the picker of #309, not the one on `main` (#311). Both were written at the same time, so #309 was closed. At equal nodes, both take the same CPU time. |
 | 2026-12-31 | From 50-move clock 80 on, each clock has its own table entries, and their scores are used (BC-175) | The same build without it (`4f961a2`) | 10,000 nodes each | 100 | 35 / 30 / 35 | 0 | Accepted | Seed 264, with `--elo0 -10 --elo1 0`, a test that nothing is lost. Every pair of games ended level, because such clocks are rare, so the script stopped at once and its margin means nothing. Nodes to depth 12 at clock 90: 153,747 instead of 11,014,243 with king and rook against king, 53,169 instead of 4,888,617 with bishop and knight. `bench 13` needs 1,304,653 instead of 16,767,084. After merging `main` (`3bf2b4f`), `bench` goes from 210,069 to 202,166. CPU time per node, 20 alternating runs on 4 positions to depth 18 where both builds search the same 1,270,770 nodes: 0.997 times (median, 95% 0.988 to 1.008), other programs running. |
 | 2026-12-31 | The same, with longer searches (BC-175) | The same build without it (`4f961a2`) | 40,000 nodes each | 120 | 42 / 36 / 42 | 0 ± 8 | Accepted | Seed 2640, with `--elo0 -10 --elo1 0`. |
 | 2027-01-01 | Endgame knowledge as one change: an exact table for king and pawn against king, also as a draw in the search, half the score with bishops on opposite colors and no other pieces, 4 or 14 64ths or nothing for an advantage without pawns of at most a minor piece, and a push to the right corner with bishop and knight (BC-088) | main (`4f961a2`) | 10,000 nodes, 10,400 for the old build | 1,822 | 599 / 583 / 640 | -8 ± 13 | Rejected at 10,000 nodes | Seed 881. About 1.04 times the CPU time per node (median of 16 alternating runs from 0.75 to 1.22, other programs running). The parts were not tested alone, so this does not say which one costs something. The table itself is right: it equals a second solution by playing every legal move, for every position and both colors. The code is on branch `bc-088-endgames`. |
@@ -769,6 +883,9 @@ One row per tested change, rejected ones included. All matches use `scripts/matc
 | 2027-01-01 | Late move reductions, on `main` as of `5c60359`, to check whether short matches undervalue ideas that need depth (BC-172) | The same build without them | 10,000 nodes each | 1,000 | 446 / 270 / 284 | +57 ± 18 | Fixed length | Seed 172. Exactly 1,000 games, with the test that stops a match early turned off, because stopping early overstates a gain. A node costs the same time (median of 7 alternating runs 0.98, from 0.94 to 1.00). |
 | 2027-01-01 | The same, with longer searches (BC-172) | The same build without them | 100,000 nodes each | 1,000 | 493 / 298 / 209 | +101 ± 18 | Fixed length | Seed 172, so the same 500 openings. The gain is 45 Elo larger than at 10,000 nodes (95% range 20 to 69, from resampling the openings). So a short match can undervalue an idea that needs depth. This is one idea, already known to be good: it does not show that the rejected ones work. |
 | 2027-01-01 | Quiescence search reads and writes the transposition table, moved to the current search (BC-125, retest for BC-172) | The same build without it (`4f961a2`) | 100,000 nodes, 105,000 for the old build | 2,228 | 723 / 868 / 637 | +13 ± 10 | Accepted | Seed 261, chosen before the first game. About 5% more CPU time per node (median of 10 alternating runs from 1.03 to 1.10 times, other programs running). Stopped once after 218 games and continued with `--save`, as one test. An earlier version was rejected at 10,000 nodes and undecided at 40,000. Not on `main`: adding it is a change of its own. |
+| 2027-01-01 | The same, moved to a newer `main`, where positions with a high 50-move clock have table entries of their own (BC-125) | The same build without it (`1a0d170`) | 40,000 nodes, 41,600 for the old build | 598 | 211 / 225 / 162 | +29 ± 21 | Accepted | Seed 12540, with `--elo0 -10 --elo1 0`, a test that nothing is lost. CPU time per node is 1.04 times the old build's (median of 10 alternating runs from 1.01 to 1.08, other programs running). Merged with the staged move generation of BC-074 after this match. |
+| 2027-01-01 | No delta pruning in quiescence search when the opponent has at most one piece besides pawns (BC-129) | main (`afefbec`) | 10,000 nodes each | 2,412 | 818 / 836 / 758 | -3 ± 5 | Accepted | Seed 129, with `--elo0 -10 --elo1 0`, a test that nothing is lost. It shows no gain. The change is a fix: taking the last pawn can force a draw, and delta pruning skipped that capture, because it counts only the pawn. A test in `src/search_tests.blood` fails without it. CPU time per node did not measurably change (0.993x as fast, 0.952 to 1.024, other programs running). Played before merging BC-125, which keeps results of quiescence search in the table. |
+| 2027-01-01 | The same, with longer searches (BC-129) | main (`afefbec`) | 40,000 nodes each | 2,168 | 690 / 701 / 777 | -2 ± 6 | Accepted | Seed 1290, with `--elo0 -10 --elo1 0`. |
 
 ### 7.2 Rating Log
 
