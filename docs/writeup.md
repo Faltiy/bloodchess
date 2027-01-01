@@ -102,6 +102,8 @@ flowchart LR
 | `src/tracker.blood` | Follows the net's first layer from move to move during a search | One row per ply, allocated once; tested against a full rebuild |
 | `src/polyglot.blood`, `src/polyglot_keys.blood` | Polyglot opening books behind `BookFile`: the format's own position hash, lookup and choice of move | Binary search over the file's bytes, tested on an in-memory file system |
 | `src/uci.blood` | UCI commands, options, output and time per move | `needs { std.sys.Stdio, std.sys.Clock, std.sys.Fs }` |
+| `src/wdl.blood` | Win, draw and loss chances from score and material, for `UCI_ShowWDL` (section 4.25) | None |
+| `src/wdl_fit.blood` | The command `fit-wdl`, which fits those chances to our own games | `needs { std.sys.Stdio, std.sys.Fs }` |
 | `src/link.blood` | Reads stdin on a second task, so commands are heard during a search | `scope` / `fork`, `std.sync.Channel` |
 | `src/main.blood` | Entry point. `provide { std.sys.Host }` is allowed only in roots (`main` and tests) and is lazy | `pub fn main() -> u8` |
 | `src/tactics.blood` | The `tactics` command: counts the test positions that any UCI engine solves (section 4.13) | `needs { std.sys.Stdio, std.sys.Process, std.sys.Fs }`; starts the engine as a child process |
@@ -224,7 +226,7 @@ python scripts/match.py new.exe old.exe --nodes 100000 --save games.jsonl   # ca
 - **Clocks:** each side reads only its own time and increment. `movestogo 0` means the same as leaving it out. A search stops with at least a fifth of the remaining time, plus `Move Overhead`, still on the clock, even on the last move before new time is added. The increment is never spent before it arrives.
 - **End of input with a limited search:** the search finishes first, so commands can be piped in from a file.
 
-**Looking at real games:** `python scripts/analyze_pgn.py games.pgn` searches every position of every game and prints each side's average loss, the inaccuracies, mistakes and blunders, and what the engine would have played. It is also a UCI test on real input. A move is flagged by how far it lowers the expected score, not by centipawns, since half a pawn matters less when a rook ahead. The curve from centipawns to expected score is a plain Elo one until the engine has its own (BC-103). CI runs `scripts/analyze_pgn_test.py` on awkward PGN and random games.
+**Looking at real games:** `python scripts/analyze_pgn.py games.pgn` searches every position of every game and prints each side's average loss, the inaccuracies, mistakes and blunders, and what the engine would have played. It is also a UCI test on real input. A move is flagged by how far it lowers the expected score, not by centipawns, since half a pawn matters less when a rook ahead. The curve from centipawns to expected score is a plain Elo one, not the one of section 4.25. CI runs `scripts/analyze_pgn_test.py` on awkward PGN and random games.
 
 ### 4.8 Bench Signature
 
@@ -547,6 +549,34 @@ These are medians of 28 rounds with 95% ranges, from the processor's counters fo
 - **The smaller entries are not worth a change.** In `bench` their gain is no larger than that of the copy. In perft the 24-byte entry saves 0.5% of the cycles, and the shared line saves nothing.
 - **Correctness:** `src/attacks_tests.blood` compares all 102,400 rook and 5,248 bishop blocker sets with a slow walk, also with pieces added on squares that cannot matter.
 - **Not measured:** other processors, and Windows.
+
+### 4.25 Win, draw and loss chances
+
+With `UCI_ShowWDL` on (default off) every score is followed by three chances in thousandths, seen from the side to move: `score cp 10 wdl 312 417 271`. The option changes only this text, never the search.
+
+`src/wdl.blood` gets them from the score and the material on the board when the search starts (a pawn counts 1, a knight or bishop 3, a rook 5, a queen 9, both sides together):
+
+- The chance to win is `1 / (1 + e^((even - score) / width))`. The chance to lose is that of the opposite score, and the rest is a draw.
+- `even` and `width` are fitted at 10, 30, 50 and 70 points of material, with straight lines between and the nearest value outside. With little material a draw is likelier at the same score.
+- The numbers are whole and always add up to 1000. At the same material a higher score never lowers the chance to win or raises the chance to lose. `src/wdl_tests.blood` tests this over all scores. A mate is `1000 0 0` or `0 0 1000`.
+
+**Fitting:** `bloodchess fit-wdl games.vf` fits the curve to self-play from `datagen` (`docs/training.md`) and compares it with the one in the engine. It holds back a fifth of the games, always whole ones. To use several files, join them with `cat`. Copy the printed numbers to `OWN_GAMES` in `src/wdl.blood`. Fit again after a change to the evaluation or the net, since the meaning of a score moves with it.
+
+**Result (2027-01-01):** 1,793 games with the built-in evaluation and 5,000 nodes per move, 33.0% of them draws. 1,193 are new, from commit 1a0d170 with seeds 931 to 934. The other 600, with seed 170, existed already without a noted commit. The fit used 1,430 games with 194,196 positions; the table is about the other 363 games with 48,899 positions.
+
+| Held-back games | Win | Draw | Loss |
+| :--- | ---: | ---: | ---: |
+| Happened, for White | 32.8% | 35.2% | 32.0% |
+| Average calibration error | 3.0% | 4.6% | 3.4% |
+
+The calibration error sorts the positions into ten groups by the given chance and compares it with what happened. On the games used for the fit it is 1.8%, 3.1% and 2.4%. Material helps: the average surprise (log loss) on the held-back games is 1.103 with the same chances everywhere, 0.807 with the score alone and 0.708 with score and material.
+
+**Limits:**
+
+- Positions of one game share its result, so 363 games are a small test. The held-back games had fewer draws than the others (35.2% against 40.0% of positions), which is part of the error.
+- The chances are for the engine against itself at 5,000 nodes. At other speeds, against other opponents or with a net they will be off.
+- `datagen` ends clear games early, so a few results are judged and not played out.
+- Scores stay in plain centipawns: +1.00 does not mean a 50% chance to win.
 
 ---
 

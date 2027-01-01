@@ -51,6 +51,7 @@ pub fn banner() -> str {
     // Only tells the GUI that it may send `go ponder`. Nothing to set.
     out.push("option name Ponder type check default false\n")
     out.push("option name MultiPV type spin default 1 min 1 max $MAX_LINES\n")
+    out.push("option name UCI_ShowWDL type check default false\n")
     out.push("option name EvalFile type string default $NO_FILE\n")
     out.push("option name BookFile type string default $NO_FILE\n")
     if params.ENABLED { out.push(params.options()) }
@@ -75,6 +76,8 @@ pub struct Session {
     priv overhead_ms: u64
     /// How many lines to show, from `MultiPV`.
     priv lines: u64
+    /// Whether to show the odds of each score, from `UCI_ShowWDL`.
+    priv show_odds: bool
     /// The opening book from `BookFile`.
     priv book: Option<polyglot.Book>
 }
@@ -85,6 +88,7 @@ pub fn Session.new() -> Session {
         searcher: search.Searcher.new(tt.DEFAULT_MB)
         overhead_ms: DEFAULT_OVERHEAD
         lines: 1
+        show_odds: false
         book: .None
     }
 }
@@ -191,6 +195,13 @@ priv fn set_option(mut s: Session, words: Vec<str>) {
             if number(value) is .Some(n) { s.overhead_ms = std.num.min(n, MAX_OVERHEAD) }
         }
         "multipv" => { if number(value) is .Some(n) { s.lines = std.num.clamp(n, 1, MAX_LINES) } }
+        "uci_showwdl" => {
+            match std.text.ascii_lower_str(value) {
+                "true" => { s.show_odds = true }
+                "false" => { s.show_odds = false }
+                _ => {}
+            }
+        }
         _ => {
             // Changing a number forgets what was learned, so it also clears the hash table.
             if params.ENABLED && number(value) is .Some(n) && params.changed(s.searcher.tune(), name, n) is .Some(p) {
@@ -396,7 +407,8 @@ priv fn Session.go(mut s: Session, words: Vec<str>, link: Link) needs { std.sys.
     begin_search(link, go.infinite, go.limits.ponder)
     let answer = "bestmove ${MOVE_NONE.to_uci()}"
     if !nothing_allowed {
-        provide { Listening(link) } {
+        let pieces: Option<i32> = if s.show_odds { .Some(wdl.material(s.board)) } else { .None }
+        provide { Listening(link, pieces) } {
             let found = s.searcher.run(mut s.board, go.limits)
             answer = "bestmove ${found.best.to_uci()}"
             if !found.ponder.is_none() { answer.push(" ponder ${found.ponder.to_uci()}") }
@@ -420,12 +432,14 @@ priv fn Session.book_move(s: Session, go: Go) -> Option<Move> needs { std.sys.Cl
     }
 }
 
-/// The `info` line for a finished depth, or for one that must be searched again.
-pub fn info_line(p: search.Progress, line: [Move]) -> str {
+/// The `info` line for a finished depth, or for one that must be searched again. With `pieces`, the
+/// material on the board, the odds follow the score.
+pub fn info_line(p: search.Progress, line: [Move], pieces: Option<i32>) -> str {
     let nps = p.nodes.saturating_mul(1000) / std.num.max(p.time_ms, 1)
     let out = "info depth ${p.depth} seldepth ${p.seldepth}"
     if p.rank > 0 { out.push(" multipv ${p.rank}") }
     out.push(" score ${score.to_uci(p.score)}")
+    if pieces is .Some(m) { out.push(wdl.to_uci(p.score, m)) }
     match p.bound {
         .Lower => out.push(" lowerbound")
         .Upper => out.push(" upperbound")
