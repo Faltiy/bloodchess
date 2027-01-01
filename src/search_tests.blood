@@ -261,10 +261,10 @@ test "quiescence search sees mate when in check" {
     provide { std.sys.Clock.Fixed, Control.Quiet } {
         let s = Searcher.new(1)
         let mated = board.Board.from_fen("R5k1/5ppp/8/8/8/8/8/4K3 b - - 0 1")?
-        assert quiesce(mut s, mut mated, 6, -score.INF, score.INF) == score.mated_at(6)
+        assert quiesce(mut s, mut mated, 6, -score.INF, score.INF, mated.in_check(mated.side)) == score.mated_at(6)
         // In check but not mated: it may not take the static value, which ignores the rook.
         let checked = board.Board.from_fen("4k3/8/8/8/8/8/4q3/R3K3 w - - 0 1")?
-        assert quiesce(mut s, mut checked, 6, -score.INF, score.INF) > 400
+        assert quiesce(mut s, mut checked, 6, -score.INF, score.INF, checked.in_check(checked.side)) > 400
     }
 }
 
@@ -522,7 +522,7 @@ test "a slow machine does not change a search limited by nodes" {
 priv fn plain_value(mut s: Searcher, mut b: board.Board, asked: u64, ply: u64, alpha: i32, beta: i32) -> i32
 needs { std.sys.Clock, Control } {
     let depth = if ply > 0 && b.in_check(b.side) { asked + 1 } else { asked }
-    if depth == 0 { return quiesce(mut s, mut b, ply, alpha, beta) }
+    if depth == 0 { return quiesce(mut s, mut b, ply, alpha, beta, b.in_check(b.side)) }
     let list = MoveList.new()
     movegen.legal(b, mut list)
     if list.is_empty() { return if b.in_check(b.side) { score.mated_at(ply) } else { score.DRAW } }
@@ -592,10 +592,10 @@ test "quiescence search returns sound bounds" {
         let s = Searcher.new(1)
         for fen in BOUND_FENS {
             let b = board.Board.from_fen(fen)?
-            let value = quiesce(mut s, mut b, 1, -score.INF, score.INF)
+            let value = quiesce(mut s, mut b, 1, -score.INF, score.INF, b.in_check(b.side))
             assert value >= -score.MATE && value <= score.MATE
             for (alpha, beta) in windows_near(value) {
-                let got = quiesce(mut s, mut b, 1, alpha, beta)
+                let got = quiesce(mut s, mut b, 1, alpha, beta, b.in_check(b.side))
                 std.test.assert_eq("$fen, $alpha to $beta: $got for $value", is_sound(got, value, alpha, beta), true)
             }
         }
@@ -608,7 +608,7 @@ test "quiescence search falls back on the static value when it skips every captu
         let b = board.Board.from_fen("4k3/2p5/3p4/8/8/8/3Q4/4K3 w - - 0 1")?
         let value = eval.evaluate(b)
         for (alpha, beta) in [(-score.INF, score.INF), (value, value + 1), (value + 2_000, value + 2_001)] {
-            let got = quiesce(mut Searcher.new(1), mut b, 1, alpha, beta)
+            let got = quiesce(mut Searcher.new(1), mut b, 1, alpha, beta, b.in_check(b.side))
             assert is_sound(got, value, alpha, beta) && got < value + 2_000
         }
     }
@@ -619,7 +619,7 @@ priv fn value_and_entry(mut s: Searcher, mut b: board.Board, depth: u64, alpha: 
 needs { std.sys.Clock, Control, std.test.Asserts } {
     s.clear()
     s.played[0] = Move.new(Square.new(0, 0), Square.new(0, 1), 0)
-    let got = negamax(mut s, mut b, depth, 1, alpha, beta, beta - alpha > 1)
+    let got = negamax(mut s, mut b, depth, 1, alpha, beta, beta - alpha > 1, b.in_check(b.side))
     let about = "${b.to_fen()}, depth $depth, $alpha to $beta: $got"
     std.test.assert_eq(about, got >= -score.MATE && got <= score.MATE, true)
     // Finished games are not stored.
@@ -800,7 +800,7 @@ test "a depth stopped when its score drops keeps the last depth's move" {
             let w = window_around(before.score, NARROW_FROM)
             s.nodes = 0
             s.limits = Limits {}
-            let value = negamax(mut s, mut b, NARROW_FROM, 0, w.low, w.high, true)
+            let value = negamax(mut s, mut b, NARROW_FROM, 0, w.low, w.high, true, b.in_check(b.side))
             assert value <= w.low && s.pv_len[0] == 0
             let first_pass = s.nodes
             // All through that pass, at its end, and just into the next one.
@@ -867,7 +867,7 @@ test "the deepest line fits on the stack" {
         // Without shortcuts, depth 127 dives straight to the last ply before anything else.
         s.verifying = true
         s.trust_order = false
-        let _ = negamax(mut s, mut b, score.MAX_PLY - 1, 0, -score.INF, score.INF, true)
+        let _ = negamax(mut s, mut b, score.MAX_PLY - 1, 0, -score.INF, score.INF, true, b.in_check(b.side))
         assert s.seldepth == score.MAX_PLY - 1 && b.to_fen() == KIWIPETE
     }
 }
