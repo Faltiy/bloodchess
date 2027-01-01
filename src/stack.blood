@@ -31,6 +31,9 @@ pub struct Frame {
     /// Cutoffs at this ply since the one before it was entered. A move may be searched three times,
     /// so this can pass 255.
     pub cutoffs: u16 = 0
+    /// The part of a ply by which the moves up to here should have been searched less deep, but were
+    /// not, because depths are whole. Below `search.PLY`. Set by the ply before.
+    pub owed: u16 = 0
     /// How many moves the best line from here has.
     pub line_len: u64 = 0
 }
@@ -56,7 +59,8 @@ pub fn SearchStack.before(s: SearchStack, ply: u64, n: u64) -> Frame requires n 
     s.frames[slot(ply) - n]
 }
 
-/// Starts a position. Keeps the killers, which its siblings found, and the cutoffs its parent counts.
+/// Starts a position. Keeps the killers, which its siblings found, the cutoffs its parent counts
+/// and what its parent says is owed.
 pub fn SearchStack.enter(mut s: SearchStack, ply: u64, checked: bool) {
     let i = slot(ply)
     s.frames[i].line_len = 0

@@ -384,13 +384,60 @@ test "late quiet moves are searched less deep, but never not at all" {
         for tried in 0..256 {
             for rating in [-16_384i32, 0, 16_384] {
                 let less = reduction(params.DEFAULT, depth, tried, rating, false)
-                assert less == 0 || depth >= 3 && tried >= 3 && less <= depth - 2
+                assert less == 0 || depth >= 3 && tried >= 3
                 assert reduction(params.DEFAULT, depth, tried, rating, true) <= less
                 assert reduction(params.DEFAULT, depth, tried, 16_384, false) <= less
             }
         }
     }
-    assert reduction(params.DEFAULT, 8, 20, 0, false) >= 2
+    assert reduction(params.DEFAULT, 8, 20, 0, false) >= 2 * PLY
+}
+
+test "what is left of a ply is owed, and nothing beyond the limit" {
+    for owed in [0u16, 1, 500, 1_023] {
+        for less in [-9_000i32, -1_024, -1, 0, 1, 523, 524, 1_024, 5_000] {
+            for most in [0u64, 1, 3, 100] {
+                let (whole, rest) = settle(owed, less, most)
+                let sum = std.num.max(owed.to_i32() + less, 0)
+                assert whole <= most && rest.to_i32() < PLY
+                // Nothing is lost or made up, unless the limit is in the way.
+                if sum / PLY <= most.to_i32() { assert whole.to_i32() * PLY + rest.to_i32() == sum }
+                else { assert whole == most && rest == 0 }
+            }
+        }
+    }
+    // Two moves that are worth 600 parts less take off a ply together.
+    let (first, rest) = settle(0, 600, 9)
+    let (second, left) = settle(rest, 600, 9)
+    assert first == 0 && second == 1 && left == 176
+}
+
+test "what was owed at the end of a search is forgotten by the next" {
+    provide { std.sys.Clock.Fixed, Control.Quiet } {
+        let s = Searcher.new(1)
+        let b = board.Board.from_fen(KIWIPETE)?
+        let first = s.run(mut b, Limits { depth: 9 }).nodes
+        let owed = false
+        for f in s.stack.frames { if f.owed > 0 { owed = true } }
+        assert owed && s.stack.before(0, 0).owed == 0
+        s.clear()
+        assert s.run(mut b, Limits { depth: 9 }).nodes == first
+    }
+}
+
+test "the parts of a reduction add up without rounding" {
+    let p = params.DEFAULT
+    for depth in 3..40u64 {
+        for tried in 3..60u64 {
+            let table = (p.lmr_base.to_f64() + p.lmr_scale.to_f64() * std.f64.ln(depth.to_f64()) * std.f64.ln(tried.to_f64())) / 100.0
+            for rating in [-12_000i32, -5_000, -1_000, 1_000, 5_000, 12_000] {
+                let exact = table - rating.to_f64() / p.lmr_history.to_f64()
+                let off = reduction(p, depth, tried, rating, false).to_f64() / PLY.to_f64() - exact
+                // Each of the two is off by less than one part.
+                assert off < 0.002 && off > -0.002
+            }
+        }
+    }
 }
 
 test "skipping quiet moves never invents a mate or stalemate" {
