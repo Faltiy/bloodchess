@@ -425,7 +425,7 @@ Sizes and alignments in bytes, from `std.mem.size_of` and `align_of` on x86-64 L
 
 - **Padding:** Blood orders fields itself, so sorting them by hand saves nothing: `{ u8, u64, u8 }` takes 16 bytes, not the 24 of C.
 - **Alignment:** `@align(64)` works, also for the elements of a `Vec`. We do not use it.
-- **Stack frames** of the release build (`blood profile main --static --release`): `negamax` 344 and 376 bytes (it is compiled twice), `quiesce` 184 and 216, `make_move` 72, `unmake_move` 56, `movegen.legal` 104. None is a danger at 128 plies. The largest, `dataset.command` with 166,984, is not part of the search.
+- **Stack frames** of the release build (`blood profile main --static --release`): `negamax` 344 and 376 bytes (it is compiled twice), `quiesce` 184 and 216, `make_move` 104, `unmake_move` 72 (both on x86-64 Linux, BC-058), `movegen.legal` 104. None is a danger at 128 plies. The largest, `dataset.command` with 166,984, is not part of the search.
 - **Prefetching:** Blood 0.0.27 has no documented way. The guides and `std` do not mention it, and an app may not declare an `@intrinsic`. Declaring LLVM's `llvm.prefetch.p0` as an `extern service` does compile to one `prefetcht0`. But that is undocumented, needs `@repr(C)` on the entry, and puts the service in the `needs` of every caller up to `main`.
 - **SIMD:** `std.simd` has what a net needs in 256 bits: `i16x16` with `madd`, `u8x32` with `usdot`, `compress`, `select` and `bitmask`. The default target, `x86-64-v3`, turns them into AVX2. Older processors need a build with `BLOOD_CPU=generic`.
 
@@ -551,6 +551,66 @@ These are medians of 28 rounds with 95% ranges, from the processor's counters fo
 - **Correctness:** `src/attacks_tests.blood` compares all 102,400 rook and 5,248 bishop blocker sets with a slow walk, also with pieces added on squares that cannot matter.
 - **Not measured:** other processors, and Windows.
 
+### 4.24 Where the time goes, and what the compiler leaves in
+
+BC-058 profiled the engine, read the assembly of its hot functions and tried the compiler options that were not measured yet. All of it ran on Linux (WSL2) on an AMD Ryzen 5 3500, with `--opt 3 --lto full`. "Old" is main at `d218dcd`.
+
+**Profile.** Share of the CPU cycles in our own code (`perf`), old build:
+
+| Search (`bench 12`) | | Perft (`startpos` 5, Kiwipete 4) | |
+|---|---|---|---|
+| `negamax` | 22.2% | `make_move` | 30.4% |
+| `generate` | 6.5% | `shift` | 18.5% |
+| `mobility` | 5.6% | `unmake_move` | 17.3% |
+| `best_proven` | 4.8% | `shift_back` | 10.3% |
+| `evaluate_within` | 4.7% | `generate` | 7.8% |
+| `see.at_least` | 4.0% | `ep_has_taker` | 3.2% |
+
+An earlier profile, at `1a0d170`, had 62% of the samples of `negamax` on one instruction. That is probably the wait for the hash table in memory, which was not checked further.
+
+**Checks left in the release build**, counted as jumps to a trap. "Other" is mostly `requires` contracts, which stay in a release build:
+
+| Function | Bounds | Overflow | Other |
+|---|---|---|---|
+| `negamax` (main copy) | 12 | 17 | 1 |
+| `quiesce` | 13 | 5 | 2 |
+| `generate` | 5 | 0 | 2 |
+| `see.at_least` | 5 | 4 | 3 |
+| `make_move`, without its helpers | 2 | 2 | 1 |
+| `unmake_move`, without its helpers | 2 | 3 | 1 |
+| `shift` / `shift_back` | 3 / 2 | 2 / 0 | 4 / 3 |
+| `is_attacked`, `attackers_to`, `attacks.rook` | 2 each | 0 | 0 |
+
+- A throwaway build at `1a0d170` with `@overflow(wrap)` in all hot modules was 1.087x as fast as the old code in the search, against 1.044x for the change below alone. So the overflow checks that are left cost about 4%. We keep them: they find bugs.
+- **Copies:** no `Board` and no table is copied. `rate_all` took its `MoveList` by value, and the compiler copied all 520 bytes at each call, because the caller lends `out` from the same `Searcher`. With `view MoveList` the copy is gone. `perft` only clears a new list.
+- `blood profile main --alloc` does not show such a copy (`buf-copies 0`); look for `memcpy` in the assembly. `--prove main` says "0 proved, 0 checked": give it one function, such as `board.Board.make_move`.
+
+**What changed.** `put`, `take`, `shift`, `shift_back`, `put_back` and `take_back` are `@inline(always)`, and `rate_all` borrows its list. Plain `@inline` did not change the instruction count of perft. `make_move` grows from 218 to 523 instructions and `unmake_move` from 152 to 200. No check was turned off: the compiler drops those it sees twice.
+
+**Result.** Same node counts everywhere. Each round ran old, new and a second copy of old in random order, each from a fresh copy of its file. Ratios are old / new in user-mode cycles, with the 95% range of the median. The PC was busy.
+
+| Run | Instructions, old -> new | Copy of old | New |
+|---|---|---|---|
+| `bench 11`, 31 rounds | 1254.8 M -> 1202.3 M (1.044x) | 1.013 (0.990 to 1.022) | 1.030x (1.017 to 1.052) |
+| `bench 13`, 15 rounds | 3147.1 M -> 3017.3 M (1.043x) | 0.985 (0.958 to 1.006) | 1.026x (1.004 to 1.072) |
+| `hidden`, 15 rounds | 2368.3 M -> 2258.4 M (1.049x) | 0.995 (0.979 to 1.017) | 1.010x (0.993 to 1.067) |
+| Perft, 9 rounds | 3865.1 M -> 3169.4 M (1.220x) | 0.998 (0.992 to 1.001) | 1.288x (1.273 to 1.293) |
+
+The gain in perft is clear. In the search it is about 3%: the instruction counts agree on all three runs, but the cycles overlap the copy's range, and on `hidden` they show no clear gain. `scripts/speed.py` at depth 12 gave 1.029x (1.015 to 1.051) by CPU cost, and a median of 3.00 M NPS after 2.91 M.
+
+**Compiler options**, on the new code, as release build / option in cycles. All print the same `bench` number:
+
+| Option | `bench 11` | `hidden` | Perft |
+|---|---|---|---|
+| Copy of the release build | 0.997 (0.981 to 1.020) | 1.026 (0.956 to 1.050) | 1.001 (0.997 to 1.003) |
+| `BLOOD_CPU=native` | 1.033 (1.018 to 1.056) | 1.037 (1.012 to 1.070) | 0.996 (0.994 to 1.001) |
+| `BLOOD_CPU=generic` | 0.976 (0.954 to 1.012) | 0.990 (0.938 to 1.033) | 1.039 (1.036 to 1.043) |
+| Profile-guided, `scripts/build_fast.blood` | 1.143 (1.119 to 1.165) | 1.151 (1.118 to 1.190) | 1.032 (1.029 to 1.036) |
+
+- `BLOOD_CPU=x86-64-v3` gives the same file as the default, byte for byte (checked at `1a0d170`).
+- The profile comes from the `bench` positions. `hidden` uses others, and gains as much.
+- **Advice:** keep the release flags. Use the profile-guided build for the engine you play with. `native` may give about 3%, but ties the exe to one kind of CPU. `generic` is only for old CPUs.
+
 ### 4.25 Win, draw and loss chances
 
 With `UCI_ShowWDL` on (default off) every score is followed by three chances in thousandths, seen from the side to move: `score cp 10 wdl 312 417 271`. The option changes only this text, never the search.
@@ -637,8 +697,8 @@ Primary target is **native Windows 10/11 x86-64** (`x86_64-pc-windows-msvc`, exp
   - Visual Studio C++ Build Tools (desktop C++ workload)
   - Windows 10 or 11 SDK
   - CPU: `x86-64-v3` (AVX2) default; set `BLOOD_CPU=generic` or `x86-64` on older CPUs
-- **Release flags:** build every exe with `--opt 3 --lto full`, as the gate and CI do. This includes the ones for matches and data generation. Never compare two builds with different flags. A build takes about 15 to 20 s instead of a few (see section 7), so leave the flags out when speed does not matter. `BLOOD_CPU=native` and `--lto thin` showed no gain over this in brief trials (BC-167).
-- **Fastest build:** `blood run scripts/build_fast.blood -- bloodchess.exe "C:\Program Files\LLVM\bin\llvm-profdata.exe"` adds profile-guided optimization, with a profile from a full LTO build. On Linux arm64 it was about 1.15 times as fast as the release flags, with the same node count (section 7). It takes three times as long and needs Clang's profiling runtime. Brief trials on Windows, without such a profile, had shown no gain (BC-167), and the script has not been run there yet. Use it for the engine you play with, not in the gate.
+- **Release flags:** build every exe with `--opt 3 --lto full`, as the gate and CI do. This includes the ones for matches and data generation. Never compare two builds with different flags. A build takes about 15 to 20 s instead of a few (see section 7), so leave the flags out when speed does not matter. `BLOOD_CPU=native` and `--lto thin` showed no gain over this in brief trials (BC-167). On a Ryzen 5 3500 `native` gave about 3% in the search (section 4.24).
+- **Fastest build:** `blood run scripts/build_fast.blood -- bloodchess.exe "C:\Program Files\LLVM\bin\llvm-profdata.exe"` adds profile-guided optimization, with a profile from a full LTO build. On Linux arm64 it was about 1.15 times as fast as the release flags, with the same node count (section 7), and on x86-64 Linux 1.14 times (section 4.24). It takes three times as long and needs Clang's profiling runtime. Brief trials on Windows, without such a profile, had shown no gain (BC-167), and the script has not been run there yet. Use it for the engine you play with, not in the gate.
 - **CI:** `.github/workflows/verify.yml` runs the gate on Linux x86-64 with Blood pinned to 0.0.27 by SHA-256. It covers the Linux build; Windows is checked with `scripts/verify.ps1`.
 - **Fallback:** WSL2 Linux x86-64 if experimental Windows quirks block progress (WSL2 also supports `blood rewrite`).
 
@@ -745,6 +805,7 @@ Record one row per measured change, on an idle machine, with the exact build fla
 | Profile-guided build | 2026-12-31 | BC-058 | `scripts/build_fast.blood` | Arm Cortex-A78 (cloud), 1 thread | — | — | 7.39 M at depth 13 | — | The same engine against main (`ec557f8`) with release flags: 1.349x (1.344 to 1.354) at depth 13, 1.267x (1.255 to 1.274) at depth 9. Same node counts. Not tried on Windows. |
 | Check and rare draws asked once | 2027-01-01 | BC-170 | `--opt 3 --lto full` | Intel(R) Xeon(R) Processor, cloud machine, 1 thread | — | — | 4.08 M | — | Same node counts at depths 5 and 9. NPS is the median at depth 12, from 4.01 M. By CPU cost, with `scripts/speed.py`. Testing for check once after each move and passing the answer down: 1.012x (1.009 to 1.025) at depth 12 and 1.034x (1.019 to 1.043) at depth 14. Testing for rare draws only without pawns or with a lone king, on top of that: a very small gain, 1.001x (0.997 to 1.003), 1.004x (0.996 to 1.013), 1.003x (1.001 to 1.014) and 1.012x (1.004 to 1.021) at depths 11 to 14. Both together: 1.015x (1.009 to 1.019) at depth 12 and 1.037x (1.031 to 1.042) at depth 14. Not tried: telling `movegen.legal` too, because it finds the checkers in the same pass as the pinned pieces. A build against its own copy: 1.000x (0.995 to 1.002). Not measured on Windows. |
 | Net evaluations kept | 2027-01-01 | BC-079 | `--opt 3 --lto full` | Intel(R) Xeon(R) Processor, cloud machine, 1 thread | — | — | — | — | The small table of `src/evals.blood` now also keeps what a net said. Same node counts. By CPU cost, with made-up nets on four positions, median of 15 alternating runs and the full range: 1.105x (1.087 to 1.169) at width 512, to depth 15, and 1.033x (0.964 to 1.124) at width 128, to depth 16, so the gain at 128 is not certain. A build against itself: 0.989x (0.957 to 1.115). Random weights give other searches than a trained net, so measure again with one. BC-079 asked for the evaluation in the transposition table instead. That would not reach quiescence search, which does not use that table (BC-125), and its entries have no room left. Not measured on Windows. |
+| Board helpers inlined | 2027-01-01 | BC-058 | `--opt 3 --lto full` | AMD Ryzen 5 3500 (WSL2), 1 thread | — | — | 3.00 M | — | Against main (`d218dcd`), same node counts. NPS is the median at depth 12, from 2.91 M, on a busy PC. By CPU cost: 1.029x (1.015 to 1.051) in the search. By cycles, perft 1.288x (1.273 to 1.293). See section 4.24. |
 
 ### 7.1 Match Log
 
