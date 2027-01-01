@@ -130,6 +130,9 @@ jobs:
           cmp <(sort whole.jsonl) <(sort cut.jsonl)
           match --games 12 --save cut.jsonl --seed 2
           test $code = 3
+          code=0
+          python3 scripts/match.py ./missing ./bloodchess --nodes 200 --save missing.jsonl || code=$?
+          test $code = 3  # 1 would mean that the new build is rejected
           # Ctrl+C
           code=0
           timeout --preserve-status -s INT 5 python3 scripts/match.py ./bloodchess ./bloodchess --nodes 200 \
