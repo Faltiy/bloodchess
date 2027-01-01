@@ -141,3 +141,65 @@ test "the wrong bishop cannot help a rook pawn" {
         std.test.assert_eq("$fen mirrored", is_wrong_bishop_draw(board.Board.from_fen(eval.mirror(fen))?), drawn)
     }
 }
+
+/// The FEN of two kings and up to five other pieces. Half the boards have pawns on one edge file
+/// only, a black king near its corner and mostly bishops, or draws with the wrong bishop would
+/// hardly ever come up. May describe an illegal position.
+priv fn few_pieces(mut random: zobrist.SplitMix64) -> str {
+    let squares: [u8; 64] = ['.'; 64]
+    let edge = random.next() % 2 == 0
+    let file = random.next() % 2 * 7
+    let king = if edge { 48 + (if file == 0 { 0u64 } else { 6u64 }) + random.next() % 2 + random.next() % 2 * 8 } else { random.next() % 64 }
+    squares[king] = 'k'
+    let other = random.next() % 64
+    if other == king { other = (king + 20) % 64 }
+    squares[other] = 'K'
+    for _ in 0..random.next() % 6 {
+        let kind = if edge { "PPPBBBBBNp" } else { "BBBbbbNnRrQqPp" }
+        let c = kind.byte(random.next() % kind.len())
+        let pawn = c == 'P' || c == 'p'
+        let rank = if pawn { 1 + random.next() % 6 } else { random.next() % 8 }
+        let at = rank * 8 + if pawn && edge { file } else { random.next() % 8 }
+        if squares[at] == '.' { squares[at] = c }
+    }
+    let fen = ""
+    for row in 0..8u64 {
+        if row > 0 { fen.push("/") }
+        let empty: u64 = 0
+        for f in 0..8u64 {
+            let c = squares[(7 - row) * 8 + f]
+            if c == '.' {
+                empty += 1
+                continue
+            }
+            if empty > 0 { fen.push("$empty") }
+            empty = 0
+            fen.push_byte(c & 127)
+        }
+        if empty > 0 { fen.push("$empty") }
+    }
+    fen.push(if random.next() % 2 == 0 { " w - - 0 1" } else { " b - - 0 1" })
+    fen
+}
+
+// Like "legal moves in random games", not a `std.Tape` property because those are far slower.
+test "the combined draw test misses nothing" {
+    let random = zobrist.SplitMix64.new(170)
+    let dead: u64 = 0
+    let wrong_bishop: u64 = 0
+    let neither: u64 = 0
+    for _ in 0..20_000 {
+        let fen = few_pieces(mut random)
+        // Skips positions where the side to move could take the king, or with too many pieces.
+        let b = board.Board.from_fen(fen) catch { board.FenError.KingCapturable | board.FenError.TooManyPieces => { continue }, _ => ? }
+        // Mirrored, the other side is the one with the lone king.
+        for p in [b, board.Board.from_fen(eval.mirror(fen))?] {
+            let first = is_insufficient_material(p)
+            let second = is_wrong_bishop_draw(p)
+            std.test.assert_eq(fen, is_material_draw(p), first || second)
+            if first { dead += 1 } else if second { wrong_bishop += 1 } else { neither += 1 }
+        }
+    }
+    // Enough of each, or the comparison would show little.
+    assert dead > 1_000 && wrong_bishop > 1_000 && neither > 1_000
+}
