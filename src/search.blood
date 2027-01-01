@@ -646,10 +646,7 @@ priv fn Searcher.extend_line(mut s: Searcher, ply: u64, m: Move) {
 /// Gives every move of this ply a score to be tried by, `hint` first if it is among them.
 priv fn Searcher.rate_moves(mut s: Searcher, b: board.Board, ply: u64, hint: Move) {
     let counter = s.ordering.counter(b, s.last_move(ply))
-    for i in 0..s.moves[ply].len() {
-        let rating = s.ordering.rate(b, s.moves[ply].at(i), ply, hint, counter)
-        s.scores[ply].set(i, rating)
-    }
+    s.ordering.rate_all(b, s.moves[ply], ply, hint, counter, mut s.scores[ply])
 }
 
 /// The move that led to this ply, or `MOVE_NONE` at the root.
@@ -669,10 +666,7 @@ priv fn Searcher.next_move(mut s: Searcher, b: board.Board, ply: u64, i: u64) ->
 /// Moves the best-rated move from position `i` on to position `i` and returns it. Sorting
 /// one step at a time pays off because a cutoff often comes within a few moves.
 priv fn Searcher.best_left(mut s: Searcher, ply: u64, i: u64) -> Move {
-    let top = i
-    for j in i + 1..s.moves[ply].len() {
-        if s.scores[ply].at(j) > s.scores[ply].at(top) { top = j }
-    }
+    let top = s.scores[ply].highest(i, s.moves[ply].len())
     if top != i {
         s.moves[ply].swap(i, top)
         s.scores[ply].swap(i, top)

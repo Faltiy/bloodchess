@@ -299,6 +299,20 @@ pub fn MoveScores.at(s: MoveScores, i: u64) -> i32 { s.scores[i] }
 
 pub fn MoveScores.set(mut s: MoveScores, i: u64, score: i32) { s.scores[i] = score }
 
+/// The position of the highest score from `from` to before `to`, or the first of several.
+pub fn MoveScores.highest(s: MoveScores, from: u64, to: u64) -> u64 requires from < to && to <= MAX_MOVES {
+    let top = from
+    let high = s.scores[from]
+    for i in from + 1..to {
+        let score = s.scores[i]
+        if score > high {
+            high = score
+            top = i
+        }
+    }
+    top
+}
+
 /// Call together with `MoveList.swap`.
 pub fn MoveScores.swap(mut s: MoveScores, i: u64, j: u64) {
     let score = s.scores[i]
