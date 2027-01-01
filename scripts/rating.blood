@@ -1,0 +1,653 @@
+// Copyright (C) 2026 Faltiy
+// SPDX-License-Identifier: GPL-3.0-only
+
+// Estimates an engine's rating, and how many positions Stockfish needs to hold it to 50%.
+//
+//     blood run --release scripts/rating.blood -- ENGINE --stockfish STOCKFISH --lost lost.txt
+//     blood run --release scripts/rating.blood -- ENGINE --rated 2425:OTHER --rated 2841:THIRD
+//
+//   --stockfish PATH    play Stockfish, both at its own rating levels and with few nodes
+//   --levels A,B,...    the `UCI_Elo` levels to play (2200,2400,2600,2800), or 0
+//   --rated ELO:PATH    also play this engine, whose rating is known. Can be repeated
+//   --games N           games against each rated opponent (100)
+//   --tc S+I            seconds for a rated game and for each move in it (2+0.02)
+//   --nodes N           positions per move for ENGINE in the handicap games (100000)
+//   --handicap-games N  how many of those to play, 0 for none (200)
+//   --workers N         games at once (3). Leave a core free, or clocks run out
+//   --seed N            picks the openings (1)
+//   --lost FILE         write the lost games there, as `position` commands
+//
+// The rating is the one that best explains all rated games together, on the scale of the opponents'
+// ratings. It is only as good as those are, and as the clock is like the one they were made with.
+// If the opponents disagree, the margin grows. The handicap games use fixed nodes on both sides,
+// so they do not notice speed, and the machine does not matter.
+//
+// All rules come from ENGINE, which needs the debug commands `d` and `perft`. Every opening is 8
+// random legal moves that ENGINE scores within a pawn of level, played twice with colors swapped.
+// Exits with 0 when done, 2 if the arguments make no sense, 3 if an engine failed.
+// Self-contained, because a script cannot use the package.
+namespace rating
+
+/// Long enough for any answer on a busy machine.
+priv const PATIENCE_NS: u64 = 60_000_000_000
+priv const HASH_MB: u64 = 16
+priv const OPENING_PLIES: u64 = 8
+/// Longer games are drawn.
+priv const MAX_PLIES: u64 = 600
+priv const MAX_WORKERS: u64 = 64
+
+/// What went wrong, in words.
+priv struct Broken { what: str }
+
+// Engines
+
+/// A running engine and the output not looked at yet.
+priv struct Engine {
+    child: std.sys.IoChild
+    path: str
+    unread: std.bytes.Bytes
+}
+
+/// Starts an engine. A `level` above 0 makes Stockfish play at that rating.
+priv fn start(path: str, level: u64) -> Engine needs { std.sys.Process } fails { Broken } {
+    let options = std.sys.SpawnOptions { stdin: .Pipe, stdout: .Capture, stderr: .Inherit, own_group: false, reset_sigpipe: false, detached: false }
+    let child = std.sys.spawn_io(std.sys.command(path), options) catch {
+        std.sys.IoError { .. } => fail Broken { what: "$path could not be started" }
+    }
+    let e = Engine { child: move child, path: path.clone(), unread: std.bytes.Bytes.new() }
+    let ready: Result<(), Broken> = try prepare(mut e, level)
+    if ready is .Err(why) {
+        let what = why.what.clone()
+        stop(move e)
+        fail Broken { what }
+    }
+    e
+}
+
+priv fn prepare(mut e: Engine, level: u64) fails { Broken } {
+    let hello = ask(mut e, "uci\n", "uciok")?
+    let setup = "setoption name Hash value $HASH_MB\n"
+    if level > 0 {
+        let known = false
+        for line in hello { if line.starts_with("option name UCI_Elo ") { known = true } }
+        if !known { fail Broken { what: "${e.path} has no option UCI_Elo" } }
+        setup.push("setoption name UCI_LimitStrength value true\nsetoption name UCI_Elo value $level\n")
+    }
+    setup.push("isready\n")
+    let _ = ask(mut e, setup, "readyok")?
+}
+
+priv fn stop(move e: Engine) needs { std.sys.Process } {
+    let Engine { child, .. } = move e
+    std.sys.IoChild.abort(move child)
+}
+
+/// Sends `text` and returns all lines up to and including the first that starts with `last`.
+priv fn ask(mut e: Engine, text: str, last: str) -> Vec<str> fails { Broken } {
+    // Anything left is from the answer before.
+    e.unread.clear()
+    let answer: Result<Vec<str>, std.sys.IoError> = try exchange(mut e, text, last)
+    match answer {
+        .Ok(lines) => lines
+        .Err(_) => fail Broken { what: "${e.path} did not answer with '$last'" }
+    }
+}
+
+priv fn exchange(mut e: Engine, text: str, last: str) -> Vec<str> fails { std.sys.IoError } {
+    e.child.write_all(std.bytes.of_str(text))?
+    let lines: Vec<str> = []
+    loop {
+        if e.child.read_stdout_within(mut e.unread, PATIENCE_NS)? == 0 {
+            fail std.sys.io(std.sys.IoKind.UnexpectedEof, "engine")
+        }
+        // Only whole lines. Names of authors may not be UTF-8, and nobody needs them.
+        let whole = (try e.unread.to_str()).ok() ?? ""
+        if !whole.ends_with("\n") { continue }
+        for line in whole.lines() {
+            lines.push(line.trim().clone())
+            if line.starts_with(last) { return lines }
+        }
+        e.unread.clear()
+    }
+}
+
+priv fn new_game(mut e: Engine) fails { Broken } {
+    let _ = ask(mut e, "ucinewgame\nisready\n", "readyok")?
+}
+
+priv fn position(moves: [str]) -> str {
+    let out = "position startpos"
+    if moves.len() > 0 { out.push(" moves") }
+    for m in moves { out.push(" $m") }
+    out
+}
+
+/// Word number `i` of a line, or nothing.
+priv fn word(line: str, i: u64) -> str {
+    let words = line.split(" ")
+    if i < words.len() { words[i].clone() } else { "" }
+}
+
+/// The move an engine plays within `limit`.
+priv fn choose(mut e: Engine, moves: [str], limit: str) -> str fails { Broken } {
+    let answer = ask(mut e, "${position(moves)}\ngo $limit\n", "bestmove")?
+    word(answer[answer.len() - 1], 1)
+}
+
+priv fn legal_moves(mut e: Engine, moves: [str]) -> Vec<str> fails { Broken } {
+    let found: Vec<str> = []
+    for line in ask(mut e, "${position(moves)}\nperft 1\n", "Time")? {
+        if line.ends_with(": 1") && !line.starts_with("Nodes") { found.push(line.split(":")[0].clone()) }
+    }
+    found
+}
+
+/// Random moves after which the game goes on and `e` sees neither side more than a pawn ahead.
+priv fn opening(mut e: Engine, mut rng: std.rand.Rng) -> Vec<str> fails { Broken } {
+    let moves: Vec<str> = []
+    loop {
+        let legal = legal_moves(mut e, moves)?
+        if moves.len() < OPENING_PLIES && !legal.is_empty() {
+            moves.push(legal[rng.below(legal.len())].clone())
+            continue
+        }
+        if !legal.is_empty() {
+            let level = false
+            for line in ask(mut e, "${position(moves)}\ngo nodes 20000\n", "bestmove")? {
+                // The last exact score counts.
+                let words = line.split(" ")
+                if line.contains("bound") { continue }
+                for i in 0..words.len() {
+                    if words[i] != "score" || i + 2 >= words.len() { continue }
+                    let n = (try std.num.parse_i64(words[i + 2])).ok() ?? 1000
+                    level = words[i + 1] == "cp" && n >= -100 && n <= 100
+                }
+            }
+            if level { return moves }
+        }
+        moves.clear()
+    }
+}
+
+// Rules
+
+/// The letter on each square of a FEN, rank 8 first, with `.` for none.
+priv fn squares(fen: str) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for c in std.bytes.of_str(word(fen, 0)) {
+        if c >= 49 && c <= 56 { for _ in 0..(c - 48).to_u64() { out.push(46) } } else if c != 47 { out.push(c) }
+    }
+    out
+}
+
+/// Whether the king of the side to move is attacked.
+priv fn in_check(fen: str) -> bool {
+    let at = squares(fen)
+    let white = word(fen, 1) == "w"
+    // Letters are compared as capitals, and the enemy's are those of the other case.
+    let king: i64 = 0
+    for i in 0..at.len() { if at[i] == (if white { 75u8 } else { 107u8 }) { king = i.to_i64() } }
+    for dy in -2..3i64 {
+        for dx in -2..3i64 {
+            let far = dx * dx + dy * dy
+            if far == 0 || far == 4 || far == 8 { continue }
+            let x = king % 8
+            let y = king / 8
+            let steps: u64 = 0
+            loop {
+                x += dx
+                y += dy
+                steps += 1
+                if x < 0 || x > 7 || y < 0 || y > 7 { break }
+                let c = at[(y * 8 + x).to_u64()]
+                if c == 46 {
+                    if far == 5 { break }
+                    continue
+                }
+                let theirs = (c >= 97) == white
+                let kind = if c >= 97 { c - 32 } else { c }
+                if !theirs { break }
+                if far == 5 {
+                    if kind == 78 { return true }
+                    break
+                }
+                if kind == 81 || kind == (if far == 1 { 82u8 } else { 66u8 }) { return true }
+                // Rank 8 comes first, so White's king is attacked from above.
+                if kind == 80 && far == 2 && steps == 1 && dy == (if white { -1i64 } else { 1i64 }) { return true }
+                break
+            }
+        }
+    }
+    false
+}
+
+/// Too little left for either side to mate.
+priv fn bare(fen: str) -> bool {
+    let others: u64 = 0
+    for c in squares(fen) {
+        if c == 46 || c == 75 || c == 107 { continue }
+        if c != 66 && c != 98 && c != 78 && c != 110 { return false }
+        others += 1
+    }
+    others <= 1
+}
+
+// Games
+
+/// What the players get per move.
+priv enum Limit {
+    Clock { base_ns: u64, inc_ns: u64 }
+    Nodes { ours: u64, theirs: u64 }
+}
+
+/// A finished game, from our side.
+priv struct Game {
+    /// 0 for a loss, 1 for a draw, 2 for a win.
+    points: u64
+    why: str
+    moves: str
+}
+
+priv fn play(mut rules: Engine, mut us: Engine, mut them: Engine, first: [str], we_are_white: bool, limit: Limit) -> Game
+needs { std.sys.Clock } fails { Broken } {
+    let moves: Vec<str> = []
+    for m in first { moves.push(m.clone()) }
+    let clocks: [u64; 2] = match limit {
+        .Clock { base_ns, .. } => [base_ns, base_ns]
+        _ => [0, 0]
+    }
+    let seen: Vec<str> = []
+    new_game(mut us)?
+    new_game(mut them)?
+    loop {
+        let side = moves.len() % 2
+        let our_turn = (side == 0) == we_are_white
+        let fen = ""
+        let key = ""
+        for line in ask(mut rules, "${position(moves)}\nd\n", "Key:")? {
+            if line.starts_with("Fen: ") { fen = line.split("Fen: ")[1].clone() }
+            if line.starts_with("Key: ") { key = line.clone() }
+        }
+        let times: u64 = 1
+        for k in seen { if k == key { times += 1 } }
+        seen.push(key)
+        let legal = legal_moves(mut rules, moves)?
+        let drawn = if legal.is_empty() {
+            if in_check(fen) { return Game { points: if our_turn { 0 } else { 2 }, why: "mate", moves: position(moves) } }
+            "stalemate"
+        } else if times >= 3 {
+            "repetition"
+        } else if ((try std.num.parse_u64(word(fen, 4))).ok() ?? 0) >= 100 {
+            "fifty moves"
+        } else if bare(fen) {
+            "material"
+        } else if moves.len() >= MAX_PLIES {
+            "too long"
+        } else {
+            ""
+        }
+        if drawn != "" { return Game { points: 1, why: drawn, moves: position(moves) } }
+        let go = match limit {
+            .Clock { inc_ns, .. } => {
+                let ms = [std.num.max(clocks[0] / 1_000_000, 1), std.num.max(clocks[1] / 1_000_000, 1)]
+                let inc = inc_ns / 1_000_000
+                "wtime ${ms[0]} btime ${ms[1]} winc $inc binc $inc"
+            }
+            .Nodes { ours, theirs } => "nodes ${if our_turn { ours } else { theirs }}"
+        }
+        let began = std.sys.Clock.now()
+        let m = if our_turn { choose(mut us, moves, go)? } else { choose(mut them, moves, go)? }
+        let took = std.sys.Clock.now() - began
+        if limit is .Clock { inc_ns, .. } {
+            if took > clocks[side] {
+                return Game { points: if our_turn { 0 } else { 2 }, why: if our_turn { "we lost on time" } else { "they lost on time" }, moves: position(moves) }
+            }
+            clocks[side] = clocks[side] - took + inc_ns
+        }
+        let allowed = false
+        for l in legal { if l == m { allowed = true } }
+        if !allowed { fail Broken { what: "${if our_turn { us.path } else { them.path }} played '$m' in $fen" } }
+        moves.push(m)
+    }
+}
+
+/// Two games from one opening, with the colors swapped.
+priv struct Pair {
+    games: Vec<Game>
+}
+
+priv fn play_pair(path: str, foe: str, level: u64, seed: u64, limit: Limit) -> Pair
+needs { std.sys.Process, std.sys.Clock } fails { Broken } {
+    // A third engine keeps the rules, so that this work is on nobody's clock.
+    let rules = start(path, 0)?
+    defer stop(move rules)
+    let us = start(path, 0)?
+    defer stop(move us)
+    let them = start(foe, level)?
+    defer stop(move them)
+    let rng = std.rand.seeded(seed)
+    let first = opening(mut rules, mut rng)?
+    let games: Vec<Game> = []
+    for white in [true, false] { games.push(play(mut rules, mut us, mut them, first, white, limit)?) }
+    Pair { games }
+}
+
+// Statistics
+
+/// The share of the points expected by a player who is `elo` stronger.
+priv fn expected(elo: f64) -> f64 { 1.0 / (1.0 + std.f64.pow(10.0, -elo / 400.0)) }
+
+/// The games against one rated opponent.
+priv struct Rated {
+    name: str
+    elo: f64
+    /// Our share of the points in each pair, from 0 to 1.
+    pairs: Vec<f64>
+}
+
+priv struct Estimate {
+    value: f64
+    /// Half of the 95% interval.
+    margin: f64
+}
+
+/// The rating at which the expected points from all these games equal the points scored. `None` if
+/// every game was won or every game was lost, because then any rating far enough away fits.
+priv fn rating(all: [Rated]) -> Option<Estimate> {
+    let scored: f64 = 0.0
+    let played: f64 = 0.0
+    for o in all { for p in o.pairs {
+        scored += p
+        played += 1.0
+    } }
+    if scored <= 0.0 || scored >= played { return .None }
+    let low = -5000.0
+    let high = 10000.0
+    for _ in 0..60 {
+        let middle = (low + high) / 2.0
+        let sum = 0.0
+        for o in all { sum += o.pairs.len().to_f64() * expected(middle - o.elo) }
+        if sum < scored { low = middle } else { high = middle }
+    }
+    // How far the points stray from what the rating explains: from pair to pair, and from
+    // opponent to opponent, whose ratings may be off. The larger one counts.
+    let slope = 0.0
+    let by_pair = 0.0
+    let by_opponent = 0.0
+    for o in all {
+        let e = expected(low - o.elo)
+        slope += o.pairs.len().to_f64() * e * (1.0 - e) * std.f64.ln(10.0) / 400.0
+        let off = 0.0
+        for p in o.pairs {
+            by_pair += (p - e) * (p - e)
+            off += p - e
+        }
+        by_opponent += off * off
+    }
+    let n = all.len().to_f64()
+    let variance = if all.len() >= 3 { std.f64.max(by_pair, by_opponent * n / (n - 1.0)) } else { by_pair }
+    .Some(Estimate { value: low, margin: 1.96 * std.f64.sqrt(variance) / slope })
+}
+
+/// One handicap game: the logarithm to base 2 of Stockfish's positions per move, and our points
+/// from 0 to 1.
+@derive(Copy)
+priv struct Trial {
+    doublings: f64
+    points: f64
+}
+
+priv const MOST_DOUBLINGS: f64 = 24.0
+
+/// The number of doublings at which we score half. Weighs every handicap and every gain per
+/// doubling, from 20 to 300 Elo, by how well it explains the games.
+priv fn even_point(trials: [Trial]) -> Estimate {
+    let logs: Vec<f64> = []
+    let best = -1.0e300
+    for i in 0..481u64 {
+        for k in 1..16u64 {
+            let sum = 0.0
+            for t in trials {
+                let p = expected((i.to_f64() * 0.05 - t.doublings) * k.to_f64() * 20.0)
+                sum += t.points * std.f64.ln(p) + (1.0 - t.points) * std.f64.ln(1.0 - p)
+            }
+            logs.push(sum)
+            best = std.f64.max(best, sum)
+        }
+    }
+    let total = 0.0
+    let first = 0.0
+    let second = 0.0
+    for j in 0..logs.len() {
+        let w = std.f64.exp(logs[j] - best)
+        let x = (j / 15).to_f64() * 0.05
+        total += w
+        first += w * x
+        second += w * x * x
+    }
+    let mean = first / total
+    Estimate { value: mean, margin: 1.96 * std.f64.sqrt(std.f64.max(second / total - mean * mean, 0.0)) }
+}
+
+// Output
+
+priv fn say(text: str) needs { std.sys.Stdio } fails { Broken } {
+    std.sys.Stdio.write_out(std.bytes.of_str("$text\n")) catch {
+        std.sys.IoError { .. } => fail Broken { what: "the output is closed" }
+    }
+}
+
+priv fn whole(x: f64) -> i64 { std.f64.round(x).to_i64() }
+
+/// Keeps count of how games ended, and the ones we lost.
+priv struct Record {
+    names: Vec<str>
+    counts: Vec<u64>
+    lost: str
+}
+
+priv fn Record.add(mut r: Record, foe: str, g: Game) {
+    if g.points == 0 { r.lost.push("# $foe, ${g.why}\n${g.moves}\n") }
+    for i in 0..r.names.len() {
+        if r.names[i] == g.why {
+            r.counts[i] += 1
+            return
+        }
+    }
+    r.names.push(g.why.clone())
+    r.counts.push(1)
+}
+
+/// Plays one pair for each of `limits`, several at once. `from_pair` keeps openings of different
+/// batches apart.
+priv fn batch(o: Settings, foe: str, level: u64, from_pair: u64, limits: [Limit]) -> Vec<Pair>
+needs { std.sys.Process, std.sys.Clock, std.tasks.Tasks } fails { Broken } {
+    let played = std.tasks.all_n(limits.len(), o.workers) { i =>
+        try play_pair(o.engine, foe, level, std.rand.splitmix_word(o.seed, from_pair + i), limits[i])
+    }
+    played?
+}
+
+// Settings
+
+priv struct Opponent {
+    elo: u64
+    path: str
+    /// Stockfish's own level, or 0 for an engine that plays at full strength.
+    level: u64
+}
+
+priv struct Settings {
+    engine: str
+    stockfish: str
+    opponents: Vec<Opponent>
+    games: u64
+    base_ns: u64
+    inc_ns: u64
+    nodes: u64
+    handicap_games: u64
+    workers: u64
+    seed: u64
+    lost: str
+}
+
+priv fn number(text: str) -> Option<u64> { (try std.num.parse_u64(text)).ok() }
+
+/// Seconds such as `2` or `0.02`, in nanoseconds.
+priv fn seconds(text: str) -> Option<u64> {
+    let .Some(x) = (try std.num.parse_f64(text)).ok() else { return .None }
+    if x >= 0.0 && x <= 86400.0 { .Some((x * 1.0e9).to_u64()) } else { .None }
+}
+
+/// `None` if the arguments make no sense.
+priv fn settings(args: [str]) -> Option<Settings> {
+    let o = Settings { engine: "", stockfish: "", opponents: [], games: 100, base_ns: 2_000_000_000, inc_ns: 20_000_000, nodes: 100_000, handicap_games: 200, workers: 3, seed: 1, lost: "" }
+    let levels = "2200,2400,2600,2800"
+    let i: u64 = 0
+    while i < args.len() {
+        let name = args[i]
+        if !name.starts_with("--") {
+            if o.engine != "" { return .None }
+            o.engine = name.clone()
+            i += 1
+            continue
+        }
+        if i + 1 == args.len() { return .None }
+        let value = args[i + 1]
+        i += 2
+        match name {
+            "--stockfish" => { o.stockfish = value.clone() }
+            "--lost" => { o.lost = value.clone() }
+            "--levels" => { levels = value.clone() }
+            "--rated" => {
+                // Windows paths have a colon too, so only the first one counts.
+                let elo = value.split(":")[0].clone()
+                let .Some(n) = number(elo) else { return .None }
+                let path = (try std.text.strip_prefix(value, "$elo:")).ok() ?? return .None
+                if path == "" { return .None }
+                o.opponents.push(Opponent { elo: n, path, level: 0 })
+            }
+            "--tc" => {
+                let parts = value.split("+")
+                if parts.len() > 2 { return .None }
+                o.base_ns = seconds(parts[0]) ?? return .None
+                o.inc_ns = if parts.len() == 2 { seconds(parts[1]) ?? return .None } else { 0 }
+            }
+            _ => {
+                let n = number(value) ?? return .None
+                match name {
+                    "--games" => { o.games = n }
+                    "--nodes" => { o.nodes = n }
+                    "--handicap-games" => { o.handicap_games = n }
+                    "--workers" => { o.workers = n }
+                    "--seed" => { o.seed = n }
+                    _ => { return .None }
+                }
+            }
+        }
+    }
+    if o.stockfish != "" && levels != "0" {
+        for text in levels.split(",") {
+            let n = number(text) ?? return .None
+            if n < 1320 || n > 3190 { return .None }
+            o.opponents.push(Opponent { elo: n, path: o.stockfish.clone(), level: n })
+        }
+    }
+    let sane = o.engine != "" && o.games > 0 && o.nodes > 0 && o.base_ns > 0 && o.workers > 0 && o.workers <= MAX_WORKERS
+    if sane && (o.stockfish != "" || !o.opponents.is_empty()) { .Some(o) } else { .None }
+}
+
+// The two measurements
+
+priv fn rate(o: Settings, mut record: Record)
+needs { std.sys.Process, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks } fails { Broken } {
+    let all: Vec<Rated> = []
+    let pairs = (o.games + 1) / 2
+    for k in 0..o.opponents.len() {
+        let foe = o.opponents[k]
+        let name = if foe.level > 0 { "Stockfish level ${foe.level}" } else { "${foe.path} (${foe.elo})" }
+        let limits: Vec<Limit> = []
+        for _ in 0..pairs { limits.push(Limit.Clock { base_ns: o.base_ns, inc_ns: o.inc_ns }) }
+        let r = Rated { name: name.clone(), elo: foe.elo.to_f64(), pairs: [] }
+        let count: [u64; 3] = [0, 0, 0]
+        for p in batch(o, foe.path, foe.level, k * pairs, limits)? {
+            r.pairs.push((p.games[0].points + p.games[1].points).to_f64() / 4.0)
+            for g in p.games {
+                count[g.points] += 1
+                record.add(name, g)
+            }
+        }
+        let alone = [r.clone()]
+        let found = if rating(alone) is .Some(e) { "${whole(e.value)} +/- ${whole(e.margin)}" } else { "out of range" }
+        say("$name: +${count[2]} =${count[1]} -${count[0]}, which alone means $found")?
+        all.push(r)
+    }
+    if rating(all) is .Some(e) {
+        say("Rating: ${whole(e.value)} +/- ${whole(e.margin)}")?
+    } else {
+        say("Rating: unknown, because one side won every game")?
+    }
+}
+
+priv fn handicap(o: Settings, mut record: Record)
+needs { std.sys.Process, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks } fails { Broken } {
+    let pairs = (o.handicap_games + 1) / 2
+    let trials: Vec<Trial> = []
+    let done: u64 = 0
+    while done < pairs {
+        // Each round plays near the best guess so far, on both sides of it.
+        let guess = even_point(trials)
+        let limits: Vec<Limit> = []
+        let at: Vec<f64> = []
+        for i in 0..std.num.min(2 * o.workers, pairs - done) {
+            let x = std.f64.clamp(guess.value + (if i % 2 == 0 { -0.5 } else { 0.5 }), 0.0, MOST_DOUBLINGS)
+            let nodes = std.num.max(std.f64.round(std.f64.exp2(x)).to_u64(), 1)
+            limits.push(Limit.Nodes { ours: o.nodes, theirs: nodes })
+            at.push(std.f64.log2(nodes.to_f64()))
+        }
+        let played = batch(o, o.stockfish, 0, (1 << 32) + done, limits)?
+        for i in 0..played.len() {
+            for g in played[i].games {
+                trials.push(Trial { doublings: at[i], points: g.points.to_f64() / 2.0 })
+                record.add("Stockfish with ${whole(std.f64.exp2(at[i]))} nodes", g)
+            }
+        }
+        done += played.len()
+    }
+    let e = even_point(trials)
+    let nodes = [std.f64.exp2(e.value), std.f64.exp2(e.value - e.margin), std.f64.exp2(e.value + e.margin)]
+    let times = [o.nodes.to_f64() / nodes[0], o.nodes.to_f64() / nodes[2], o.nodes.to_f64() / nodes[1]]
+    say("Handicap: Stockfish scores 50% with ${whole(nodes[0])} nodes (${whole(nodes[1])} to ${whole(nodes[2])}) against our ${o.nodes}, after ${2 * pairs} games")?
+    say("That is ${whole(times[0])} times fewer (${whole(times[1])} to ${whole(times[2])})")?
+}
+
+priv fn measure(o: Settings)
+needs { std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.tasks.Tasks } fails { Broken } {
+    let record = Record { names: [], counts: [], lost: "" }
+    if !o.opponents.is_empty() { rate(o, mut record)? }
+    if o.stockfish != "" && o.handicap_games > 0 { handicap(o, mut record)? }
+    let ends = "Games ended by:"
+    for i in 0..record.names.len() { ends.push("${if i == 0 { " " } else { ", " }}${record.names[i]} ${record.counts[i]}") }
+    say(ends)?
+    if o.lost != "" {
+        std.sys.Fs.write(o.lost, std.bytes.of_str(record.lost)) catch {
+            std.sys.IoError { .. } => fail Broken { what: "${o.lost} could not be written" }
+        }
+    }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let .Some(o) = settings(std.os.args()) else {
+            std.sys.Stdio.eprintln("usage: rating.blood ENGINE --stockfish PATH [--levels A,B,...] [--rated ELO:PATH] [--games N] [--tc S+I] [--nodes N] [--handicap-games N] [--workers N] [--seed N] [--lost FILE]")
+            return 2
+        }
+        measure(o) catch {
+            Broken { what } => {
+                std.sys.Stdio.eprintln("rating: $what")
+                return 3
+            }
+        }
+        0
+    }
+}

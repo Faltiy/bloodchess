@@ -278,6 +278,25 @@ python scripts/match.py bloodchess.exe ../bloodchess-base/bloodchess.exe --tc 40
 
 Each match needs only one of its two lines. A change to the clock needs `--tc`. If a node of the new engine costs more CPU time, fixed nodes are unfair to the old one: see `--old-nodes` in section 4.6. Remove the folder with `git worktree remove ../bloodchess-base`.
 
+---
+
+### 4.11 Rating and Distance to Stockfish
+
+`scripts/match.py` only compares our own builds. To see where the engine stands among others (BC-165):
+
+```powershell
+blood run --release scripts/rating.blood -- bloodchess.exe --stockfish stockfish.exe --lost lost.txt
+```
+
+It needs an idle machine and prints two numbers:
+
+- **Rating:** from timed games against Stockfish held to its own `UCI_Elo` levels, and against any engine given with `--rated ELO:PATH`. All games are fitted together. Stockfish's developers set the levels on the CCRL scale, but with a clock of 120+1, and a weakened engine does not play like a naturally weaker one. So treat the rating as an estimate, and compare only numbers made with the same options and the same Stockfish.
+- **Handicap:** the nodes per move with which full-strength Stockfish scores 50% against our fixed 100,000. This is the progress measure: the closer to ours, the better. It does not depend on the machine, and it does not notice speed.
+
+Run it after each large change and log both in section 7.2. The lost games are saved as `position` commands that any UCI engine can load.
+
+---
+
 ## 5. Development Environment & Toolchain
 
 Primary target is **native Windows 10/11 x86-64** (`x86_64-pc-windows-msvc`, experimental in Blood `0.x`):
