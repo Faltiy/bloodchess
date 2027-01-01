@@ -17,7 +17,7 @@ pub const MAX_HISTORY: u64 = 1024
 /// the game is drawn anyway.
 pub const REPETITION_WINDOW: u64 = 100
 
-/// About 17 KB because of the history, and not `Copy`: pass it as `mut b: Board`.
+/// About 57 KB because of the history, and not `Copy`: pass it as `mut b: Board`.
 ///
 /// There is no cached king square. Finding it is one `trailing_zeros` on a bitboard that has
 /// to be loaded anyway, and a cache would be one more thing to undo.
@@ -39,6 +39,8 @@ pub struct Board {
     priv mg: i32
     priv eg: i32
     priv phase: i32
+    /// What bears on the king of the side to move. See `Board.king_threats`.
+    priv threats: KingThreats
     /// One entry per move made since the starting position, oldest first.
     priv history: [UndoInfo; 1024]
     priv history_len: u64
@@ -55,6 +57,7 @@ pub fn Board.empty() -> Board {
         mg: 0
         eg: 0
         phase: 0
+        threats: NO_THREATS
     }
     let b = Board {
         pieces: [0; 12]
@@ -70,6 +73,7 @@ pub fn Board.empty() -> Board {
         mg: 0
         eg: 0
         phase: 0
+        threats: NO_THREATS
         history: [none; 1024]
         history_len: 0
     }
@@ -268,7 +272,10 @@ pub fn Board.is_attacked(b: Board, s: Square, by: Color) -> bool {
     attacks.rook(s, b.occupied) & (b.pieces_of(by, PieceType.Rook) | queens) != 0
 }
 
+/// For the side to move this is only a lookup, and right unless the other king illegally stepped
+/// next to its own. For the side that just moved it is right after any move.
 pub fn Board.in_check(b: Board, color: Color) -> bool {
+    if color == b.side { return b.threats.checkers != 0 }
     b.is_attacked(b.king_square(color), color.flip())
 }
 
@@ -284,9 +291,18 @@ pub struct KingThreats {
     pub pinners: u64
 }
 
-/// Computed when asked for and not kept in the history: most positions a search or perft
-/// reaches never need it, and then neither making nor undoing a move pays for it.
+priv const NO_THREATS: KingThreats = KingThreats { checkers: 0, blockers: 0, pinners: 0 }
+
+/// A lookup for the side to move, because every move works them out for the side that is next: a
+/// search needs them there to test for check, generate moves and judge exchanges. For the other
+/// side they are worked out on request. Keeping those too made the search no faster and perft
+/// slower; see section 4.2 of docs/writeup.md.
 pub fn Board.king_threats(b: Board, color: Color) -> KingThreats {
+    if color == b.side { b.threats } else { b.find_threats(color) }
+}
+
+/// The same from the pieces alone. Only for setting or checking what the board keeps.
+pub fn Board.find_threats(b: Board, color: Color) -> KingThreats {
     let king = b.king_square(color)
     let them = color.flip()
     let queens = b.pieces_of(them, PieceType.Queen)
@@ -359,6 +375,7 @@ priv fn save(mut b: Board, captured: Piece) {
         mg: b.mg
         eg: b.eg
         phase: b.phase
+        threats: b.threats
     }
     b.history_len += 1
 }
@@ -400,6 +417,7 @@ pub fn Board.make_move(mut b: Board, m: Move) requires !m.is_none() {
     b.side = us.flip()
     b.hash ^= zobrist.black_to_move()
     toggle_state(mut b)
+    b.threats = b.find_threats(b.side)
 }
 
 /// Undoes `m`, which must be the last move made.
@@ -436,6 +454,7 @@ priv fn restore(mut b: Board) {
     b.mg = undo.mg
     b.eg = undo.eg
     b.phase = undo.phase
+    b.threats = undo.threats
 }
 
 /// Passes the turn. The side to move must not be in check. The halfmove clock restarts at 0,
@@ -449,6 +468,7 @@ pub fn Board.make_null_move(mut b: Board) {
     b.side = b.side.flip()
     b.hash ^= zobrist.black_to_move()
     toggle_state(mut b)
+    b.threats = b.find_threats(b.side)
 }
 
 pub fn Board.unmake_null_move(mut b: Board) requires b.history_len > 0 {
@@ -495,6 +515,7 @@ pub fn Board.broken_invariant(b: Board) -> Option<str> {
     if !castling_possible(b) { return .Some("castling rights") }
     if !ep_possible(b) { return .Some("en passant square") }
     if b.hash != b.compute_hash() { return .Some("hash") }
+    if b.threats != b.find_threats(b.side) { return .Some("king threats") }
     if (b.mg, b.eg, b.phase) != b.compute_sums() { return .Some("evaluation sums") }
     .None
 }

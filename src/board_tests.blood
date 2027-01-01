@@ -120,6 +120,9 @@ test "each broken invariant is found" {
     b = Board.startpos()
     b.phase += 1
     assert b.broken_invariant() == Option.Some("evaluation sums")
+    b = Board.startpos()
+    b.threats.blockers = 1
+    assert b.broken_invariant() == Option.Some("king threats")
 }
 
 test "compacting history keeps the newest entries" {

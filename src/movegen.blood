@@ -88,13 +88,13 @@ pub fn parse_uci(b: board.Board, text: str) -> Move fails { MoveError } {
     fail .Illegal
 }
 
-/// Whether a pseudo-legal move keeps the mover's king out of check. `threats` are those to the
-/// side to move, so that one computation serves every move of a position.
-pub fn is_legal(b: board.Board, threats: board.KingThreats, m: Move) -> bool {
+/// Whether a pseudo-legal move keeps the mover's king out of check.
+pub fn is_legal(b: board.Board, m: Move) -> bool {
     if m.is_en_passant() { return b.ep_is_safe(m.from()) }
     let king = b.king_square(b.side)
     // Castling out of check or across an attacked square is not pseudo-legal to begin with.
     if m.from() == king { return is_safe_for_king(b, king, m.to()) }
+    let threats = b.king_threats(b.side)
     if std.u64.clear_lowest(threats.checkers) != 0 { return false }
     bitboard.has(Restriction.new(king, threats).allowed(m.from()), m.to())
 }
