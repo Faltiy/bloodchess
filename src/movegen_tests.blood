@@ -180,13 +180,12 @@ priv fn check_legal(mut b: board.Board) needs { std.test.Asserts } {
     pseudo_legal(b, mut all)
     let fast = MoveList.new()
     legal(b, mut fast)
-    let threats = b.king_threats(b.side)
     let found: u64 = 0
     // Text is only made for a failure: making it for every move is slow.
     for i in 0..all.len() {
         let m = all.at(i)
         let ok = survives(mut b, m)
-        if is_legal(b, threats, m) != ok { std.test.assert_eq("is_legal", "${b.to_fen()} ${m.to_uci()}", "$ok") }
+        if is_legal(b, m) != ok { std.test.assert_eq("is_legal", "${b.to_fen()} ${m.to_uci()}", "$ok") }
         if !ok { continue }
         if found >= fast.len() || fast.at(found) != m {
             std.test.assert_eq("legal", "${b.to_fen()} ${m.to_uci()}", "missing or out of order")
@@ -291,11 +290,10 @@ test "captures are the captures and queen promotions of the full list" {
 priv fn check_parts(mut b: board.Board, depth: u64) needs { std.test.Asserts } {
     let all = MoveList.new()
     legal(b, mut all)
-    let threats = b.king_threats(b.side)
     let tactical = MoveList.new()
-    legal_tactical(b, threats, mut tactical)
+    legal_tactical(b, mut tactical)
     let rest = MoveList.new()
-    legal_rest(b, threats, mut rest)
+    legal_rest(b, mut rest)
     let t: u64 = 0
     let r: u64 = 0
     for i in 0..all.len() {

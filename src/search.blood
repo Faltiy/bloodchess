@@ -631,7 +631,7 @@ needs { std.sys.Clock, Control } {
     let counter = s.ordering.counter(b, s.last_move(ply))
     // Why quiet moves are skipped, if they are. Only for `stats`.
     let is_futile = false
-    let picks = picker.Picker.new(b, hint, s.stack.before(ply, 0).killers, counter)
+    let picks = picker.Picker.new(hint, s.stack.before(ply, 0).killers, counter)
 
     let best = -score.INF
     let best_move = MOVE_NONE
@@ -949,9 +949,6 @@ needs { std.sys.Clock, Control } {
     s.ordering.rate_all(b, s.moves[ply], s.stack.before(ply, 0).killers, hint, counter, mut s.scores[ply])
     let static_eval = best
 
-    // Worked out once a capture is worth playing, which often none is.
-    let threats = board.KingThreats { checkers: 0, blockers: 0, pinners: 0 }
-    let knows_threats = false
     for i in 0..s.moves[ply].len() {
         let m = if checked {
             picker.best_proven(b, mut s.moves[ply], mut s.scores[ply], i)
@@ -974,13 +971,7 @@ needs { std.sys.Clock, Control } {
         }
         // A capture that loses material is unlikely to beat stopping here.
         if !checked && !see.at_least(b, m, 0) { continue }
-        if !checked {
-            if !knows_threats {
-                threats = b.king_threats(b.side)
-                knows_threats = true
-            }
-            if !movegen.is_legal(b, threats, m) { continue }
-        }
+        if !checked && !movegen.is_legal(b, m) { continue }
         s.make(mut b, ply, m)
         let value = -quiesce(mut s, mut b, ply + 1, -beta, -low, .None)
         b.unmake_move(m)
