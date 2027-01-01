@@ -103,7 +103,6 @@ priv fn pawn_order_table() -> [u64; 64] {
     t
 }
 
-@derive(Copy)
 priv struct LeadPawns {
     /// By number of pawns on the leading side, and by the square of the first.
     start: [[u64; 64]; 4]
@@ -131,7 +130,6 @@ priv fn lead_pawns_table() -> LeadPawns {
 
 /// The men of a position in the order in which a table counts them. A man is its kind from 1 (pawn)
 /// to 6 (king), plus 8 if black.
-@derive(Copy)
 priv struct Men {
     squares: [u64; 8]
     men: [u64; 8]

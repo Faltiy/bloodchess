@@ -230,7 +230,8 @@ pub fn Tables.prepare(mut t: Tables, b: board.Board) -> Option<str> needs { std.
         match read_table(path, t.files[i].key, true, MAX_TOTAL) {
             .Ok(table) => { t.dtz = .Some(table) }
             .Err(why) => {
-                let _ = try t.files.remove(i)
+                // No table has this key.
+                t.files[i].key = 0
                 return .Some("$path: $why")
             }
         }

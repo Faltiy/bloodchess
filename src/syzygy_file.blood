@@ -66,7 +66,7 @@ priv fn material_named(name: str) -> Option<u64> {
     let key: u64 = 0
     let side: u64 = 0
     let kings: u64 = 0
-    if name.len() > MAX_MEN + 3 { return .None }
+    if name.len() > MAX_MEN + 1 { return .None }
     for i in 0..name.len() {
         let kind: u64 = match name.byte(i) {
             'K' => {
@@ -93,7 +93,7 @@ priv fn material_named(name: str) -> Option<u64> {
 }
 
 /// One of the separately packed parts of a table: for one side to move and one file of the leading pawn.
-priv struct Part {
+pub struct Part {
     /// The men in the order in which positions are numbered, as in `Men`.
     men: [u64; 8]
     groups: u64
@@ -354,7 +354,7 @@ priv fn read_lists(data: [u8], mut at: u64, mut p: Part) fails { TableError } {
 }
 
 /// The stored value of position `n`, or `None` if the file is damaged.
-priv fn Part.value(p: Part, data: [u8], n: u64) -> Option<u64> {
+pub fn Part.value(p: Part, data: [u8], n: u64) -> Option<u64> {
     if p.flags & ONE_VALUE != 0 { return .Some(p.value) }
     if n >= p.size { return .None }
     // The sparse index knows the block and place of every `span`th position, counted from half a span.

@@ -41,6 +41,16 @@ test "a mate keeps its distance from the position, not from the root" {
     }
 }
 
+test "a table win keeps its distance from the position too" {
+    let t = Table.new(1)
+    t.store(HASH, a_move(), score.from_table(2, 5), 7, Bound.Exact, 3)
+    assert (t.probe(HASH) ?? EMPTY).score_at(3) == score.from_table(2, 5)
+    assert (t.probe(HASH) ?? EMPTY).score_at(1) == score.from_table(2, 3)
+    t.store(HASH, a_move(), score.from_table(-2, 5), 7, Bound.Exact, 3)
+    assert (t.probe(HASH) ?? EMPTY).score_at(6) == score.from_table(-2, 8)
+    assert !score.is_mate(score.from_table(2, 0)) && score.is_proven(score.from_table(-2, score.MAX_PLY))
+}
+
 test "a score of any size can be stored, read and negated" {
     let t = Table.new(1)
     for ply in [0u64, 1, score.MAX_PLY] {

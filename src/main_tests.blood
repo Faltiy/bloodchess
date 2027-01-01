@@ -26,7 +26,7 @@ test "engine is silent without input" {
 
 test "handshake" {
     provide { FakeGui } {
-        let want = "id name bloodchess $ENGINE_VERSION\nid author Faltiy\noption name Hash type spin default 16 min 1 max 1024\noption name Clear Hash type button\noption name Threads type spin default 1 min 1 max 1\noption name Move Overhead type spin default 30 min 0 max 5000\noption name Ponder type check default false\noption name MultiPV type spin default 1 min 1 max 256\noption name UCI_ShowWDL type check default false\noption name EvalFile type string default <empty>\noption name BookFile type string default <empty>\nuciok\nreadyok\n"
+        let want = "id name bloodchess $ENGINE_VERSION\nid author Faltiy\noption name Hash type spin default 16 min 1 max 1024\noption name Clear Hash type button\noption name Threads type spin default 1 min 1 max 1\noption name Move Overhead type spin default 30 min 0 max 5000\noption name Ponder type check default false\noption name MultiPV type spin default 1 min 1 max 256\noption name UCI_ShowWDL type check default false\noption name EvalFile type string default <empty>\noption name BookFile type string default <empty>\noption name SyzygyPath type string default <empty>\nuciok\nreadyok\n"
         assert reply_to("uci\nisready\nquit\n")? == want
     }
 }
@@ -594,5 +594,25 @@ test "UCI_ShowWDL shows mates as certain, and can be turned off again" {
     }
     provide { FakeGui } {
         assert !reply_to("setoption name UCI_ShowWDL value true\nsetoption name UCI_ShowWDL value false\n$mate")?.contains("wdl")
+    }
+}
+
+test "endgame tables guide the root and the search" {
+    provide { FakeGui } {
+        syzygy.write_test_tables()?
+        let load = "setoption name SyzygyPath value t\n"
+        let found = "info string SyzygyPath: 3 WDL and 1 DTZ tables, up to 4 men\n"
+        let queen = "position fen 8/8/8/8/8/2k5/8/K2Q4 w - - 0 1\n"
+        let pawns = "position fen 8/8/8/3pP3/8/8/8/K6k w - d6 0 1\n"
+        let reply = reply_to("$load${queen}go depth 2\n")?
+        assert reply.starts_with(found) && reply.contains("info string endgame tables: won, ")
+        assert reply_to("$load${pawns}go depth 2\n")?.contains("1 moves to choose from\n")
+        // The score of a table win one ply away. It is no mate.
+        let lines = reply_to("setoption name MultiPV value 2\n$load${pawns}go depth 2\n")?
+        assert lines.contains("score cp 27499 ") && lines.contains(" tbhits ") && !lines.contains("endgame tables:")
+        // The user's own choice of moves stands.
+        assert reply_to("$load${pawns}go depth 1 searchmoves a1a2\n")?.contains("bestmove a1a2")
+        assert !reply_to("${load}setoption name SyzygyPath value <empty>\n${pawns}go depth 1\n")?.contains("choose from")
+        assert reply_to("setoption name SyzygyPath value nowhere\nisready\n")?.contains("info string SyzygyPath: nowhere cannot be read")
     }
 }
