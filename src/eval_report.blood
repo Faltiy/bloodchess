@@ -1,0 +1,422 @@
+// Copyright (C) 2026 Faltiy
+// SPDX-License-Identifier: GPL-3.0-only
+
+// Shows where the static evaluation is most wrong: it compares the evaluation of quiet positions
+// from training games with our own, much deeper search, in groups. Searches have a node limit and
+// start with an empty table, so the same engine, file and options always give the same report.
+//
+// What the numbers mean and how to use them is in section 4.12 of docs/writeup.md.
+
+namespace eval_report
+
+priv const DEFAULT_NODES: u64 = 50_000
+priv const DEFAULT_POSITIONS: u64 = 2_000
+priv const DEFAULT_TRADES: u64 = 500
+priv const HASH_MB: u64 = 16
+
+/// The random opening and what follows at once are left out, as in training.
+priv const MIN_MOVE: u16 = 9
+/// Positions that the game's own search scored beyond this are left out: they are decided.
+priv const MAX_GAME_SCORE: i32 = 600
+/// Both scores are limited to this, so that a mate does not outweigh a hundred other positions.
+priv const MAX_SCORE: i32 = 1_000
+/// A capture that wins this much makes a position not quiet. A bishop for a knight does not.
+priv const WINS_MATERIAL: i32 = 50
+
+/// Groups with fewer positions, or from fewer games, are too small to judge.
+priv const MIN_POSITIONS: u64 = 100
+priv const MIN_GAMES: u64 = 30
+
+priv const ALL: u64 = 0
+priv const OPPOSITE_ALONE: u64 = 8
+priv const OPPOSITE_MORE: u64 = 9
+priv const ONE_EXPOSED: u64 = 13
+priv const BOTH_EXPOSED: u64 = 14
+priv const EXCHANGE: u64 = 15
+priv const GROUPS: [str; 16] = [
+    "All positions"
+    "Phase 17 to 24, middlegame"
+    "Phase 8 to 16"
+    "Phase 0 to 7, endgame"
+    "25 to 32 pieces and pawns"
+    "17 to 24 pieces and pawns"
+    "9 to 16 pieces and pawns"
+    "Up to 8 pieces and pawns"
+    "Opposite bishops alone"
+    "Opposite bishops and more"
+    "0 or 1 blocked pawn pairs"
+    "2 or 3 blocked pawn pairs"
+    "4 or more blocked pairs"
+    "One king exposed *"
+    "Both kings exposed"
+    "Extra exchange *"
+]
+
+priv const TRADES: [str; 5] = ["All even trades", "Pawns", "Knights and bishops", "Rooks", "Queens"]
+
+/// A position as FEN, and the number of the game it is from.
+priv struct Sample {
+    fen: str
+    game: u64
+}
+
+/// The positions before a capture and after the recapture. The same side is to move.
+priv struct Trade {
+    before: str
+    after: str
+    game: u64
+    group: u64
+}
+
+priv struct Samples {
+    positions: Vec<Sample>
+    trades: Vec<Trade>
+}
+
+/// Sums over one group. Positions of one game are alike, so the margin is worked out from the
+/// sums of whole games. Values must be added game by game.
+pub struct Stats {
+    count: u64
+    error: f64
+    bias: f64
+    /// For trades: how far the evaluation and the search moved.
+    static_change: f64
+    deep_change: f64
+    /// The game being added, then for each game its positions and its sum of errors.
+    last_game: u64
+    by_game: Vec<(f64, f64)>
+}
+
+pub fn Stats.new() -> Stats {
+    Stats { count: 0, error: 0.0, bias: 0.0, static_change: 0.0, deep_change: 0.0, last_game: 0, by_game: [] }
+}
+
+/// `off` is the evaluation minus the search, from the side that the group looks at.
+pub fn Stats.add(mut s: Stats, game: u64, off: i32) {
+    if s.count == 0 || s.last_game != game { s.by_game.push((0.0, 0.0)) }
+    s.last_game = game
+    s.count += 1
+    s.error += off.abs().to_f64()
+    s.bias += off.to_f64()
+    let i = s.by_game.len() - 1
+    let (n, sum) = s.by_game[i]
+    s.by_game[i] = (n + 1.0, sum + off.abs().to_f64())
+}
+
+pub fn Stats.mean_error(s: Stats) -> f64 { s.error / std.num.max(s.count, 1).to_f64() }
+
+/// Half of the 95% range of the average error.
+pub fn Stats.margin(s: Stats) -> f64 {
+    if s.by_game.len() < 2 { return 0.0 }
+    let mean = s.mean_error()
+    let squares: f64 = 0.0
+    for (n, sum) in s.by_game { squares += (sum - mean * n) * (sum - mean * n) }
+    let games = s.by_game.len().to_f64()
+    1.96 * std.f64.sqrt(squares * games / (games - 1.0)) / s.count.to_f64()
+}
+
+pub fn Stats.is_judged(s: Stats) -> bool { s.count >= MIN_POSITIONS && s.by_game.len() >= MIN_GAMES }
+
+/// Whether nothing is about to be won: no check, no promotion and no capture that wins material.
+/// Threats by the other side are allowed, since the side to move can answer them.
+priv fn is_quiet(b: board.Board) -> bool {
+    if b.in_check(b.side) { return false }
+    let moves = MoveList.new()
+    movegen.legal(b, mut moves)
+    if moves.is_empty() { return false }
+    for i in 0..moves.len() {
+        let m = moves.at(i)
+        if m.is_promotion() || (m.is_capture() && see.at_least(b, m, WINS_MATERIAL)) { return false }
+    }
+    true
+}
+
+/// The position without its past: the evaluation knows nothing of repetitions or the 50-move
+/// clock, so the search must not either.
+priv fn bare_fen(b: board.Board) -> str {
+    let parts: Vec<str> = []
+    for p in b.to_fen().split(" ") { parts.push(p.clone()) }
+    "${parts[0]} ${parts[1]} ${parts[2]} ${parts[3]} 0 1"
+}
+
+/// The group of an even trade that starts with `first` and ends with `second`, if it is one.
+priv fn trade_group(b: board.Board, first: Move, second: Move) -> Option<u64> {
+    if !first.is_capture() || first.is_en_passant() || first.is_promotion() { return .None }
+    if !second.is_capture() || second.is_promotion() || second.to() != first.to() { return .None }
+    let taken = b.piece_at(first.to()).kind().index()
+    let lost = b.piece_at(first.from()).kind().index()
+    if (eval.VALUES[taken] - eval.VALUES[lost]).abs() > 10 { return .None }
+    match b.piece_at(first.to()).kind() {
+        .Pawn => .Some(1)
+        .Knight | .Bishop => .Some(2)
+        .Rook => .Some(3)
+        .Queen => .Some(4)
+        _ => .None
+    }
+}
+
+/// Every quiet position and every even trade in the file, each position only once.
+priv fn collect(data: [u8]) -> Samples fails { viriformat.ReadError } {
+    let out = Samples { positions: [], trades: [] }
+    let seen = Set.new<u64>()
+    let at: u64 = 0
+    let game: u64 = 0
+    while viriformat.read_game(data, mut at)? is .Some(g) {
+        let b = g.start.clone()
+        for i in 0..g.steps.len() {
+            let s = g.steps[i]
+            let level = s.score.to_i32().abs() <= MAX_GAME_SCORE
+            if level && b.fullmove >= MIN_MOVE && !rules.is_material_draw(b) && is_quiet(b) && seen.insert(b.hash) {
+                let fen = bare_fen(b)
+                if i + 1 < g.steps.len() && trade_group(b, s.played, g.steps[i + 1].played) is .Some(group) {
+                    let after = b.clone()
+                    after.make_move(s.played)
+                    after.make_move(g.steps[i + 1].played)
+                    if !rules.is_material_draw(after) && is_quiet(after) {
+                        out.trades.push(Trade { before: fen.clone(), after: bare_fen(after), game, group })
+                    }
+                }
+                out.positions.push(Sample { fen, game })
+            }
+            b.make_move(s.played)
+            b.compact_history()
+        }
+        game += 1
+    }
+    out
+}
+
+priv fn limited(value: i32) -> i32 { std.num.clamp(value, -MAX_SCORE, MAX_SCORE) }
+
+/// Searches a position with an empty table. Returns the limited score and the depth.
+priv fn deep(mut s: search.Searcher, b: board.Board, nodes: u64) -> (i32, u64) needs { std.sys.Clock } {
+    s.clear()
+    let copy = b.clone()
+    let found = provide { search.Control.Quiet } { s.run(mut copy, search.Limits { nodes }) }
+    (limited(found.score), found.depth)
+}
+
+/// At most one own pawn stands on the king's file or beside it, in the two ranks ahead of the king,
+/// and the other side has a queen.
+priv fn is_exposed(b: board.Board, color: Color) -> bool {
+    if b.pieces_of(color.flip(), PieceType.Queen) == 0 { return false }
+    let king = bitboard.of(b.king_square(color))
+    let wide = king | bitboard.east(king) | bitboard.west(king)
+    let near = if color == Color.White { bitboard.north(wide) } else { bitboard.south(wide) }
+    let far = if color == Color.White { bitboard.north(near) } else { bitboard.south(near) }
+    (b.pieces_of(color, PieceType.Pawn) & (near | far)).popcount() <= 1
+}
+
+/// How many more pieces of a kind White has than Black.
+priv fn extra(b: board.Board, kind: PieceType) -> i32 {
+    b.pieces_of(Color.White, kind).popcount().to_i32() - b.pieces_of(Color.Black, kind).popcount().to_i32()
+}
+
+/// The side that has a rook for the other's knight or bishop, and no other difference in pieces.
+priv fn exchange_up(b: board.Board) -> Option<Color> {
+    if extra(b, PieceType.Queen) != 0 { return .None }
+    match (extra(b, PieceType.Rook), extra(b, PieceType.Knight) + extra(b, PieceType.Bishop)) {
+        (1, -1) => .Some(Color.White)
+        (-1, 1) => .Some(Color.Black)
+        _ => .None
+    }
+}
+
+priv const LIGHT_SQUARES: u64 = 0x55AA_55AA_55AA_55AA
+
+priv fn has_opposite_bishops(b: board.Board) -> bool {
+    let white = b.pieces_of(Color.White, PieceType.Bishop)
+    let black = b.pieces_of(Color.Black, PieceType.Bishop)
+    white.popcount() == 1 && black.popcount() == 1 && (white & LIGHT_SQUARES == 0) != (black & LIGHT_SQUARES == 0)
+}
+
+/// The groups of a position, each with the side it looks at. That is the side with the feature, or
+/// where neither or both have it, `leader`, which the evaluation prefers.
+priv fn groups_of(b: board.Board, leader: Color) -> Vec<(u64, Color)> {
+    let out: Vec<(u64, Color)> = [(ALL, leader)]
+    let phase: i32 = b.phase
+    out.push((if phase > 16 { 1 } else if phase >= 8 { 2 } else { 3 }, leader))
+    let pieces = b.occupied.popcount()
+    out.push((if pieces > 24 { 4 } else if pieces > 16 { 5 } else if pieces > 8 { 6 } else { 7 }, leader))
+    // Each bishop counts 1 in the phase.
+    if has_opposite_bishops(b) { out.push((if phase == 2 { OPPOSITE_ALONE } else { OPPOSITE_MORE }, leader)) }
+    let pairs = (bitboard.north(b.pieces_of(Color.White, PieceType.Pawn)) & b.pieces_of(Color.Black, PieceType.Pawn)).popcount()
+    out.push((if pairs < 2 { 10 } else if pairs < 4 { 11 } else { 12 }, leader))
+    match (is_exposed(b, Color.White), is_exposed(b, Color.Black)) {
+        (true, true) => { out.push((BOTH_EXPOSED, leader)) }
+        (true, false) => { out.push((ONE_EXPOSED, Color.White)) }
+        (false, true) => { out.push((ONE_EXPOSED, Color.Black)) }
+        (false, false) => {}
+    }
+    if exchange_up(b) is .Some(side) { out.push((EXCHANGE, side)) }
+    out
+}
+
+/// `n` numbers below `len`, evenly spread, or all of them.
+priv fn spread(len: u64, n: u64) -> Vec<u64> {
+    let out: Vec<u64> = []
+    let take = std.num.min(len, n)
+    for i in 0..take { out.push(i * len / take) }
+    out
+}
+
+priv struct Settings {
+    path: str
+    nodes: u64
+    positions: u64
+    trades: u64
+}
+
+/// The whole report, without the lines that name the file.
+priv fn report(data: [u8], o: Settings) -> str
+needs { std.sys.Clock } fails { viriformat.ReadError, board.FenError } {
+    let all = collect(data)?
+    let s = search.Searcher.new(HASH_MB)
+    let groups: Vec<Stats> = []
+    for _ in 0..GROUPS.len { groups.push(Stats.new()) }
+    let depths: Vec<u64> = []
+    for i in spread(all.positions.len(), o.positions) {
+        let p = all.positions[i]
+        let b = board.Board.from_fen(p.fen)?
+        let guess = limited(eval.evaluate(b))
+        let (value, depth) = deep(mut s, b, o.nodes)
+        depths.push(depth)
+        let leader = if guess >= 0 { b.side } else { b.side.flip() }
+        for (g, side) in groups_of(b, leader) {
+            groups[g].add(p.game, if side == b.side { guess - value } else { value - guess })
+        }
+    }
+    let trades: Vec<Stats> = []
+    for _ in 0..TRADES.len { trades.push(Stats.new()) }
+    for i in spread(all.trades.len(), o.trades) {
+        let t = all.trades[i]
+        let before = board.Board.from_fen(t.before)?
+        let after = board.Board.from_fen(t.after)?
+        let static_change = limited(eval.evaluate(after)) - limited(eval.evaluate(before))
+        let (new, _) = deep(mut s, after, o.nodes)
+        let (old, _) = deep(mut s, before, o.nodes)
+        for g in [ALL, t.group] {
+            trades[g].add(t.game, static_change - (new - old))
+            trades[g].static_change += static_change.abs().to_f64()
+            trades[g].deep_change += (new - old).abs().to_f64()
+        }
+    }
+    std.slice.sort_u64(mut depths)
+    let middle = if depths.is_empty() { 0 } else { depths[depths.len() / 2] }
+    let out = "Search:    ${o.nodes} nodes per position, median depth $middle\n"
+    out.push("Positions: ${groups[ALL].count} of ${all.positions.len()} quiet ones\n")
+    out.push("Trades:    ${trades[0].count} of ${all.trades.len()} even ones\n")
+    push_groups(mut out, groups)
+    push_trades(mut out, trades)
+    out
+}
+
+priv fn cell(mut out: str, text: str, width: u64) { std.text.push_pad_start(mut out, text, width, std.text.Char(32)) }
+
+priv fn number(mut out: str, value: f64, width: u64) { cell(mut out, std.text.fmt_f64_fixed(value, 1), width) }
+
+priv fn push_row(mut out: str, name: str, s: Stats, is_trade: bool) {
+    std.text.push_pad_end(mut out, name, 27, std.text.Char(32))
+    cell(mut out, "${s.count}", 9)
+    cell(mut out, "${s.by_game.len()}", 7)
+    if s.count > 0 {
+        let n = s.count.to_f64()
+        if is_trade {
+            number(mut out, s.static_change / n, 8)
+            number(mut out, s.deep_change / n, 8)
+        }
+        number(mut out, s.mean_error(), 8)
+        number(mut out, s.margin(), 7)
+        number(mut out, s.bias / n, 8)
+    }
+    out.push(if s.is_judged() { "\n" } else { "  too few to judge\n" })
+}
+
+/// Up to three groups worth judging, the largest average error first.
+priv fn worst(groups: [Stats]) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for _ in 0..3 {
+        let top: u64 = 0
+        for i in 1..groups.len {
+            if !groups[i].is_judged() || out.contains(i) { continue }
+            if top == 0 || groups[i].mean_error() > groups[top].mean_error() { top = i }
+        }
+        if top != 0 { out.push(top) }
+    }
+    out
+}
+
+priv fn push_groups(mut out: str, groups: [Stats]) {
+    out.push("\nEvaluation minus search, in centipawns. A positive bias means too kind to the side the\n")
+    out.push("evaluation prefers, or in groups with a *, to the side with the exposed king or the exchange.\n\n")
+    out.push("Group                      Positions  Games   Error    +/-    Bias\n")
+    for i in 0..groups.len { push_row(mut out, GROUPS[i], groups[i], false) }
+    out.push("\nWorst groups by average error:\n")
+    let order = worst(groups)
+    for i in 0..order.len() {
+        out.push("${i + 1}. ${GROUPS[order[i]]}: ${std.text.fmt_f64_fixed(groups[order[i]].mean_error(), 1)}\n")
+    }
+    if order.is_empty() { out.push("None has enough positions.\n") }
+}
+
+priv fn push_trades(mut out: str, trades: [Stats]) {
+    out.push("\nJumps: how far the evaluation and the search move across an even trade, and how far apart\n")
+    out.push("these changes are. A positive bias means too kind to the side that started the trade.\n\n")
+    out.push("Traded                        Trades  Games    Eval  Search   Error    +/-    Bias\n")
+    for i in 0..trades.len { push_row(mut out, TRADES[i], trades[i], true) }
+}
+
+/// Reads `FILE [--nodes N] [--positions N] [--trades N]`, in any order.
+priv fn parse(args: [str]) -> Option<Settings> {
+    let path: Option<str> = .None
+    let nodes = DEFAULT_NODES
+    let positions = DEFAULT_POSITIONS
+    let trades = DEFAULT_TRADES
+    let i: u64 = 0
+    while i < args.len {
+        let key = args[i].clone()
+        i += 1
+        if !key.starts_with("--") {
+            if path.is_some() { return .None }
+            path = .Some(key)
+            continue
+        }
+        if i >= args.len { return .None }
+        let value: Option<u64> = try std.num.parse_u64(args[i])
+        let .Some(n) = value else { return .None }
+        i += 1
+        match key {
+            "--nodes" => { nodes = n }
+            "--positions" => { positions = n }
+            "--trades" => { trades = n }
+            _ => { return .None }
+        }
+    }
+    let .Some(p) = path else { return .None }
+    if nodes == 0 || positions == 0 { return .None }
+    .Some(Settings { path: p, nodes, positions, trades })
+}
+
+/// The `eval-report` command. Returns 0 if the report was printed and 2 if not.
+pub fn command(args: [str]) -> u8 needs { std.sys.Stdio, std.sys.Clock, std.sys.Fs } {
+    let .Some(o) = parse(args) else {
+        std.sys.Stdio.eprintln("usage: bloodchess eval-report FILE [--nodes N] [--positions N] [--trades N]")
+        std.sys.Stdio.eprintln("FILE is from datagen. $DEFAULT_NODES nodes, $DEFAULT_POSITIONS positions and $DEFAULT_TRADES trades if not given")
+        return 2
+    }
+    let data = std.bytes.Bytes.new()
+    std.sys.Fs.read_into(o.path, mut data) catch { std.sys.IoError { .. } => {
+        std.sys.Stdio.eprintln("bloodchess: cannot read ${o.path}")
+        return 2
+    } }
+    let text = report(data, o) catch {
+        _ => {
+            std.sys.Stdio.eprintln("bloodchess: ${o.path} is damaged, see check-data")
+            return 2
+        }
+    }
+    let digest = std.enc.hex_str(std.crypto.sha256(data))
+    let whole = "File:      ${o.path}\nSHA-256:   $digest\n$text"
+    if (try std.sys.Stdio.write_out(whole)).is_err() { return 2 }
+    0
+}
