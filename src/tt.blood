@@ -33,9 +33,11 @@ pub struct Entry {
     pub depth: u8
     pub bound: Bound
     priv age: u8
+    /// Whether a draw by the 50-move rule had a part in the score.
+    pub clocked: bool
 }
 
-priv const EMPTY: Entry = Entry { key: 0, best: MOVE_NONE, score: 0, depth: 0, bound: Bound.None, age: 0 }
+priv const EMPTY: Entry = Entry { key: 0, best: MOVE_NONE, score: 0, depth: 0, bound: Bound.None, age: 0, clocked: false }
 
 pub const DEFAULT_MB: u64 = 16
 pub const MAX_MB: u64 = 1024
@@ -76,7 +78,8 @@ pub fn Table.probe(t: Table, hash: u64) -> Option<Entry> {
 
 /// Saves a result found `ply` moves into the search. A result from an earlier search always
 /// makes way. One from this search does unless it is more than three plies deeper.
-pub fn Table.store(mut t: Table, hash: u64, best: Move, value: i32, depth: u64, bound: Bound, ply: u64)
+/// `clocked` says that a draw by the 50-move rule had a part in the score.
+pub fn Table.store(mut t: Table, hash: u64, best: Move, value: i32, depth: u64, bound: Bound, ply: u64, clocked: bool = false)
 requires depth < 256 {
     let i = slot(hash, t.entries.len())
     let old = t.entries[i]
@@ -92,6 +95,7 @@ requires depth < 256 {
         depth: depth.to_u8()
         bound
         age: t.age
+        clocked
     }
 }
 

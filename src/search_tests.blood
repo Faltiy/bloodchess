@@ -166,6 +166,55 @@ test "draws by the 50-move rule are forgotten once the clock is lower" {
     }
 }
 
+test "near the 50-move rule, each clock has its own table entries" {
+    let keys: Vec<u64> = []
+    for clock in 0..100u64 {
+        let b = board.Board.from_fen("8/8/8/3k4/8/8/4R3/4K3 w - - $clock 120")?
+        let key = table_key(b)
+        if clock < NEAR_FIFTY.to_u64() { assert key == b.hash } else {
+            assert key != b.hash && !keys.contains(key)
+            keys.push(key)
+        }
+    }
+}
+
+test "a stored draw by the 50-move rule does not leak to lower clocks" {
+    provide { std.sys.Clock.Fixed, Control.Quiet } {
+        for clocked in [false, true] {
+            let b = board.Board.from_fen("8/8/8/3k4/8/8/4R3/4K3 w - - 79 120")?
+            let s = Searcher.new(1)
+            s.limits = Limits {}
+            s.trust_order = false
+            // Every move leads to clock 80, where the table says that it draws.
+            let list = MoveList.new()
+            movegen.legal(b, mut list)
+            for i in 0..list.len() {
+                b.make_move(list.at(i))
+                s.table.store(table_key(b), MOVE_NONE, score.DRAW, 50, tt.Bound.Exact, 2, clocked)
+                b.unmake_move(list.at(i))
+            }
+            assert negamax(mut s, mut b, 4, 1, 50, 51, Node.Pv, false) == score.DRAW
+            let kept = s.table.probe(b.hash)
+            assert kept is .Some(e) && e.score_at(1) == if clocked { score.INF } else { score.DRAW }
+        }
+    }
+}
+
+@tag("slow")
+test "a high 50-move clock does not make endings much slower" {
+    provide { std.sys.Clock.Fixed, Control.Quiet } {
+        for placement in ["8/8/8/3k4/8/8/4R3/4K3", "4k3/8/8/8/8/2N5/1B6/4K3"] {
+            let nodes: Vec<u64> = []
+            for clock in [0u64, 75, 80, 90] {
+                let b = board.Board.from_fen("$placement w - - $clock 120")?
+                let s = Searcher.new(16)
+                nodes.push(s.run(mut b, Limits { depth: 12 }).nodes)
+            }
+            for n in nodes { assert n <= nodes[0] * 10 }
+        }
+    }
+}
+
 /// Searches without reusing scores from the table, so that the order of moves cannot matter.
 priv fn score_in_order(fen: str, depth: u64) -> i32
 needs { std.sys.Clock, Control } fails { board.FenError } {
