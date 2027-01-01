@@ -434,8 +434,10 @@ needs { std.sys.Clock, Control } {
     let has_window = is_pv(node)
     let hint = MOVE_NONE
     if stats.ENABLED { s.count_probe(b.hash) }
+    let stored = Option<tt.Entry>.None
     if s.table.probe(b.hash) is .Some(known) {
         hint = known.best
+        stored = .Some(known)
         s.stack.frames[stack.slot(ply)].tt_hit = true
         if !at_root && known.depth.to_u64() >= depth && settles(known, ply, alpha, beta)
             && b.halfmove_clock < NEAR_FIFTY && s.reuse_scores {
@@ -461,12 +463,17 @@ needs { std.sys.Clock, Control } {
     if !has_window && !checked && !s.verifying && !score.is_mate(beta) {
         let static_eval = s.evaluate(b, ply)
         s.stack.frames[stack.slot(ply)].static_eval = static_eval
+        // An earlier search of this position knows more than a look at it does.
+        let guess = static_eval
+        if stored is .Some(known) && b.halfmove_clock < NEAR_FIFTY && s.reuse_scores {
+            guess = refined(known, ply, static_eval)
+        }
         may_skip = depth <= MAX_SKIP_DEPTH && s.trust_order
         may_drop = may_skip
-        hope = static_eval + HOPE_BASE + HOPE_MARGIN * depth.to_i32()
+        hope = guess + HOPE_BASE + HOPE_MARGIN * depth.to_i32()
         // So far behind that only captures or checks could help. If there is no check to give and
         // the captures do not, nothing will.
-        if depth <= MAX_HOPELESS_DEPTH && s.trust_order && static_eval + HOPELESS_MARGIN * (depth.to_i32() + 1) < alpha
+        if depth <= MAX_HOPELESS_DEPTH && s.trust_order && guess + HOPELESS_MARGIN * (depth.to_i32() + 1) < alpha
             && !has_quiet_check(mut s, b, ply) {
             s.leaf = ply
             let value = quiesce(mut s, mut b, ply, alpha, beta, .Some(checked))
@@ -475,13 +482,16 @@ needs { std.sys.Clock, Control } {
                 return value
             }
         }
-        // So far ahead that a few more plies are unlikely to lose it all.
-        if depth <= MAX_STANDING_DEPTH && static_eval - STANDING_MARGIN * depth.to_i32() >= beta {
+        // So far ahead that a few more plies are unlikely to lose it all. The static
+        // value has to say so too: nothing is searched here, so if a shallow search took a sacrifice
+        // for a blunder, no deeper one would ever correct it.
+        let ahead = std.num.min(static_eval, guess)
+        if depth <= MAX_STANDING_DEPTH && ahead - STANDING_MARGIN * depth.to_i32() >= beta {
             if stats.ENABLED { s.stats.standing_cutoffs += 1 }
-            return static_eval
+            return ahead
         }
-        if depth >= MIN_NULL_DEPTH && static_eval >= beta && may_pass(s, b, ply) {
-            let value = pass(mut s, mut b, depth, ply, beta, static_eval, node)
+        if depth >= MIN_NULL_DEPTH && guess >= beta && may_pass(s, b, ply) {
+            let value = pass(mut s, mut b, depth, ply, beta, guess, node)
             if s.stopped { return 0 }
             if stats.ENABLED {
                 s.stats.null_tries += 1
@@ -766,6 +776,19 @@ priv fn settles(e: tt.Entry, ply: u64, alpha: i32, beta: i32) -> bool {
         .Lower => s >= beta
         .Upper => s <= alpha
         .None => false
+    }
+}
+
+/// The stored score if it says more about a position than its static value `value`: it is exact, or
+/// it shows that the truth lies further up or down. Never a mate score, which would be pruned by.
+priv fn refined(e: tt.Entry, ply: u64, value: i32) -> i32 {
+    let s = e.score_at(ply)
+    if score.is_mate(s) { return value }
+    match e.bound {
+        .Exact => s
+        .Lower => std.num.max(s, value)
+        .Upper => std.num.min(s, value)
+        .None => value
     }
 }
 
