@@ -300,6 +300,13 @@ It needs an idle machine and prints two numbers:
 
 Run it after each large change and log both in section 7.2. The lost games are saved as `position` commands that any UCI engine can load.
 
+### 4.12 Design Notes
+
+Ideas worked out on paper before any code:
+
+- [learning-file.md](learning-file.md): remembering positions from one game to the next, off by default (#114)
+- [dag-search.md](dag-search.md): sharing positions in an MCTS mode, with the 50-move rule and repetitions (#105)
+
 ---
 
 ## 5. Development Environment & Toolchain
