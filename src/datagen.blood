@@ -35,6 +35,104 @@ priv struct Settings {
     nodes: u64
     /// The file of the net that judges positions, or `None` for the classical evaluation.
     net: Option<str>
+    /// The commit that the engine was built from. An engine cannot find this out by itself.
+    commit: Option<str>
+}
+
+/// What `FILE.manifest.json` says: all that is needed to make the same file again, and its rights.
+@derive(std.Json)
+priv struct Manifest {
+    format: u64
+    engine: str
+    engine_version: str
+    engine_commit: Option<str>
+    source: str
+    license: str
+    file: str
+    /// False until the run has played all its games. The games and the SHA-256 are only known then.
+    complete: bool
+    games: Option<u64>
+    sha256: Option<str>
+    seed: u64
+    nodes_per_move: u64
+    hash_mb: u64
+    /// "classical", or "net" with the SHA-256 of the net's file.
+    evaluation: str
+    net_sha256: Option<str>
+    opening_random_moves_min: u64
+    opening_random_moves_max: u64
+    opening_max_score: i32
+    won_score: i32
+    won_moves: u64
+    drawn_score: i32
+    drawn_moves: u64
+    drawn_from_move: u64
+    /// The file holds every position. These are the ones that training must leave out.
+    positions_to_skip: Vec<str>
+}
+
+priv const MANIFEST_FORMAT: u64 = 1
+priv const COMMIT_DIGITS: u64 = 40
+
+priv fn manifest_path(path: str) -> str { "$path.manifest.json" }
+
+/// The name without its folders: a manifest is published, and a home folder can name a person.
+priv fn file_name(path: str) -> str {
+    let start: u64 = 0
+    for i in 0..path.len() {
+        // 47 is a slash, 92 a backslash.
+        if path.byte(i) == 47 || path.byte(i) == 92 { start = i + 1 }
+    }
+    path[start..path.len()].clone()
+}
+
+/// The commit in an older manifest of the same file, if there is one that can be read.
+priv fn known_commit(path: str) -> Option<str> needs { std.sys.Fs } {
+    let text: Option<str> = try std.sys.Fs.read_text(manifest_path(path))
+    let .Some(t) = text else { return .None }
+    let old: Option<Manifest> = try std.json.decode<Manifest>(t)
+    let .Some(m) = old else { return .None }
+    m.engine_commit
+}
+
+/// Writes the manifest. `done` is the number of games and the SHA-256 of a finished file.
+priv fn write_manifest(o: Settings, commit: Option<str>, net: Option<str>, done: Option<(u64, str)>)
+needs { std.sys.Fs } fails { std.sys.IoError } {
+    let (fewest, most) = OPENING_MOVES
+    let games: Option<u64> = .None
+    let digest: Option<str> = .None
+    if done is .Some((n, d)) {
+        games = .Some(n)
+        digest = .Some(d.clone())
+    }
+    let m = Manifest {
+        format: MANIFEST_FORMAT
+        engine: ENGINE_NAME
+        engine_version: ENGINE_VERSION
+        engine_commit: commit.clone()
+        source: "self-play of this engine only; no outside games, scores or weights"
+        license: "GPL-3.0-only"
+        file: file_name(o.path)
+        complete: done.is_some()
+        games
+        sha256: digest
+        seed: o.seed
+        nodes_per_move: o.nodes
+        hash_mb: HASH_MB
+        evaluation: if net.is_some() { "net" } else { "classical" }
+        net_sha256: net.clone()
+        opening_random_moves_min: fewest
+        opening_random_moves_max: most
+        opening_max_score: MAX_OPENING_SCORE
+        won_score: WON_SCORE
+        won_moves: WON_MOVES
+        drawn_score: DRAWN_SCORE
+        drawn_moves: DRAWN_MOVES
+        drawn_from_move: FIRST_DRAWN_FULLMOVE.to_u64()
+        positions_to_skip: dataset.skip_reasons()
+    }
+    let text = std.json.encode_pretty(m)
+    std.sys.Fs.write_atomic(manifest_path(o.path), std.bytes.of_str("$text\n").view_of())?
 }
 
 /// Why a game is over.
@@ -149,6 +247,7 @@ priv fn examine(data: [u8], mut s: search.Searcher, o: Settings) -> Result<Exist
 priv fn generate(o: Settings) -> Option<str>
 needs { std.sys.Stdio, std.sys.Clock, std.sys.Fs } fails { std.sys.IoError } {
     let s = search.Searcher.new(HASH_MB)
+    let net_digest: Option<str> = .None
     match o.net {
         .None => { std.sys.Stdio.eprintln("Playing with the classical evaluation.") }
         .Some(path) => {
@@ -156,6 +255,7 @@ needs { std.sys.Stdio, std.sys.Clock, std.sys.Fs } fails { std.sys.IoError } {
                 .Ok((net, digest)) => {
                     s.use_net(.Some(net))
                     std.sys.Stdio.eprintln("Playing with the net $path, SHA-256 $digest.")
+                    net_digest = .Some(digest)
                 }
                 // Never the classical evaluation instead: nobody would notice the wrong data.
                 .Err(why) => { return .Some("the net $path cannot be used: $why") }
@@ -173,6 +273,12 @@ needs { std.sys.Stdio, std.sys.Clock, std.sys.Fs } fails { std.sys.IoError } {
         defer std.sys.Fs.close_quiet(move fd)
         std.sys.Fs.truncate(fd, e.good_bytes)?
     }
+    // The old games were replayed just now, so an older manifest's commit still holds for this engine.
+    let commit = if o.commit.is_some() { o.commit.clone() } else { known_commit(o.path) }
+    if commit.is_none() {
+        std.sys.Stdio.eprintln("No --commit given: the manifest does not say which commit the engine is from.")
+    }
+    write_manifest(o, commit, net_digest, .None)?
     if e.games > 0 { std.sys.Stdio.eprintln("Going on after ${e.games} games.") }
 
     let fd = std.sys.Fs.open(o.path, std.sys.OpenHow.Append)?
@@ -198,16 +304,31 @@ needs { std.sys.Stdio, std.sys.Clock, std.sys.Fs } fails { std.sys.IoError } {
             std.sys.Stdio.eprintln("$done of ${o.games} games, $moves new positions, ${moves * 1000 / ms} per second, $early")
         }
     }
+    let data = std.bytes.Bytes.new()
+    std.sys.Fs.read_into(o.path, mut data)?
+    let digest = std.enc.hex_str(std.crypto.sha256(data))
+    write_manifest(o, commit, net_digest, .Some((std.num.max(o.games, e.games), digest)))?
     .None
 }
 
 /// Reads `FILE --seed N --games N [--nodes N] [--net FILE]`, in any order. `None` if that is not what it is.
+/// A short hash can come to mean two commits, so only a full one counts.
+priv fn is_commit(text: str) -> bool {
+    if text.len() != COMMIT_DIGITS { return false }
+    for i in 0..text.len() {
+        let c = text.byte(i)
+        if !((c >= 48 && c <= 57) || (c >= 97 && c <= 102)) { return false }
+    }
+    true
+}
+
 priv fn parse(args: [str]) -> Option<Settings> {
     let path: Option<str> = .None
     let seed: Option<u64> = .None
     let games: Option<u64> = .None
     let nodes = DEFAULT_NODES
     let net: Option<str> = .None
+    let commit: Option<str> = .None
     let i: u64 = 0
     while i < args.len {
         let key = args[i].clone()
@@ -220,6 +341,12 @@ priv fn parse(args: [str]) -> Option<Settings> {
         if i >= args.len { return .None }
         if key == "--net" {
             net = .Some(args[i].clone())
+            i += 1
+            continue
+        }
+        if key == "--commit" {
+            if !is_commit(args[i]) { return .None }
+            commit = .Some(args[i].clone())
             i += 1
             continue
         }
@@ -237,14 +364,15 @@ priv fn parse(args: [str]) -> Option<Settings> {
     let .Some(p) = path else { return .None }
     let .Some(a) = seed else { return .None }
     let .Some(g) = games else { return .None }
-    .Some(Settings { path: p, seed: a, games: g, nodes, net })
+    .Some(Settings { path: p, seed: a, games: g, nodes, net, commit })
 }
 
 /// The `datagen` command. Returns 0 once the file has all its games and 2 if it cannot get there.
 pub fn command(args: [str]) -> u8 needs { std.sys.Stdio, std.sys.Clock, std.sys.Fs } {
     let .Some(o) = parse(args) else {
-        std.sys.Stdio.eprintln("usage: bloodchess datagen FILE --seed N --games N [--nodes N] [--net FILE]")
+        std.sys.Stdio.eprintln("usage: bloodchess datagen FILE --seed N --games N [--nodes N] [--net FILE] [--commit SHA]")
         std.sys.Stdio.eprintln("N games in all, at least $MIN_NODES nodes per move, $DEFAULT_NODES if not given")
+        std.sys.Stdio.eprintln("SHA is the full commit that this engine was built from, for the manifest")
         return 2
     }
     let problem = generate(o) catch { std.sys.IoError { kind, .. } => .Some("$kind") }
