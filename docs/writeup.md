@@ -114,7 +114,7 @@ Commit `7dac46b` of `main`. The project is still changing, and this is not a rel
 | `src/eval_report.blood` | The `eval-report` command: where the evaluation is most wrong (section 4.12) | Same report on every run |
 | `src/tuner.blood` | The `tune` command: fits the evaluation weights to game results (`docs/training.md`) | Only suggests weights |
 | `src/see.blood` | Whether a series of captures on one square wins enough | Stops once the answer is certain; tested against the full exchange |
-| `src/ordering.blood` | Which moves to try first: MVV-LVA with capture history, killers, countermoves, history, losing captures | Scores bounded by construction, so no overflow |
+| `src/ordering.blood` | Which moves to try first: MVV-LVA with capture history, killers, countermoves, history by whether the squares are attacked, losing captures | Scores bounded by construction, so no overflow |
 | `src/picker.blood` | Hands out moves best first, in stages: hinted move, good captures, killers and countermove, the rest. Quiet moves are generated only if the earlier ones fail | Tested to hand out every legal move exactly once |
 | `src/params.blood` | Every number of the search, move ordering, clock and evaluation terms that can be tuned (section 4.19) | One `Copy` struct, constant in normal builds |
 | `src/spsa.blood` | The `spsa` command: tunes those numbers by playing games (section 4.21) | Pure steps, so the tests need no games |
@@ -469,7 +469,7 @@ Sizes and alignments in bytes, from `std.mem.size_of` and `align_of` on x86-64 L
 | `stack.SearchStack` | 3,264 | 8 | 136 frames, inside `Searcher` |
 | A slot of `tt.Table` | 16 | 8 | Two `Atomic<u64>` (section 4.29). No `TTCluster`: a position has one slot, and four slots fill a line |
 | `tt.Table` | 32 | 8 | The slots are on the heap |
-| `ordering.Ordering` | 552 | 8 | 476 of it is a copy of `TuneParams`, which only a tuning build reads. Heap tables: counters 1,536, history 32,768, captures 18,432 |
+| `ordering.Ordering` | 552 | 8 | 476 of it is a copy of `TuneParams`, which only a tuning build reads. Heap tables: counters 1,536, history 131,072, captures 18,432 |
 | `search.Searcher` | 4,944 | 8 | One per search, with two copies of `TuneParams` |
 
 - **Padding:** Blood orders fields itself, so sorting them by hand saves nothing: `{ u8, u64, u8 }` takes 16 bytes, not the 24 of C.
@@ -1118,6 +1118,8 @@ One row per tested change, rejected ones included. All matches use `scripts/matc
 | 2027-01-01 | The same with moves generated in stages (BC-074), and longer searches (BC-080, retest for BC-172) | The same build without it (`afefbec`) | 100,000 nodes each | 2,474 | 749 / 952 / 773 | -3 ± 10 | Rejected | Seed 80100, chosen before the first game. The CPU time per node is the same (0.99, from 0.98 to 1.01). At depth 13 on the `bench` positions, before BC-074, 35% of 4,182 tries extended the move and 18% cut off, for 23% more nodes. Solves 258 of 300 tactical positions at 100,000 nodes, against 264 without it. Double and negative extensions and other margins were not tried, and nothing was tried with a net. The code, with tests for BC-139, is in commit `7d11f36`. |
 | 2027-01-01 | Continuation history, rewritten: quiet moves also rated by what the last two moves were, for ordering and for reductions (BC-082, retest for BC-172) | The same build without it (`4f961a2`) | 100,000 nodes, 105,000 for the old build | 8,250 | 2554 / 3205 / 2491 | +3 ± 5 | Rejected | Seed 82261, chosen before the first game. Anything from -2 to +8 Elo fits, less than the test asks for. 1.05 times the CPU time per node (0.99 to 1.07). `bench` goes from 210,088 to 219,617. The first move tried causes as many of the cutoffs as before (91.76%, 91.75% without it), so the ordering did not get better where it matters most. Stopped three times and continued with `--save`, as one test. Played before BC-125 and BC-074 were merged. Only one weight for the new tables was tried. The code is on branch `bc-082-continuation-history`. |
 | 2027-01-01 | Late move reductions added up in 1024ths of a ply and rounded once, instead of rounding the table and the history apart (BC-097) | The same build without it (`22269c4`) | 10,000 nodes each | 3,304 | 1158 / 969 / 1177 | -2 ± 9 | Rejected at 10,000 nodes | Seed 97. No longer match was played. In places it takes off one ply more from moves with a bad history, and one less from those with a good one. Median depth at 5,000 nodes stays 7, all 18 hidden mates are found, and `bench` goes from 189,549 to 196,135. About 1.03 times the CPU time per node (median of 20 alternating runs from 0.94 to 1.11). The depth itself stays whole: carrying the fraction on to the next ply was not tried. The code is in commit `38b3ba6`. |
+| 2027-01-01 | Quiet history kept apart by whether the enemy attacks the square a move starts on and the one it ends on (BC-098) | The same build without it (`098cd70`) | 10,000 nodes, 10,500 for the old build | 6,672 | 2386 / 1930 / 2356 | +2 ± 7 | Rejected at 10,000 nodes | Seed 98, limits and seed chosen before the first game. 1.045 times the CPU time per node (median of 30 alternating runs, the middle half from 1.032 to 1.066). `bench` goes from 189,549 to 180,273, and at depth 13 from 1,169,631 to 1,041,420, but the first move causes 92.2% of the cutoffs with and without it. Solves 262 of 300 tactical positions at 100,000 nodes, against 258. Only attacks by any piece were tried, not by less valuable ones, and not as a term added to the plain history. Accepted with longer searches, see the next row. |
+| 2027-01-01 | The same, with longer searches (BC-098) | The same build without it (`098cd70`) | 100,000 nodes, 105,000 for the old build | 496 | 188 / 181 / 127 | +43 ± 23 | Accepted | Seed 9800, chosen before the first game. The same two builds as in the row above. The match stopped early, so it overstates the gain. At 10,000 nodes the scores, split four ways, may be learned too slowly to help; that was not tested. Merged for this result, which is nearer to a real game. |
 
 #### Gains of the accepted changes
 
@@ -1127,9 +1129,9 @@ Each bar is one match from the table above: a change against the build without i
 %%{init: {"themeVariables": {"xyChart": {"plotColorPalette": "#4477aa"}}}}%%
 xychart-beta horizontal
     title "Elo of each change against the build without it (do not add up)"
-    x-axis ["1 Tapered tables", "2 Side to move", "3 Killers, history", "4 Mobility", "5 Losing captures", "6 Passed pawns", "7 PVS", "8 Isolated pawns", "9 Rook files", "10 Four prunings", "11 Check extensions", "12 Aspiration", "13 King distance", "14 Use of the clock", "15 More depth", "16 SEE, captures", "17 Table in QS"]
+    x-axis ["1 Tapered tables", "2 Side to move", "3 Killers, history", "4 Mobility", "5 Losing captures", "6 Passed pawns", "7 PVS", "8 Isolated pawns", "9 Rook files", "10 Four prunings", "11 Check extensions", "12 Aspiration", "13 King distance", "14 Use of the clock", "15 More depth", "16 SEE, captures", "17 Table in QS", "18 Attacked squares"]
     y-axis "Elo" 0 --> 320
-    bar [148, 40, 147, 35, 45, 19, 25, 15, 27, 315, 23, 39, 12, 30, 62, 57, 29]
+    bar [148, 40, 147, 35, 45, 19, 25, 15, 27, 315, 23, 39, 12, 30, 62, 57, 29, 43]
 ```
 
 | Bar | Change | Elo | Limit, new / old build |
@@ -1151,6 +1153,7 @@ xychart-beta horizontal
 | 15 | Several ideas for more depth (BC-144) | +62 ± 28 | 5,000 nodes |
 | 16 | Skipping moves that lose material, and capture history (BC-084, BC-082) | +57 ± 26 | 10,000 / 10,600 nodes |
 | 17 | Quiescence search uses the transposition table (BC-125), tested for no loss | +29 ± 21 | 40,000 / 41,600 nodes |
+| 18 | Quiet history by whether the squares are attacked (BC-098); +2 ± 7 at 10,000 nodes | +43 ± 23 | 100,000 / 105,000 nodes |
 
 - **What it shows:** which changes won clearly, and by roughly how much, each in its own match.
 - **What it does not show:** a rating, or a total. Every match had another opponent and often another limit, and a match that stops early overstates the gain, so the bars do not add up. The same change can also differ by limit: late move reductions alone gained 57 at 10,000 nodes and 101 at 100,000.
@@ -1209,6 +1212,7 @@ Solved positions with 100,000 nodes each (section 4.13).
 |---|---|---|---|---|
 | 2026-12-31 | `4f961a2` | 264 of 300 | 252 of 300 | The baseline. WAC is `tests/wacnew.epd` of Arasan, with corrected solutions, SHA-256 `9bfb7b42...` |
 | 2027-01-01 | `7dac46b` | 258 of 300 | 248 of 300 | The same WAC file. Fewer than the baseline on both suites, mostly because of BC-144 (see below). A match, not this, says which engine is stronger. |
+| 2027-01-01 | `8dcc509` | 262 of 300 | not measured | Quiet history by attacked squares (BC-098), against 258 for the build without it, `098cd70`. |
 
 #### What each part of BC-144 costs (BC-183)
 
