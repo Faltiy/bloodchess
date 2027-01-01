@@ -234,9 +234,37 @@ Dev PC: Ryzen 5 5600X (6 cores), RTX 3060 12 GB, 32 GB RAM, about 960 GB free di
 - **Training:** about 4 to 6 million positions per second, so the full default schedule of 4 billion positions should take 11 to 17 minutes (see [Training a net](#training-a-net)).
 - **Installed:** Rust 1.101.0 through rustup, and the NVIDIA CUDA Toolkit 13.3.
 
+## Tuning the classical evaluation
+
+```powershell
+.\bloodchess.exe tune games.vf
+```
+
+This fits the weights in `src/eval.blood` to the results of training games, known as Texel tuning (BC-112). It only suggests: it writes `games.vf.weights.txt`, with every weight before and after, and changes nothing in the engine. New weights are a functional change and must win a match, see section 4.10 of `docs/writeup.md`. Files from `datagen` can be joined into one, since a file is just games one after another.
+
+- **Positions** are those the trainer would keep, see [Checking a dataset](#checking-a-dataset).
+- **Split by game:** a fifth of the games are held back for validation and never fitted. The start position decides, so games from the same opening stay together, in any file and any order.
+- **`K`** turns a score into an expected result, `sigmoid(score * K / 400)`. It is solved first, for the lowest validation error with the engine's weights, and then stays.
+- **Regularization:** moving a weight to the end of its range adds 0.0001 to the error, and halfway a quarter of that. So a weight that few positions use stays where it is.
+- **Ranges:** 60 centipawns either way for piece values, 30 for squares and passed pawns, 15 for isolated pawns and rook files, 3 for mobility and king distance. Only squares may go below 0. The output marks weights at their limit.
+- **Log:** the mean squared error of both parts for every epoch. After 10 epochs without a lower validation error it warns and stops. The weights are always those of the epoch with the lowest one.
+
+The exit code is 0 if the weights fit the held-back games better, 1 if not, and 2 if it could not try. The validation games choose `K` and the epoch, so their error is slightly too kind.
+
+**Trial** on 2026-12-31, 3,000 games at 1,000 nodes per move (`--seed 162` and `--seed 112`, 1,500 each), in 2 s:
+
+| | Training | Validation |
+|---|---|---|
+| Games, positions | 2,458, 207,399 | 542, 43,693 |
+| Error with the engine's weights, `K` 2.0172 | 0.0893965 | 0.0928688 |
+| Best epoch, 48 | 0.0871197 | 0.0923141 |
+| Stopped at epoch 58 | 0.0871148 | 0.0923239 |
+
+With a tenth of the penalty the best validation error was 0.0925602, so the penalty stays. No match was played and no weight was changed.
+
 ## Why not something else
 
-- **Hand-tuning the classical evaluation (Texel, #63):** useful only if the net fails. The new terms in #55, #106, #107, #115 and #136 would mostly be replaced by net 1.
+- **Hand-tuning the classical evaluation (Texel, #63):** useful only if the net fails. The [tuner](#tuning-the-classical-evaluation) is ready for that. The new terms in #55, #106, #107, #115 and #136 would mostly be replaced by net 1.
 - **Stockfish's trainer (`nnue-pytorch`):** GPL-3.0, a 30 to 60 GB container, and built around far larger nets and datasets.
 - **AlphaZero-style learning with tree search:** needs far more games and GPU time than one PC has, and a different search.
 - **Public Stockfish or Lc0 data:** a faster start, but it breaks the own-data rule in #101.
