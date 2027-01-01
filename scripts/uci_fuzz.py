@@ -60,6 +60,7 @@ BAD_OPTIONS = [
     b"setoption name MultiPV", b"setoption name MultiPV value x", b"setoption name Ponder value true",
     b"setoption name BookFile", b"setoption name BookFile value", b"setoption name BookFile value <empty>",
     b"setoption name BookFile value no such file.bin", b"setoption name BookFile value .",
+    b"setoption name SyzygyPath", b"setoption name SyzygyPath value .;;no such folder", b"setoption name SyzygyPath value <empty>",
     b"setoption name BookFile value \xff\x00", b"setoption name BookFile value " + os.fsencode(os.path.abspath(__file__)),
 ]
 GARBAGE = [

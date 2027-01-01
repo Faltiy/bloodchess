@@ -32,6 +32,10 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
+### Stockfish: GPL-3.0-or-later
+
+`src/syzygy.blood`, `src/syzygy_file.blood` and `src/syzygy_index.blood` read Syzygy endgame tables, a format by Ronald de Man. They are our own code, but the layout of the files, the order in which positions are numbered, the two file signatures and the way captures are handled follow `src/syzygy/tbprobe.cpp` of [Stockfish](https://github.com/official-stockfish/Stockfish), Copyright (C) The Stockfish developers (see its `AUTHORS` file). Its license, version 3 or later of the GPL, allows use under version 3.
+
 ## Data in the source
 
 | What | Where | Source | Terms |
@@ -58,7 +62,7 @@ These are our own work, although such things are often copied:
 
 ## Programs we use but do not include
 
-- **Stockfish** (GPL-3.0): `scripts/diff_fuzz.py` runs a copy that you supply, as a separate program, and compares the output. No Stockfish code is used here.
+- **Stockfish** (GPL-3.0): `scripts/diff_fuzz.py` runs a copy that you supply, as a separate program, and compares the output. What `src/syzygy*.blood` owes to Stockfish is under [Code](#code).
 - **Opening books and endgame tables:** none are included.
 
 ## If you share built programs
