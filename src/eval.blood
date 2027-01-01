@@ -24,7 +24,7 @@ priv const TEMPO: i32 = params.DEFAULT.eval.tempo
 /// What each piece adds to the phase, which says how much of the middlegame is left: `MAX_PHASE`
 /// with all pieces on the board, 0 with only kings and pawns. Indexed by `Piece.index`.
 pub const PHASES: [i32; 12] = [0, 1, 1, 2, 4, 0, 0, 1, 1, 2, 4, 0]
-priv const MAX_PHASE: i32 = 24
+pub const MAX_PHASE: i32 = 24
 
 // Drawn as White sees the board, rank 8 first, so White's square `s` is entry `s ^ 56`
 // and Black's is entry `s`.
