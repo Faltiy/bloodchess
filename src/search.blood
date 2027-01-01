@@ -709,6 +709,8 @@ needs { std.sys.Clock, Control } {
         s.make(mut b, ply, m)
         let gives_check = b.in_check(b.side)
         let first = best == -score.INF
+        // How deep to look at the move if it is not reduced.
+        let full = depth - 1
         // With good ordering the first move is usually the best one, and to show that the others
         // are no better is quicker than to find out how good they are. Quiet moves far down the
         // list are not even searched to the full depth, unless that makes them look good.
@@ -731,7 +733,14 @@ needs { std.sys.Clock, Control } {
                 if v > low { s.stats.researched += 1 }
             }
             if less > 0 && v > low && !s.stopped {
-                v = -negamax(mut s, shared, mut b, depth - 1, ply + 1, -low - 1, -low, narrow_child(node), gives_check)
+                // How clearly it beat the best move says how much a closer look is worth.
+                if !at_root {
+                    if v > best + s.tune().lmr_deeper { full += 1 } else if v < best + s.tune().lmr_shallower { full -= 1 }
+                }
+                // Not if the reduced search was already that deep.
+                if full > depth - 1 - less {
+                    v = -negamax(mut s, shared, mut b, full, ply + 1, -low - 1, -low, narrow_child(node), gives_check)
+                }
             }
             v
         }
@@ -741,7 +750,7 @@ needs { std.sys.Clock, Control } {
                 s.rising = m
                 s.rising_score = value
             }
-            value = -negamax(mut s, shared, mut b, depth - 1, ply + 1, -beta, -low, Node.Pv, gives_check)
+            value = -negamax(mut s, shared, mut b, full, ply + 1, -beta, -low, Node.Pv, gives_check)
             if at_root && !s.stopped { s.rising = MOVE_NONE }
         }
         b.unmake_move(m)
