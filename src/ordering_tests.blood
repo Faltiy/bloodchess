@@ -23,15 +23,15 @@ test "moves are tried group by group" {
     let o = Ordering.new()
     let last = Move.new(Square.from_index(43), Square.from_index(35), FLAG_QUIET)
     let l = list(b, ["e1f1", "e1e2", "e1f2", "e1d1"])?
-    o.learn(b, l, 0, 3, last)
-    o.learn(b, l, 1, 3, MOVE_NONE)
-    o.learn(b, l, 2, 3, MOVE_NONE)
+    o.learn(b, l, 0, 3, last, threats(b))
+    o.learn(b, l, 1, 3, MOVE_NONE, threats(b))
+    o.learn(b, l, 2, 3, MOVE_NONE, threats(b))
     let killers = [l.at(2), l.at(1)]
     let order = list(b, [
         "d2h6", "a7b8q", "a7a8q", "e4d5", "c3d5", "d2d5", "e1f2", "e1e2", "e1f1", "d2e3", "e1d1", "a7b8n", "a7a8r",
     ])?
     // One bad result for the last quiet move.
-    adjust(mut o.history, history_slot(Color.White, order.at(10)), -10)
+    adjust(mut o.history, history_slot(Color.White, order.at(10), threats(b)), -10)
     let hint = order.at(0)
     let counter = o.counter(b, last)
     let before = std.i32.MAX
@@ -59,25 +59,25 @@ test "history rewards the cutoff and punishes the quiet moves before it" {
     let b = board.Board.from_fen("4k3/8/8/3p4/4P3/8/8/4K3 w - - 0 1")?
     let o = Ordering.new()
     let l = list(b, ["e4d5", "e1e2", "e1d1", "e1f1"])?
-    o.learn(b, l, 2, 3, MOVE_NONE)
+    o.learn(b, l, 2, 3, MOVE_NONE, threats(b))
     for (i, want) in [(0u64, 0i32), (1, -144), (2, 144), (3, 0)] {
-        assert o.history[history_slot(Color.White, l.at(i))] == want
+        assert o.history[history_slot(Color.White, l.at(i), threats(b))] == want
     }
-    assert o.history[history_slot(Color.Black, l.at(2))] == 0
+    assert o.history[history_slot(Color.Black, l.at(2), threats(b))] == 0
 }
 
 test "history never passes its limit" {
     let b = board.Board.startpos()
     let o = Ordering.new()
     let l = list(b, ["e2e4", "d2d4"])?
-    for _ in 0..2_000 { o.learn(b, l, 1, 127, MOVE_NONE) }
-    let good = o.history[history_slot(Color.White, l.at(1))]
-    let bad = o.history[history_slot(Color.White, l.at(0))]
+    for _ in 0..2_000 { o.learn(b, l, 1, 127, MOVE_NONE, threats(b)) }
+    let good = o.history[history_slot(Color.White, l.at(1), threats(b))]
+    let bad = o.history[history_slot(Color.White, l.at(0), threats(b))]
     assert good > MAX_HISTORY - 100 && good <= MAX_HISTORY && bad < 100 - MAX_HISTORY && bad >= -MAX_HISTORY
     assert MAX_HISTORY < COUNTER && -MAX_HISTORY > UNDERPROMOTION
     // One surprise is enough to start back.
-    o.learn(b, l, 0, 10, MOVE_NONE)
-    assert o.history[history_slot(Color.White, l.at(0))] > bad + 1_600
+    o.learn(b, l, 0, 10, MOVE_NONE, threats(b))
+    assert o.history[history_slot(Color.White, l.at(0), threats(b))] > bad + 1_600
 }
 
 test "a new search halves history, a new game drops everything" {
@@ -85,18 +85,18 @@ test "a new search halves history, a new game drops everything" {
     let o = Ordering.new()
     let l = list(b, ["e2e4"])?
     let last = Move.new(Square.from_index(52), Square.from_index(51), FLAG_QUIET)
-    o.learn(b, l, 0, 2, last)
+    o.learn(b, l, 0, 2, last, threats(b))
     let c = board.Board.from_fen("4k3/8/8/3Pp3/8/8/8/K3R3 w - e6 0 1")?
     let taken = list(c, ["d5e6", "e1e5"])?
-    o.learn(c, taken, 0, 2, MOVE_NONE)
+    o.learn(c, taken, 0, 2, MOVE_NONE, threats(c))
     o.new_search()
-    assert o.history[history_slot(Color.White, l.at(0))] == 32
+    assert o.history[history_slot(Color.White, l.at(0), threats(b))] == 32
     assert o.captures[capture_slot(c, taken.at(0))] == 32
     // En passant takes a pawn, though the square is empty.
     assert victim_of(c, taken.at(0)) == PieceType.Pawn && victim_of(c, taken.at(1)) == PieceType.Pawn
     assert o.counter(b, last) == l.at(0)
     o.clear()
-    assert o.counter(b, last).is_none() && o.history[history_slot(Color.White, l.at(0))] == 0
+    assert o.counter(b, last).is_none() && o.history[history_slot(Color.White, l.at(0), threats(b))] == 0
     assert o.captures[capture_slot(c, taken.at(0))] == 0
 }
 
@@ -110,13 +110,51 @@ test "captures learn from cutoffs, and a bad record can outweigh a better attack
     let queen = movegen.parse_uci(b, "d2d5")?
     assert rate_plain(o, b, pawn) > rate_plain(o, b, queen)
     let tried = list(b, ["e4d5", "d2d5", "e1f1"])?
-    for _ in 0..20 { o.learn(b, tried, 1, 10, MOVE_NONE) }
+    for _ in 0..20 { o.learn(b, tried, 1, 10, MOVE_NONE, threats(b)) }
     assert o.captures[capture_slot(b, pawn)] < 0 && o.captures[capture_slot(b, queen)] > 0
     assert rate_plain(o, b, pawn) < rate_plain(o, b, queen) && is_unproven(rate_plain(o, b, pawn))
     // A quiet move that cuts off still counts against captures.
     let before = rate_plain(o, b, queen)
-    o.learn(b, tried, 2, 10, MOVE_NONE)
+    o.learn(b, tried, 2, 10, MOVE_NONE, threats(b))
     assert rate_plain(o, b, queen) < before
     o.clear()
     assert o.captures[capture_slot(b, pawn)] == 0
+}
+
+test "threats are the squares that is_attacked names" (seed: u64) {
+    let random = zobrist.SplitMix64.new(seed)
+    for fen in [
+        "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1"
+        "r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1"
+        // Pawns on both edges, which must not reach around the board.
+        "4k3/p6p/8/P6P/p6p/8/P6P/4K3 b - - 0 1"
+    ] {
+        let b = board.Board.from_fen(fen)?
+        for _ in 0..60 {
+            let found = threats(b)
+            for i in 0..64u64 {
+                let s = Square.from_index(i)
+                assert bitboard.has(found, s) == b.is_attacked(s, b.side.flip())
+            }
+            let moves = MoveList.new()
+            movegen.legal(b, mut moves)
+            if moves.len() == 0 { break }
+            b.make_move(moves.at(random.next() % moves.len()))
+        }
+    }
+}
+
+test "history tells escaping an attack from walking into one" {
+    // The same knight move. The bishop attacks nothing, then f3, then d4.
+    let calm = board.Board.from_fen("4k2b/6p1/8/8/8/5N2/8/4K3 w - - 0 1")?
+    let escape = board.Board.from_fen("4k3/8/8/8/6b1/5N2/8/4K3 w - - 0 1")?
+    let blunder = board.Board.from_fen("4k3/8/8/8/8/4bN2/8/3K4 w - - 0 1")?
+    let m = movegen.parse_uci(calm, "f3d4")?
+    let o = Ordering.new()
+    o.learn(escape, list(escape, ["f3d4"])?, 0, 3, MOVE_NONE, threats(escape))
+    assert rate_plain(o, escape, m) == 144
+    assert rate_plain(o, calm, m) == 0 && rate_plain(o, blunder, m) == 0
+    o.learn(blunder, list(blunder, ["f3d4", "d1e1"])?, 1, 3, MOVE_NONE, threats(blunder))
+    assert rate_plain(o, blunder, m) == -144
+    assert rate_plain(o, calm, m) == 0 && rate_plain(o, escape, m) == 144
 }
