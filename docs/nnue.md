@@ -119,4 +119,6 @@ Keep `768 -> 128` until a net beats the classical evaluation (#168). Then go one
 3. **Threats,** if a profile leaves room for about 3.5 times as many changed columns as pieces alone. Train with the smaller weight limit, and compare with a net from the same data and recipe without threats.
 4. **Pawn pairs,** last. They change little per move, but the one separate measurement above is small.
 
+Two small layers after the first come between steps 2 and 3. The full order, with the data others needed, is in [training.md](training.md#after-width-512).
+
 Steps 2 to 4 need more data than step 1, because they have many times as many input weights to learn.
