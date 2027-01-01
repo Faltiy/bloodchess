@@ -1,3 +1,6 @@
+// Copyright (C) 2026 Faltiy
+// SPDX-License-Identifier: GPL-3.0-only
+
 // Static evaluation: material, a bonus for where each piece stands, mobility, pawns and rook files,
 // each with one value for the middlegame and one for the endgame, and how far the kings are from
 // passed pawns in the endgame. Material and bonuses are Ronald

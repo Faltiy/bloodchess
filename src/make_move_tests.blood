@@ -1,3 +1,6 @@
+// Copyright (C) 2026 Faltiy
+// SPDX-License-Identifier: GPL-3.0-only
+
 namespace board
 
 /// Plays `m` on `fen` and checks the result, the hash, and that undoing restores everything.

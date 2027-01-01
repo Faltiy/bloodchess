@@ -1,5 +1,9 @@
+# Copyright (C) 2026 Faltiy
+# SPDX-License-Identifier: GPL-3.0-only
+
 # Runs the full verification gate: check, lint, test and build, all at once, and then
-# compares the node count of `bloodchess bench` with bench.txt.
+# compares the node count of `bloodchess bench` with bench.txt. It also runs
+# scripts/check_repo.blood, which keeps new code in Blood and under the license.
 # Usage: powershell -ExecutionPolicy Bypass -File scripts/verify.ps1 [-Slow]
 # Tests tagged `slow` run only with -Slow, which optimizes the tests: deep perft needs it.
 # If a step fails, the logs are kept, and the last line says where.
@@ -73,6 +77,15 @@ try {
         Get-Content $step.Out, $step.Err | Write-Host
         if ($code -ne 0) { $failed += $step.Name }
     }
+    Push-Location $root
+    try {
+        # New files count before they are added, so that the gate finds what CI would.
+        $files = & git ls-files --cached --others --exclude-standard
+        $files | & blood run scripts/check_repo.blood
+        $code = $LASTEXITCODE
+    } finally { Pop-Location }
+    Write-Host "`n== scripts/check_repo.blood (exit $code)"
+    if ($code -ne 0) { $failed += 'check_repo' }
     if ($failed -notcontains 'build') {
         $want = (Get-Content (Join-Path $root 'bench.txt') -TotalCount 1).Trim()
         $report = & (Join-Path $root 'bloodchess.exe') bench

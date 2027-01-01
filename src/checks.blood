@@ -1,3 +1,6 @@
+// Copyright (C) 2026 Faltiy
+// SPDX-License-Identifier: GPL-3.0-only
+
 // Which quiet moves give check, told without making them. The search uses it to keep quiet
 // checks when it skips the other quiet moves.
 

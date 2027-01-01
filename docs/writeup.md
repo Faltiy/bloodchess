@@ -1,10 +1,10 @@
 # bloodchess — Project Writeup
 
 > **Status:** Milestone 2 — playable over UCI  
-> **Repository:** `Faltiy/bloodchess` (private)  
+> **Repository:** `Faltiy/bloodchess` (public)  
 > **Target Language:** [Blood](https://github.com/anomalyco/blood) (`v0.0.27`, pre-alpha)  
 > **Primary Target:** Native Windows `x86_64-pc-windows-msvc` (with WSL2 Linux as fallback)  
-> **License:** MIT  
+> **License:** GPL-3.0-only  
 > **Last Updated:** 2026-12-30
 
 ---
@@ -96,6 +96,7 @@ flowchart LR
 | `src/uci.blood` | UCI commands, options, output and time per move | `needs { std.sys.Stdio, std.sys.Clock, std.sys.Fs }` |
 | `src/link.blood` | Reads stdin on a second task, so commands are heard during a search | `scope` / `fork`, `std.sync.Channel` |
 | `src/main.blood` | Entry point. `provide { std.sys.Host }` is allowed only in roots (`main` and tests) and is lazy | `pub fn main() -> u8` |
+| `scripts/check_repo.blood` | Fails on new code that is not Blood and on missing license headers | A `std`-only script; reads the file list from stdin |
 | `trainer/` | Trains the nets with bullet, in Rust. Not part of the engine, see `docs/training.md` | — |
 | `src/*_tests.blood` | Perft suite, FEN round-trip tests, property tests, zero-alloc `@budget` tests, mocked UCI tests | `provide { ... }`, property shrinking |
 

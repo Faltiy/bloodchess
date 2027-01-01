@@ -1,3 +1,6 @@
+// Copyright (C) 2026 Faltiy
+// SPDX-License-Identifier: GPL-3.0-only
+
 // Keeping up with the GUI while a search runs.
 //
 // Reading stdin blocks, so a second task does it and puts each line in a queue. The main task

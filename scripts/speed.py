@@ -1,3 +1,6 @@
+# Copyright (C) 2026 Faltiy
+# SPDX-License-Identifier: GPL-3.0-only
+
 """Compares the speed of two engines that search the same tree.
 
     python scripts/speed.py NEW.exe OLD.exe [--depth 9] [--runs 15] [--core N]

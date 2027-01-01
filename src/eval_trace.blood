@@ -1,3 +1,6 @@
+// Copyright (C) 2026 Faltiy
+// SPDX-License-Identifier: GPL-3.0-only
+
 // Shows how `evaluate` reaches its score, term by term. The search never comes here, so this
 // costs it nothing. A new term in `eval.blood` needs a row in `trace`; until it has one, the
 // test that compares the two scores fails.

@@ -1,3 +1,6 @@
+// Copyright (C) 2026 Faltiy
+// SPDX-License-Identifier: GPL-3.0-only
+
 // Keeping a net's first layer up to date while the search makes and undoes moves.
 //
 // A move changes at most four of the net's 768 inputs, so the sums of the next position follow

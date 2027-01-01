@@ -1,3 +1,6 @@
+# Copyright (C) 2026 Faltiy
+# SPDX-License-Identifier: GPL-3.0-only
+
 """Tests scripts/analyze_pgn.py on awkward PGN and on random games.
 
     python scripts/analyze_pgn_test.py [ENGINE]

@@ -1,0 +1,123 @@
+// Copyright (C) 2026 Faltiy
+// SPDX-License-Identifier: GPL-3.0-only
+
+// Keeps the repository in Blood and under its license. Run it from the top folder:
+//
+//     git ls-files | blood run scripts/check_repo.blood
+//
+// It fails if a tracked file is neither Blood, documentation nor in a list below, if a source file
+// does not start with the license header, or if LICENSE is not the GPL, version 3.
+// Self-contained, because a script cannot use the package.
+namespace check_repo
+
+/// Code in other languages from before the rule. Do not add to this list: write new code in Blood.
+/// When a file is ported or deleted, take it out.
+priv const OLD_CODE: [str; 12] = [
+    "scripts/analyze_pgn.py",
+    "scripts/analyze_pgn_test.py",
+    "scripts/datagen.ps1",
+    "scripts/diff_fuzz.py",
+    "scripts/match.py",
+    "scripts/net_check.py",
+    "scripts/shutdown_test.py",
+    "scripts/speed.py",
+    "scripts/uci_fuzz.py",
+    "scripts/verify.ps1",
+    "trainer/src/bin/reference.rs",
+    "trainer/src/main.rs",
+]
+
+/// Files that are not code, except for the few lines of shell in the workflow.
+priv const NOT_CODE: [str; 9] = [
+    ".github/workflows/verify.yml",
+    ".gitignore",
+    "LICENSE",
+    "bench.txt",
+    "blood-lint.json",
+    "trainer/Cargo.lock",
+    "trainer/Cargo.toml",
+    "trainer/rust-toolchain.toml",
+    "trainer/rustfmt.toml",
+]
+
+priv const LICENSE_LINE: str = "SPDX-License-Identifier: GPL-3.0-only"
+
+priv fn listed(names: [str], path: str) -> bool {
+    for name in names { if name == path { return true } }
+    false
+}
+
+priv fn is_source(path: str) -> bool { path.ends_with(".blood") || listed(OLD_CODE, path) }
+
+/// A file that has no business here, or `None`.
+priv fn misplaced(path: str) -> Option<str> {
+    if is_source(path) || listed(NOT_CODE, path) { return .None }
+    if path.ends_with(".md") && !path.starts_with("src/") { return .None }
+    .Some("$path: not Blood. Write code in Blood; list a file that is not code in scripts/check_repo.blood")
+}
+
+/// Whether one of the first two lines is the license line.
+priv fn has_header(text: str) -> bool {
+    let n: u64 = 0
+    for line in text.lines() {
+        if n == 2 { break }
+        if line.trim().ends_with(LICENSE_LINE) { return true }
+        n += 1
+    }
+    false
+}
+
+priv fn is_gpl3(text: str) -> bool {
+    text.trim().starts_with("GNU GENERAL PUBLIC LICENSE") && text.contains("Version 3, 29 June 2007")
+        && text.contains("END OF TERMS AND CONDITIONS")
+}
+
+/// Everything wrong with the files in `listing`, one path per line.
+priv fn problems(listing: str) -> Vec<str> needs { std.sys.Fs } {
+    let found: Vec<str> = []
+    let paths: Vec<str> = []
+    for line in listing.lines() {
+        let path = line.trim()
+        if !path.is_empty() { paths.push(path) }
+    }
+    if !paths.contains("LICENSE") { found.push("LICENSE: missing from the list of files") }
+    for path in OLD_CODE {
+        if !paths.contains(path) { found.push("$path: gone, so take it out of OLD_CODE") }
+    }
+    for path in paths {
+        if misplaced(path) is .Some(why) { found.push(why) }
+        if !is_source(path) && path != "LICENSE" { continue }
+        let text = std.sys.Fs.read_text(path) catch {
+            std.sys.IoError { .. } | std.Malformed { .. } => {
+                found.push("$path: cannot be read")
+                continue
+            }
+        }
+        if path == "LICENSE" {
+            if !is_gpl3(text) { found.push("LICENSE: not the GNU GPL, version 3") }
+        } else if !has_header(text) {
+            found.push("$path: must start with `$LICENSE_LINE` in a comment")
+        }
+    }
+    found
+}
+
+priv fn stdin_text() -> str needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
+    let buf = std.bytes.Bytes.new()
+    while std.sys.Stdio.read_in(mut buf)? > 0 {}
+    buf.to_str()?
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let listing = stdin_text() catch {
+            std.sys.IoError { .. } | std.Malformed { .. } => {
+                std.sys.Stdio.eprintln("check_repo: cannot read the list of files")
+                return 1
+            }
+        }
+        let found = problems(listing)
+        for why in found { std.sys.Stdio.eprintln(why) }
+        if found.is_empty() { 0 } else { 1 }
+    }
+}

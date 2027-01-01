@@ -1,3 +1,6 @@
+# Copyright (C) 2026 Faltiy
+# SPDX-License-Identifier: GPL-3.0-only
+
 """Sends the built engine random, hostile UCI input and checks that it copes.
 
 Usage: python scripts/uci_fuzz.py [engine] [--scenarios 1000] [--seed 0] [--jobs 4] [--timeout 2]

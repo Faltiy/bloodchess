@@ -1,3 +1,6 @@
+// Copyright (C) 2026 Faltiy
+// SPDX-License-Identifier: GPL-3.0-only
+
 // Training games in viriformat, the file format the bullet trainer reads. The specification is
 // https://github.com/cosmobobak/viriformat.
 //

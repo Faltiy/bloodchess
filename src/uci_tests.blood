@@ -1,3 +1,6 @@
+// Copyright (C) 2026 Faltiy
+// SPDX-License-Identifier: GPL-3.0-only
+
 namespace uci
 
 /// Hands stdin over one byte per read, the worst a pipe can do.

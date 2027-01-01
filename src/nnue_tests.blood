@@ -1,3 +1,6 @@
+// Copyright (C) 2026 Faltiy
+// SPDX-License-Identifier: GPL-3.0-only
+
 namespace nnue
 
 /// What bullet would save: weights 0, 1, -2, 3, -4 and so on up to 101, again and again, then its

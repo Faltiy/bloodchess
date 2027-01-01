@@ -1,6 +1,6 @@
 # Third-party notices
 
-bloodchess is released under the MIT License, see [LICENSE](LICENSE). This file lists everything in the repository that comes from somewhere else, and what its license asks for. Add an entry in the same commit as anything new.
+bloodchess is released under the GNU General Public License, version 3 only, see [LICENSE](LICENSE). This file lists everything in the repository that comes from somewhere else, and what its license asks for. Add an entry in the same commit as anything new.
 
 ## Code
 
@@ -37,8 +37,9 @@ SOFTWARE.
 | What | Where | Source | Terms |
 |---|---|---|---|
 | PeSTO material values and piece-square tables | `src/eval.blood` | Ronald Friederich (RofChade), from the [Chess Programming Wiki](https://www.chessprogramming.org/PeSTO%27s_Evaluation_Function) | No license is stated for the tables. We use only the numbers, with credit, and none of the page's code. The wiki's own text is CC BY-SA 3.0 |
-| The 781 Polyglot keys | `src/polyglot_keys.blood` | The [description of the book format](http://hgm.nubati.net/book_format.html) | The page says that anyone may implement the format, including in closed source. The keys first appeared in Polyglot, which is GPL; the page's author holds that a table of random numbers cannot be under copyright. Every program that reads these books needs the same numbers. We use no code from Polyglot |
+| The 781 Polyglot keys | `src/polyglot_keys.blood` | The [description of the book format](http://hgm.nubati.net/book_format.html) | The page says that anyone may implement the format, including in closed source. The keys first appeared in Polyglot, which is GPL too; the page's author holds that a table of random numbers cannot be under copyright. Every program that reads these books needs the same numbers. We use no code from Polyglot |
 | Perft positions and counts | `src/movegen_tests.blood` and other tests | [Chess Programming Wiki](https://www.chessprogramming.org/Perft_Results) | Facts about chess positions. The wiki's text is CC BY-SA 3.0 |
+| Three positions from "Win at Chess" (`WAC.001` to `WAC.003`) | `src/epd_tests.blood` | The WAC test suite, from Fred Reinfeld's book | No license is stated. Facts about chess positions |
 
 These are our own work, although such things are often copied:
 
@@ -57,9 +58,10 @@ These are our own work, although such things are often copied:
 **The engine, `bloodchess.exe`.** It contains parts of the [Blood](https://github.com/anomalyco/blood) standard library (MIT, Copyright (c) 2026 Anomaly), some of which come from other projects. Put these files next to the program in every release:
 
 - our `LICENSE` and `THIRD_PARTY_NOTICES.md`
+- the full source of that version, or a link to it on the same page, as the GPL requires
 - `LICENSE`, `THIRD-PARTY-NOTICES.md` and `UNICODE-LICENSE.txt` from the folder of the Blood version that built it. Rename the first, so that it does not replace ours.
 
-**The trainer: do not share built copies.** Our source in `trainer/` is MIT, but bullet always builds in two crates with stricter licenses:
+**The trainer: do not share built copies.** Our source in `trainer/` is GPL-3.0-only, but bullet always builds in two crates with copyleft licenses of their own:
 
 | Crate | License |
 |---|---|

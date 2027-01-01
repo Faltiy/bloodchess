@@ -1,3 +1,6 @@
+# Copyright (C) 2026 Faltiy
+# SPDX-License-Identifier: GPL-3.0-only
+
 # Makes training data with several copies of `bloodchess datagen`, each with its own seed and file.
 # Usage: powershell -ExecutionPolicy Bypass -File scripts/datagen.ps1 FOLDER -GamesPerFile N
 #            [-Seed N] [-Processes N] [-Nodes N] [-Engine PATH] [-NoteSeconds N]

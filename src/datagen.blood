@@ -1,3 +1,6 @@
+// Copyright (C) 2026 Faltiy
+// SPDX-License-Identifier: GPL-3.0-only
+
 // Makes training data: the engine plays itself and writes every game to a file.
 //
 // Game `n` of a file depends only on the seed, `n`, the node limit and the engine. So a run that

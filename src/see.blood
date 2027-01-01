@@ -1,3 +1,6 @@
+// Copyright (C) 2026 Faltiy
+// SPDX-License-Identifier: GPL-3.0-only
+
 // Static exchange evaluation: what a move wins or loses if both sides then keep capturing on
 // its target square, each with its least valuable piece and only for as long as it pays.
 

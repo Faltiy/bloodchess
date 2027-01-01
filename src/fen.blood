@@ -1,3 +1,6 @@
+// Copyright (C) 2026 Faltiy
+// SPDX-License-Identifier: GPL-3.0-only
+
 // FEN text to `Board` and back. Input comes from GUIs and test files, so every mistake is a
 // `FenError` and nothing traps.
 

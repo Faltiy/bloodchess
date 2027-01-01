@@ -1,3 +1,6 @@
+// Copyright (C) 2026 Faltiy
+// SPDX-License-Identifier: GPL-3.0-only
+
 // Core value types: colors, pieces, squares, castling rights and packed moves.
 //
 // Squares use the little-endian rank-file mapping: A1 = 0, B1 = 1, H1 = 7, A8 = 56, H8 = 63.
