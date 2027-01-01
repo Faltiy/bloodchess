@@ -3,8 +3,8 @@
 
 // Static evaluation: material, a bonus for where each piece stands, mobility, pawns and rook files,
 // each with one value for the middlegame and one for the endgame, and how far the kings are from
-// passed pawns in the endgame. Material and bonuses are Ronald
-// Friederich's PeSTO tables, https://www.chessprogramming.org/PeSTO%27s_Evaluation_Function.
+// passed pawns in the endgame. Against a bare king, also how near it is to being mated. Material
+// and bonuses are Ronald Friederich's PeSTO tables, https://www.chessprogramming.org/PeSTO%27s_Evaluation_Function.
 //
 // Every term here must pass the rules in section 4.5 of docs/writeup.md.
 
@@ -336,6 +336,47 @@ priv fn king_race(b: board.Board, color: Color, passed: u64) -> i32 {
     eg
 }
 
+/// What driving a bare king to where it can be mated counts.
+priv const MATE_EDGE: i32 = params.DEFAULT.eval.mate_edge
+priv const MATE_CORNER: i32 = params.DEFAULT.eval.mate_corner
+priv const MATE_CLOSE: i32 = params.DEFAULT.eval.mate_close
+priv const NET_MATE_BONUS: i32 = params.DEFAULT.eval.net_mate_bonus
+
+/// For White, and negative if Black is winning: how far a bare king has been driven towards a place
+/// where it can be mated. 0 if neither king is bare or the pieces cannot force mate. Otherwise the
+/// winning side never gets less than 0, so that taking the last piece always pays.
+priv fn mating_drive(b: board.Board) -> i32 {
+    if b.color_mask(Color.Black).clear_lowest() == 0 { return drive_by(b, Color.White) ?? 0 }
+    if b.color_mask(Color.White).clear_lowest() == 0 { return -(drive_by(b, Color.Black) ?? 0) }
+    0
+}
+
+/// `mating_drive` for `strong`, when the other side has only its king, or `None` if it cannot
+/// force mate.
+priv fn drive_by(b: board.Board, strong: Color) -> Option<i32> {
+    let bishops = b.pieces_of(strong, PieceType.Bishop)
+    let dark = bishops & bitboard.DARK_SQUARES != 0
+    let light = bishops & bitboard.LIGHT_SQUARES != 0
+    let king = b.king_square(strong.flip())
+    let ours = b.king_square(strong)
+    let file = king.file().to_i32()
+    let rank = king.rank().to_i32()
+    let heavy = b.pieces_of(strong, PieceType.Rook) | b.pieces_of(strong, PieceType.Queen)
+    let driven = if heavy != 0 || dark && light {
+        // 0 on the four squares in the center and 6 in a corner.
+        let from_center = std.num.max(3 - file, file - 4) + std.num.max(3 - rank, rank - 4)
+        MATE_EDGE * from_center
+    } else if bishops != 0 && b.pieces_of(strong, PieceType.Knight) != 0 {
+        // 7 in the corners of the bishop's color, a1 and h8 if it is dark, and 0 in the others.
+        MATE_CORNER * (7 - rank - (if dark { file } else { 7 - file })).abs()
+    } else {
+        return .None
+    }
+    let files = (file - ours.file().to_i32()).abs()
+    let ranks = (rank - ours.rank().to_i32()).abs()
+    .Some(driven + MATE_CLOSE * (7 - std.num.max(files, ranks)))
+}
+
 /// The score without mobility, from the side to move's point of view, and the phase.
 priv fn piece_score(b: board.Board) -> (i32, i32) {
     let mg = b.mg
@@ -354,7 +395,7 @@ priv fn piece_score(b: board.Board) -> (i32, i32) {
     mg += MG_ISOLATED * isolated + MG_OPEN * open + MG_HALF_OPEN * half_open
     eg += EG_ISOLATED * isolated + EG_OPEN * open + EG_HALF_OPEN * half_open
     eg += king_race(b, Color.White, white_passed) - king_race(b, Color.Black, black_passed)
-    let white = taper(mg, eg, b.phase)
+    let white = taper(mg, eg, b.phase) + mating_drive(b)
     (TEMPO + (if b.side == Color.White { white } else { -white }), b.phase)
 }
 
@@ -365,13 +406,28 @@ priv fn mobility_score(b: board.Board, phase: i32) -> i32 {
     std.num.clamp(taper(our_mg - their_mg, our_eg - their_eg, phase), -MAX_MOBILITY, MAX_MOBILITY)
 }
 
+/// The raw score to use in place of a net's when a bare king can be mated, or `None` in any other
+/// position. A net may have seen few such endings in training, and its noise can hide `mating_drive`.
+pub fn bare_king_score(b: board.Board) -> Option<i32> {
+    let strong = if b.color_mask(Color.Black).clear_lowest() == 0 {
+        Color.White
+    } else if b.color_mask(Color.White).clear_lowest() == 0 {
+        Color.Black
+    } else {
+        return .None
+    }
+    if drive_by(b, strong).is_none() { return .None }
+    let (pieces, phase) = piece_score(b)
+    .Some(pieces + mobility_score(b, phase) + (if b.side == strong { NET_MATE_BONUS } else { -NET_MATE_BONUS }))
+}
+
 /// Turns the raw score of the pieces into the one the search uses. Everything that changes a
 /// score without looking at the board belongs here, and the limit stays last. Only a raw score
 /// may ever be kept in the transposition table: the rest differs when the position comes back.
 ///
 /// A higher raw score must never give a lower result, because `evaluate_within` adjusts bounds.
 /// If the 50-move clock is ever used here, stop it at 100: FENs may claim far more.
-pub fn adjust(raw: i32) -> i32 { std.num.clamp(raw, -score.MATE_BOUND, score.MATE_BOUND) }
+pub fn adjust(raw: i32) -> i32 { std.num.clamp(raw, -score.PROVEN_BOUND, score.PROVEN_BOUND) }
 
 /// Centipawns from the side to move's point of view: positive means it stands better. Never a
 /// mate score.

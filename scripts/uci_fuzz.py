@@ -48,6 +48,8 @@ BAD_POSITIONS = [
     b"position fen rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 99999999999999999999 1",
 ]
 BAD_OPTIONS = [
+    b"setoption name Threads value 0", b"setoption name Threads value 1", b"setoption name Threads value 2",
+    b"setoption name Threads value x", b"setoption name Threads",
     b"setoption", b"setoption name", b"setoption name value", b"setoption value 3", b"setoption name Hash",
     b"setoption name Hash value", b"setoption name Hash value x", b"setoption name Hash value -5",
     b"setoption name Hash value 0", b"setoption name Hash value 1", b"setoption name Hash value 1 2",
@@ -60,6 +62,7 @@ BAD_OPTIONS = [
     b"setoption name MultiPV", b"setoption name MultiPV value x", b"setoption name Ponder value true",
     b"setoption name BookFile", b"setoption name BookFile value", b"setoption name BookFile value <empty>",
     b"setoption name BookFile value no such file.bin", b"setoption name BookFile value .",
+    b"setoption name SyzygyPath", b"setoption name SyzygyPath value .;;no such folder", b"setoption name SyzygyPath value <empty>",
     b"setoption name BookFile value \xff\x00", b"setoption name BookFile value " + os.fsencode(os.path.abspath(__file__)),
 ]
 GARBAGE = [
@@ -462,6 +465,9 @@ class Scenario:
 
     def run(self):
         try:
+            # Half of the runs start with two threads. More would only slow a small machine down.
+            if self.rng.random() < 0.5:
+                self.send(b"setoption name Threads value 2")
             for _ in range(self.rng.randint(2, 5)):
                 self.rng.choice(self.CASES)(self)
                 self.settle()

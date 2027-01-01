@@ -1,0 +1,167 @@
+// Copyright (C) 2026 Faltiy
+// SPDX-License-Identifier: GPL-3.0-only
+
+// Builds the engine to give to others and checks it. Run it from the top folder of a clean checkout:
+//
+//     blood run scripts/build_release.blood
+//
+// It fills `target/release` with everything to put next to each other on a release page: the engine,
+// named by version and platform, the license files, and `SHA256SUMS.txt`, which is written last and
+// only if every check passed. It publishes nothing. The same commit gives the same file again, see
+// section 5 of `docs/writeup.md`.
+// Self-contained, because a script cannot use the package.
+namespace build_release
+
+/// The one place for the flags of a release. Keep them like those of the gate and CI.
+priv const FLAGS: [str; 4] = ["--opt", "3", "--lto", "full"]
+/// Another compiler makes another file.
+priv const BLOOD: str = "blood 0.0.28 "
+priv const OUT: str = "target/release"
+/// What `perft 6` counts from the starting position, from the Chess Programming Wiki.
+priv const PERFT_6: str = "119060324"
+
+/// Why there is no release.
+priv struct Refused { why: str }
+
+/// Runs a program to its end, with `input` to read.
+priv fn finished(program: str, args: [str], input: str) -> std.sys.Output
+needs { std.sys.Process } fails { std.sys.IoError } {
+    let cmd = std.sys.command(program)
+    for a in args { std.sys.arg(mut cmd, a) }
+    let options = std.sys.SpawnOptions { stdin: .Pipe, stdout: .Capture, stderr: .Inherit, own_group: false, reset_sigpipe: false, detached: false }
+    let child = std.sys.spawn_io(cmd, options)?
+    // A program that ends early shows by its status or by what it printed.
+    child.write_all(std.bytes.of_str(input)) catch { std.sys.IoError { .. } => {} }
+    child.close_stdin()
+    std.sys.IoChild.close(move child)?
+}
+
+/// What a program prints, given `input`. Fails unless it ends with status 0.
+priv fn output(program: str, args: [str], input: str = "") -> str
+needs { std.sys.Process } fails { Refused } {
+    let done = finished(program, args, input) catch {
+        std.sys.IoError { .. } => { fail Refused { why: "cannot run $program" } }
+    }
+    match done.status {
+        .Code { code } if code == 0 => done.stdout.clone()
+        _ => { fail Refused { why: "$program failed" } }
+    }
+}
+
+/// The rest of the first line of `text` that starts with `start`, or an empty string.
+priv fn after(text: str, start: str) -> str {
+    for line in text.lines() {
+        if line.starts_with(start) { return line[start.len()..].trim().clone() }
+    }
+    ""
+}
+
+/// Says what was checked, or refuses the release.
+priv fn expect(what: str, got: str, want: str) needs { std.sys.Stdio } fails { Refused } {
+    if got != want { fail Refused { why: "$what gives '$got' instead of '$want'" } }
+    std.sys.Stdio.eprintln("  $what: $got")
+}
+
+/// The system and processor that Blood builds for when nothing else is asked for.
+priv fn platform() -> str {
+    let os = match std.os.target() {
+        .Linux => "linux"
+        .MacOs => "macos"
+        .Windows => "windows"
+        .Wasm => "wasm"
+    }
+    match std.os.host_cpu() {
+        // Needs AVX2, which Blood uses by default.
+        .X86_64 => "$os-x86_64-v3"
+        .Aarch64 => "$os-arm64"
+    }
+}
+
+/// The folder with Blood's license files: that of the program, or the one above on Windows.
+priv fn blood_home() -> str needs { std.sys.Env, std.sys.Fs } fails { Refused, std.sys.IoError } {
+    let .Some(found) = std.sys.which("blood", .BinaryOnly) else { fail Refused { why: "blood is not on the path" } }
+    let at = std.sys.Fs.resolve(found)?
+    // `std.path` knows only this separator, and Windows takes it too.
+    if std.os.windows() { at = at.replace("\\", "/") }
+    for _ in 0..2 {
+        at = std.path.parent(at) catch { std.NotFound { .. } => break }
+        if std.sys.Fs.exists(std.path.join(at, "THIRD-PARTY-NOTICES.md"))? { return at }
+    }
+    fail Refused { why: "no THIRD-PARTY-NOTICES.md beside $found, and a release must include Blood's" }
+}
+
+priv fn run() needs { std.sys.Process, std.sys.Stdio, std.sys.Fs, std.sys.Env }
+fails { Refused, std.sys.IoError, std.Malformed } {
+    // The file must come from the commit alone.
+    if output("git", ["status", "--porcelain"])? != "" {
+        fail Refused { why: "there are changes that are not committed, see `git status`" }
+    }
+    if std.sys.Env.var_non_empty("BLOOD_CPU") is .Some(cpu) {
+        fail Refused { why: "BLOOD_CPU is $cpu. Unset it, so that the file runs where its name says" }
+    }
+    let compiler = output("blood", ["--version"])?
+    if !compiler.starts_with(BLOOD) { fail Refused { why: "needs ${BLOOD.trim()}, not ${compiler.trim()}" } }
+    let home = blood_home()?
+    let commit = output("git", ["rev-parse", "HEAD"])?.trim().clone()
+
+    // An old file must not pass for a new one.
+    if std.sys.Fs.exists(OUT)? { std.sys.Fs.remove_tree(OUT)? }
+    std.sys.Fs.make_dir_all(OUT)?
+
+    std.sys.Stdio.eprintln("building $commit")
+    let built = "$OUT/engine${std.os.EXE_SUFFIX}"
+    let args: Vec<str> = ["build", "main"]
+    for f in FLAGS { args.push(f.clone()) }
+    args.push("-o")
+    args.push(built.clone())
+    let _ = output("blood", args)?
+
+    let version = output(built, ["--version"])?.trim().clone()
+    let name = "${version.replace(" ", "-")}-${platform()}${std.os.EXE_SUFFIX}"
+    let engine = "$OUT/$name"
+    std.sys.Fs.rename(built, engine)?
+
+    std.sys.Stdio.eprintln("checking $name")
+    let hello = output(engine, [], "uci\nquit\n")?
+    expect("uci, id name", after(hello, "id name "), version)?
+    if !hello.lines().any({ line => line.trim() == "uciok" }) { fail Refused { why: "uci gives no uciok" } }
+    expect("perft 6", after(output(engine, [], "position startpos\nperft 6\nquit\n")?, "Nodes: "), PERFT_6)?
+    let bench = after(output(engine, ["bench"])?, "Nodes searched  : ")
+    expect("bench", bench, std.sys.Fs.read_text("bench.txt")?.trim())?
+
+    for (from, to) in [
+        ("LICENSE", "LICENSE")
+        ("THIRD_PARTY_NOTICES.md", "THIRD_PARTY_NOTICES.md")
+        (std.path.join(home, "LICENSE"), "BLOOD-LICENSE")
+        (std.path.join(home, "THIRD-PARTY-NOTICES.md"), "BLOOD-THIRD-PARTY-NOTICES.md")
+        (std.path.join(home, "UNICODE-LICENSE.txt"), "UNICODE-LICENSE.txt")
+    ] { let _ = std.sys.Fs.copy_file(from, "$OUT/$to")? }
+
+    let digest: [u8; 32] = [0; 32]
+    std.crypto.sha256_into(std.sys.Fs.read(engine)?, mut digest)
+    let sum = ""
+    std.enc.push_hex(mut sum, digest, 32)
+    // The format that `sha256sum -c` reads.
+    std.sys.Fs.write_atomic("$OUT/SHA256SUMS.txt", std.bytes.of_str("$sum  $name\n"))?
+    std.sys.Stdio.eprintln("  sha256: $sum\nready in $OUT. Link to the source of $commit beside it.")
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        run() catch {
+            Refused { why } => {
+                std.sys.Stdio.eprintln("build_release: $why")
+                return 1
+            }
+            std.sys.IoError { path, .. } => {
+                std.sys.Stdio.eprintln("build_release: cannot read or write $path")
+                return 1
+            }
+            std.Malformed { .. } => {
+                std.sys.Stdio.eprintln("build_release: bench.txt is not valid text")
+                return 1
+            }
+        }
+        0
+    }
+}

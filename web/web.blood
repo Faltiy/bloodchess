@@ -1,0 +1,62 @@
+// Copyright (C) 2026 Faltiy
+// SPDX-License-Identifier: GPL-3.0-only
+
+// The engine as a WebAssembly module. The worker in `board.html` calls `engine_new` once and then
+// `engine_line` for each UCI command. A call returns when the command is done, so a search blocks
+// the worker and cannot hear `stop`: the page ends the worker instead.
+// `legal` is the one command that is not UCI: see `legal.blood`.
+namespace web
+
+/// What the worker provides.
+shareable extern service Page {
+    fn now_ms() -> f64 = "page_now_ms"
+    fn write(text: [u8]) = "page_write"
+}
+
+/// Time from the browser.
+priv layer PageClock: std.sys.Clock needs { Page } {
+    fn now() -> u64 { (Page.now_ms() * 1_000_000.0).to_u64() }
+    fn wall() -> std.time.Timestamp { std.time.Timestamp { ns: 0 } }
+    fn zone_offset(_t: std.time.Timestamp) -> i64 { 0 }
+    fn sleep(_d: std.time.Duration) {}
+}
+
+/// Output goes to the worker. Input comes as calls, so there is none to read.
+priv layer PageStdio: std.sys.Stdio needs { Page } {
+    fn read_in(mut _into: std.bytes.Bytes) -> u64 { 0 }
+    fn read_in_max(mut _into: std.bytes.Bytes, _max_bytes: u64) -> u64 { 0 }
+    fn write_out(bytes: [u8]) { Page.write(bytes) }
+    fn write_err_bytes(bytes: [u8]) { Page.write(bytes) }
+    fn write_out_no_sigpipe(bytes: [u8]) { Page.write(bytes) }
+    fn write_err_bytes_no_sigpipe(bytes: [u8]) { Page.write(bytes) }
+    fn eprintln(s: str) { Page.write("$s\n") }
+    fn is_tty(_fd: i32) -> bool { false }
+}
+
+/// Starts an engine and returns its handle.
+@export("engine_new")
+pub fn engine_new() -> u64 { std.hot.box_new(uci.Session.new()) }
+
+/// Carries out one command and writes the answer.
+@export("engine_line")
+pub fn engine_line(engine: u64, text: [u8]) needs { Page } {
+    let line = std.text.from_utf8_lossy(text).trim().clone()
+    provide { PageClock, PageStdio, std.sys.Fs.Empty } {
+        let words = line.split(" ").filter { w => !w.is_empty() }
+        if !words.is_empty() && words[0] == "legal" {
+            std.sys.Stdio.eprintln(legal.answer(words))
+            return
+        }
+        // `stop` and `ponderhit` could never arrive, and only they end such a search.
+        if !words.is_empty() && words[0] == "go" {
+            let go = uci.parse_go(params.DEFAULT, words, Color.White, 0)
+            if go.infinite || go.limits.ponder {
+                std.sys.Stdio.eprintln("info string give go a limit for both sides, without ponder: this build cannot hear stop")
+                return
+            }
+        }
+        let link = uci.Link.new()
+        std.hot.with_box_mut<uci.Session, ()>(engine) { mut s => s.handle_alone(line, link) }
+        uci.Link.close(move link)
+    }
+}

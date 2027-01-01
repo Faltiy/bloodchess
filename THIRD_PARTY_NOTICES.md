@@ -32,15 +32,25 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
+### Stockfish: GPL-3.0-or-later
+
+`src/syzygy.blood`, `src/syzygy_file.blood` and `src/syzygy_index.blood` read Syzygy endgame tables, a format by Ronald de Man. They are our own code, but the layout of the files, the order in which positions are numbered, the two file signatures and the way captures are handled follow `src/syzygy/tbprobe.cpp` of [Stockfish](https://github.com/official-stockfish/Stockfish), Copyright (C) The Stockfish developers (see its `AUTHORS` file). Its license, version 3 or later of the GPL, allows use under version 3.
+
 ## Data in the source
 
 | What | Where | Source | Terms |
 |---|---|---|---|
 | PeSTO material values and piece-square tables | `src/eval.blood` | Ronald Friederich (RofChade), from the [Chess Programming Wiki](https://www.chessprogramming.org/PeSTO%27s_Evaluation_Function) | No license is stated for the tables. We use only the numbers, with credit, and none of the page's code. The wiki's own text is CC BY-SA 3.0 |
+| Mobility weights and usual numbers of moves | `EvalParams` in `src/params.blood` | `eval.cpp` of Fruit 2.1, Copyright 2004-2005 Fabien Letouzey | GPL, version 2 or later, which allows use under version 3. We use only the numbers |
 | The 781 Polyglot keys | `src/polyglot_keys.blood` | The [description of the book format](http://hgm.nubati.net/book_format.html) | The page says that anyone may implement the format, including in closed source. The keys first appeared in Polyglot, which is GPL too; the page's author holds that a table of random numbers cannot be under copyright. Every program that reads these books needs the same numbers. We use no code from Polyglot |
-| Perft positions and counts | `src/movegen_tests.blood` and other tests | [Chess Programming Wiki](https://www.chessprogramming.org/Perft_Results) | Facts about chess positions. The wiki's text is CC BY-SA 3.0 |
+| Perft positions and counts | `src/movegen_tests.blood`, other tests, `src/bench.blood` and `scripts/build_release.blood` | [Chess Programming Wiki](https://www.chessprogramming.org/Perft_Results) | Facts about chess positions. The wiki's text is CC BY-SA 3.0 |
 | 300 puzzles | `suites/lichess.epd` | The [Lichess puzzle database](https://database.lichess.org/#puzzles), file of 2026-12-24. The top of the file says how they were chosen | CC0 1.0 |
 | Three positions from "Win at Chess" (`WAC.001` to `WAC.003`) | `src/epd_tests.blood` | The WAC test suite, from Fred Reinfeld's book | No license is stated. Facts about chess positions |
+| Four mates and zugzwangs | The first four in `src/hidden.blood` | [Stockfish pull request 7442](https://github.com/official-stockfish/Stockfish/pull/7442) and our #209 | No license is stated for the positions. Facts about chess positions |
+| A mate in two by Paul Morphy | `src/hidden.blood` | Paul Morphy (1837-1884) | Too old for copyright |
+| Draws with the wrong bishop | `src/rules_tests.blood` | [Stockfish issue 6481](https://github.com/official-stockfish/Stockfish/issues/6481) | No license is stated. Facts about chess positions |
+
+Not confirmed: the other positions in `src/bench.blood` and the tests do not say where they come from.
 
 These are our own work, although such things are often copied:
 
@@ -52,16 +62,16 @@ These are our own work, although such things are often copied:
 
 ## Programs we use but do not include
 
-- **Stockfish** (GPL-3.0): `scripts/diff_fuzz.py` runs a copy that you supply, as a separate program, and compares the output. No Stockfish code is used here.
+- **Stockfish** (GPL-3.0): `scripts/diff_fuzz.py` runs a copy that you supply, as a separate program, and compares the output. What `src/syzygy*.blood` owes to Stockfish is under [Code](#code).
 - **Opening books and endgame tables:** none are included.
 
 ## If you share built programs
 
-**The engine, `bloodchess.exe`.** It contains parts of the [Blood](https://github.com/anomalyco/blood) standard library (MIT, Copyright (c) 2026 Anomaly), some of which come from other projects. Put these files next to the program in every release:
+**The engine, `bloodchess.exe`.** It contains parts of the [Blood](https://github.com/anomalyco/blood) standard library (MIT, Copyright (c) 2026 Anomaly), some of which come from other projects. Put these files next to the program in every release. `scripts/build_release.blood` collects them, except for the source:
 
 - our `LICENSE` and `THIRD_PARTY_NOTICES.md`
 - the full source of that version, or a link to it on the same page, as the GPL requires
-- `LICENSE`, `THIRD-PARTY-NOTICES.md` and `UNICODE-LICENSE.txt` from the folder of the Blood version that built it. Rename the first, so that it does not replace ours.
+- `LICENSE`, `THIRD-PARTY-NOTICES.md` and `UNICODE-LICENSE.txt` from the folder of the Blood version that built it. Rename the first two, so that they do not replace ours.
 
 **The trainer: do not share built copies.** Our source in `trainer/` is GPL-3.0-only, but bullet always builds in two crates with copyleft licenses of their own:
 

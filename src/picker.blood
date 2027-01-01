@@ -36,7 +36,6 @@ pub struct Picker {
     priv hint: Move
     priv killers: [Move; 2]
     priv counter: Move
-    priv threats: board.KingThreats
     /// Leaves out quiet moves that give no check. See `skip_quiets`.
     priv only_checks: bool
     /// Quiet moves put in the list, each once, and those left out by `skip_quiets`. Only counted if
@@ -46,9 +45,9 @@ pub struct Picker {
 }
 
 /// `killers` and `counter` must be quiet or `MOVE_NONE`. They and `hint` may be impossible here.
-pub fn Picker.new(b: board.Board, hint: Move, killers: [Move; 2], counter: Move) -> Picker {
+pub fn Picker.new(hint: Move, killers: [Move; 2], counter: Move) -> Picker {
     Picker {
-        stage: .Hint, hint, killers, counter, threats: b.king_threats(b.side), only_checks: false
+        stage: .Hint, hint, killers, counter, only_checks: false
         quiets_made: 0, quiets_skipped: 0
     }
 }
@@ -59,11 +58,11 @@ pub fn Picker.next(mut p: Picker, b: board.Board, o: ordering.Ordering, mut move
     loop {
         match p.stage {
             .Hint => {
-                p.stage = if p.threats.checkers == 0 { .Tactical } else { .Evasions }
-                if p.is_possible(b, p.hint) { return p.put(mut moves, mut scores, i, p.hint, ordering.HINT) }
+                p.stage = if !b.in_check(b.side) { .Tactical } else { .Evasions }
+                if is_possible(b, p.hint) { return p.put(mut moves, mut scores, i, p.hint, ordering.HINT) }
             }
             .Tactical => {
-                movegen.legal_tactical(b, p.threats, mut moves)
+                movegen.legal_tactical(b, mut moves)
                 p.take_in(b, o, mut moves, mut scores, i)
                 p.stage = .Winning
             }
@@ -95,7 +94,7 @@ pub fn Picker.next(mut p: Picker, b: board.Board, o: ordering.Ordering, mut move
             }
             .Rest => {
                 let waiting = moves.len()
-                movegen.legal_rest(b, p.threats, mut moves)
+                movegen.legal_rest(b, mut moves)
                 p.take_in(b, o, mut moves, mut scores, waiting)
                 p.stage = .Left
             }
@@ -154,12 +153,12 @@ priv fn Picker.take_in(mut p: Picker, b: board.Board, o: ordering.Ordering, mut 
 }
 
 /// Whether `m` is a legal move here.
-priv fn Picker.is_possible(p: Picker, b: board.Board, m: Move) -> bool {
-    !m.is_none() && movegen.is_pseudo_legal(b, m) && movegen.is_legal(b, p.threats, m)
+priv fn is_possible(b: board.Board, m: Move) -> bool {
+    !m.is_none() && movegen.is_pseudo_legal(b, m) && movegen.is_legal(b, m)
 }
 
 priv fn Picker.is_wanted(p: Picker, b: board.Board, m: Move) -> bool {
-    p.is_possible(b, m) && (!p.only_checks || checks.Checks.of(b).given_by(b, m))
+    is_possible(b, m) && (!p.only_checks || checks.Checks.of(b).given_by(b, m))
 }
 
 /// Makes `m`, which is not in the list yet, number `i`. What was there has to wait.

@@ -14,6 +14,12 @@ pub const INF: i32 = 30_000
 pub const MATE: i32 = 29_000
 /// Scores past this, either way, are forced mates.
 pub const MATE_BOUND: i32 = 28_000
+/// A win that an endgame table promises, just after the move that reaches it. Less than every mate:
+/// how far away the mate is, is not known. `n` plies away it scores `TABLE_WIN - n`.
+pub const TABLE_WIN: i32 = 27_500
+/// Scores past this, either way, are certain: mates and results from endgame tables. They count
+/// plies, and no evaluation gets here.
+pub const PROVEN_BOUND: i32 = 27_000
 pub const DRAW: i32 = 0
 /// The deepest line a search follows, counted from the root.
 pub const MAX_PLY: u64 = 128
@@ -22,6 +28,19 @@ pub const MAX_PLY: u64 = 128
 pub fn mated_at(ply: u64) -> i32 requires ply <= 128 { ply.to_i32() - MATE }
 
 pub fn is_mate(s: i32) -> bool { s > MATE_BOUND || s < -MATE_BOUND }
+
+/// Whether the result is certain, by mate or by an endgame table.
+pub fn is_proven(s: i32) -> bool { s > PROVEN_BOUND || s < -PROVEN_BOUND }
+
+/// The score of a table result from -2 to 2, `ply` moves into the search. Wins and losses that the
+/// 50-move rule spoils are draws.
+pub fn from_table(wdl: i32, ply: u64) -> i32 requires ply <= 128 {
+    match wdl {
+        2 => TABLE_WIN - ply.to_i32()
+        -2 => ply.to_i32() - TABLE_WIN
+        _ => DRAW
+    }
+}
 
 /// Moves until mate, counting both sides' moves as one: positive to give mate, negative to
 /// receive it, and 0 when already mated.

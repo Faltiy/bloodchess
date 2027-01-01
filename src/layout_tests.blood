@@ -8,13 +8,15 @@ namespace layout
 priv fn is<T>(size: u64, align: u64) -> bool { std.mem.size_of<T>() == size && std.mem.align_of<T>() == align }
 
 test "the sizes in the memory layout table" {
-    assert is<board.Board>(32_992, 8)
-    assert is<UndoInfo>(32, 8)
+    assert is<board.Board>(57_592, 8)
+    assert is<UndoInfo>(56, 8)
     assert is<Move>(2, 2)
     assert is<MoveList>(520, 8)
     assert is<MoveScores>(1_024, 4)
     assert is<stack.Frame>(24, 8)
     assert is<stack.SearchStack>(3_264, 8)
+    // A cluster of `tt.Table` is four of these.
+    assert is<std.sync.Atomic<u64>>(8, 8)
     assert is<tt.Table>(32, 8)
-    assert is<ordering.Ordering>(536, 8)
+    assert is<ordering.Ordering>(552, 8)
 }
