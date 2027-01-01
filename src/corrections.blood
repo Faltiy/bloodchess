@@ -13,6 +13,9 @@ priv const KINDS: u64 = 3
 /// Entries stay within this distance of zero.
 priv const MAX_ENTRY: i32 = params.DEFAULT.correction_entry
 
+/// Larger errors than this count as this much, so that no input can overflow. No score is larger.
+priv const MAX_OFF: i32 = 32_767
+
 /// Hashes of the pawns, of White's other pieces and of Black's.
 @derive(Copy, Eq)
 pub struct Keys {
@@ -82,7 +85,8 @@ pub fn Corrections.at(c: Corrections, us: Color, k: Keys, p: params.TuneParams) 
 /// Learns that a search `depth` plies deep found `off` centipawns more than the corrected value.
 pub fn Corrections.learn(mut c: Corrections, us: Color, k: Keys, off: i32, depth: u64, p: params.TuneParams) {
     let weight = std.num.min(depth, params.live(p).correction_depth.to_u64()).to_i32()
-    let step = std.num.clamp(off * weight / params.live(p).correction_divisor, -MAX_ENTRY / 4, MAX_ENTRY / 4)
+    let error = std.num.clamp(off, -MAX_OFF, MAX_OFF)
+    let step = std.num.clamp(error * weight / params.live(p).correction_divisor, -MAX_ENTRY / 4, MAX_ENTRY / 4)
     let size = if step < 0 { -step } else { step }
     for i in [slot(us, 0, k.pawns), slot(us, 1, k.white), slot(us, 2, k.black)] {
         let e = c.entries[i].to_i32()
