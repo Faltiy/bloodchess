@@ -479,6 +479,8 @@ One row per tested change, rejected ones included. All matches use `scripts/matc
 | 2026-12-31 | Continuation history: quiet moves rated by what the last two moves were (BC-082) | `4d35c6e` with a first version of BC-125 | 10,000 nodes, 10,700 for the old build | 638 | 193 / 196 / 249 | -31 ± 22 | Rejected | Seed 82. Played before BC-144. |
 | 2026-12-31 | Correction history for pawns and for each side's pieces, at most 128 centipawns (BC-083) | `4d35c6e` with a first version of BC-125 | 10,000 nodes, 11,100 for the old build | 1,134 | 362 / 361 / 411 | -15 ± 16 | Rejected | Seed 83. Played before BC-144. |
 | 2026-12-31 | ProbCut: trying captures that reach well above beta with a shallow search first (BC-081) | The same build without it, with both of the changes above | 10,000 nodes, 10,500 for the old build | 2,518 | 856 / 779 / 883 | -4 ± 11 | Rejected | Seed 812. |
+| 2026-12-31 | Mate distance pruning: no search for mates longer than one already found (BC-176) | The same build without it (`4f961a2`) | 10,000 nodes each | 100 | 33 / 34 / 33 | 0 | Accepted | Seed 265, with `--elo0 -10 --elo1 0`, a test that nothing is lost. Every pair of games ended level, because the change hardly ever matters in a game, so the script stopped at once and its margin means nothing. To depth 14 on 39 positions of `src/mate_tests.blood` it needs 343,631 nodes instead of 411,190, with the same scores. |
+| 2026-12-31 | The same, with longer searches (BC-176) | The same build without it (`4f961a2`) | 40,000 nodes each | 100 | 28 / 45 / 27 | +3 ± 7 | Accepted | Seed 2650, with `--elo0 -10 --elo1 0`. All but one pair ended level here too. |
 
 ### 7.2 Rating Log
 

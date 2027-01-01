@@ -84,6 +84,26 @@ test "when a mate settles the search" {
     assert !is_settled(on, three, 127)
 }
 
+test "no search for mates longer than one already found" {
+    provide { std.sys.Clock.Fixed, Control.Quiet } {
+        let b = board.Board.from_fen("7k/8/5K2/8/8/8/8/Q7 w - - 0 1")?
+        let s = Searcher.new(1)
+        s.limits = Limits {}
+        // At ply 4 the best possible is mate on ply 5, and the worst is to be mated already.
+        let soonest = -score.mated_at(5)
+        let now = score.mated_at(4)
+        for (alpha, beta, value) in [(soonest, soonest + 1, soonest), (now - 1, now, now)] {
+            let before = s.nodes
+            assert negamax(mut s, mut b, 6, 4, alpha, beta, false, false) == value
+            assert s.nodes == before + 1
+        }
+        // One step inside these limits the position has to be searched.
+        let before = s.nodes
+        negamax(mut s, mut b, 6, 4, soonest - 1, soonest, false, false)
+        assert s.nodes > before + 1
+    }
+}
+
 test "winning and keeping a queen" {
     provide { std.sys.Clock.Fixed, Control.Quiet } {
         for depth in 1..=4 {

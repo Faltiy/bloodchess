@@ -385,6 +385,12 @@ needs { std.sys.Clock, Control } {
     if s.stopped { return 0 }
     if ply > 0 && s.is_draw(mut b, ply) { return score.DRAW }
     if ply >= score.MAX_PLY - 1 { return s.evaluate(b, ply) }
+    // No line from here can end better than with mate on the next move, or worse than with being
+    // mated now. If a mate already found beats that, nothing here matters.
+    if ply > 0 && s.trust_order {
+        if score.mated_at(ply) >= beta { return score.mated_at(ply) }
+        if -score.mated_at(ply + 1) <= alpha { return -score.mated_at(ply + 1) }
+    }
 
     let hint = MOVE_NONE
     if s.table.probe(b.hash) is .Some(known) {
