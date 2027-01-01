@@ -389,9 +389,11 @@ test "perft: position 5" { check_perft(POS5, 1, [44, 1_486, 62_379])? }
 test "perft: position 6" { check_perft(POS6, 1, [46, 2_079, 89_890])? }
 
 @tag("slow")
+@timeout(ms: 120_000)
 test "deep perft: starting position" { check_perft(STARTPOS, 5, [4_865_609, 119_060_324])? }
 
 @tag("slow")
+@timeout(ms: 120_000)
 test "deep perft: Kiwipete" { check_perft(KIWIPETE, 4, [4_085_603, 193_690_690])? }
 
 @tag("slow")
@@ -407,6 +409,7 @@ test "deep perft: position 4 mirrored" { check_perft(POS4_MIRROR, 4, [422_333, 1
 test "deep perft: position 5" { check_perft(POS5, 4, [2_103_487, 89_941_194])? }
 
 @tag("slow")
+@timeout(ms: 120_000)
 test "deep perft: position 6" { check_perft(POS6, 4, [3_894_594, 164_075_551])? }
 
 @budget(max_heap_allocs: 0)

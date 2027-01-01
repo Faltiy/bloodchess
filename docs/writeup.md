@@ -124,7 +124,7 @@ Commit `7dac46b` of `main`. The project is still changing, and this is not a rel
 | `src/checks.blood` | Which quiet moves give check, told without making them | Tested against making every move |
 | `src/search.blood` | Iterative deepening, principal variation search with pruning and reductions, quiescence search | `needs { std.sys.Clock, Control }`, so tests can fake time and `stop` |
 | `src/timing.blood` | How much of the planned time a move gets, by the share of the work that went into it | Plain counting, so the tests need no clock |
-| `src/helpers.blood` | Threads that search along and share the table (section 4.29) | `scope` / `fork`, `std.tasks.par_for_chunks_mut`, `std.sync.Mutex` |
+| `src/helpers.blood` | Threads that search along and share the tables (section 4.29) | `scope` / `fork`, `std.tasks.par_for_chunks_mut`, `std.sync.Mutex` |
 | `src/hidden.blood` | The `hidden` command: short mates and zugzwangs that pruning can hide, and the nodes to find each | Same count on every run and machine |
 | `src/bench.blood` | The `bench` command: 24 fixed positions and the node count that `bench.txt` records | Same count on every run and machine |
 | `src/stats.blood` | Counts of what the search does, for a build made with `scripts/build_stats.blood` (section 4.8) | A `const` switch, off in normal builds |
@@ -854,7 +854,7 @@ Work on #64, in steps. The shared table, the helper threads and the `Threads` op
 
 **Tests.** One test puts mixed words into a slot by hand. Another lets two threads store in the same slot and read from it, with results whose parts all follow from one number, so a mixed one shows. With the plain hash as the second word this test fails, so torn entries do happen in it. It also passes with `blood test --tsan`.
 
-**Helper threads.** With `Threads` above 1, each further thread runs the same search from the same position, with its own history tables, killers and evaluation. They share the transposition table and the endgame tables (section 4.30), and a result that one stores saves the others work (Lazy SMP). `src/helpers.blood` has the code.
+**Helper threads.** With `Threads` above 1, each further thread runs the same search from the same position, with its own move history, killers and evaluation. They share the transposition table, the correction history and the endgame tables (section 4.30), and a result that one stores saves the others work (Lazy SMP). `src/helpers.blood` has the code.
 
 - **The main thread decides.** It alone looks at the clock, writes `info` lines and gives the move. When it is done it sets a flag, which each helper reads every 1,024 positions, and `bestmove` comes after the last helper has ended. `stop`, `quit` and a closed stdin reach the main thread as before.
 - **Nodes:** `info nodes` and `go nodes` count all threads. Each helper counts in steps of 1,024, so the total can be up to 1,023 per helper too low.
@@ -865,6 +865,15 @@ Work on #64, in steps. The shared table, the helper threads and the `Threads` op
 - **WebAssembly** has no threads. Blood runs a forked task there on the spot, and a helper would never end. So the maximum is 1, and the page calls `Session.handle_alone`, which cannot start any.
 
 `scripts/shutdown_test.py` runs every case with one and with two threads, and `scripts/uci_fuzz.py` sets two in about half of its runs. The first such run found that `go perft` started a search when there were helpers.
+
+**Shared correction history (#100).** All threads learn into one table of corrections (`src/corrections.blood`), which travels in `search.Shared` beside the transposition table. So an error of the static value that one thread finds helps the others at once, and a helper needs no table of its own.
+
+- **Entries** are `Atomic<i16>`, read and written with `Relaxed` order. An entry is always whole. Two threads that change the same one at the same moment can lose one of the two steps. Each step is worked out from the value just read, so an entry cannot leave its limits either way. `blood test --tsan` passes.
+- **No padding:** neighbouring entries share cache lines, and padding each to 128 bytes would turn 192 KB into 12 MB.
+- **Cost with 4 threads:** about 1.08 times the CPU time per node (middle half of the runs 1.03 to 1.14; the old build against itself gave 1.02, 0.98 to 1.06). It depends on the position: 1.14 in Kiwipete, 0.97 in an endgame. Measured on 4 cores with 2,000,000 nodes, 12 runs of each of 4 positions. The likely reason is that all threads write to the same cache lines, which was not proved.
+- **Strength with 4 threads:** +27 ± 17 Elo against a table for each thread, at 1+0.01 (section 7.1). The match was played on the clock, so it includes that cost. Other numbers of threads, longer games and a net were not tried.
+- **One thread** plays as before, with the same `bench` number. `scripts/speed.py` at depth 13 gave 0.989x by CPU cost (0.871 to 1.034), so no difference shows.
+- **Several processor sockets (NUMA):** not done. The table for the whole machine is made, and so first touched, by the main thread. With two sockets, half of the threads would reach the transposition table and the corrections through the other socket. Letting each thread clear its own part of the transposition table would spread it. We have no such machine to measure that on, so it stays a note.
 
 **Still to measure,** on an idle PC with at least 6 cores, with one build `E.exe`. Nothing here has been run yet:
 
@@ -878,7 +887,7 @@ For the speed, send `setoption name Threads value N`, `position startpos` and `g
 
 **Cost with one thread.** With only the shared table, `bench` stays at 193,921 nodes. `bench 13` takes 3.076 billion instructions instead of 3.058 billion, 0.6% more (`perf stat`, 5 runs each, Linux). `scripts/speed.py` at depth 12 gave 1.034x by CPU cost (0.866 to 1.162) on a busy PC, which is too wide to show a difference this small. The helper threads cost one thread nothing: against `main` just before them, `bench` is the same, `bench 13` takes 2.917 instead of 2.918 billion instructions, and `scripts/speed.py` gave 1.004x by CPU cost (0.995 to 1.012).
 
-**Three entries per 32 bytes (#77).** A slot of 10 bytes has no room for a second word, but the same idea fits. Of the four words in a cluster, each of the first three holds one result with 16 bits of its key, which makes 64 bits. The fourth holds 16 more key bits for each, XORed with the other parts of their result. A result is then never mixed in itself, and one that does not fit its part of the fourth word is not used.
+**Three entries per 32 bytes (#77).** A slot of 10 bytes has no room for a second word, but the same idea fits. Of the four words in a cluster, each of the first three holds one result with 16 bits of its key, which makes 64 bits. The fourth holds 16 more key bits for each, XORed with the other parts of their result. A result is then never mixed in itself, and one that does not fit its part of the fourth word is not used. It was tried with 21 more bits for each, and is safe for threads, but it did not gain strength at 16 MB (section 7.1, BC-077).
 
 ### 4.30 Endgame Tables
 
@@ -1166,6 +1175,7 @@ One row per tested change, rejected ones included. All matches use `scripts/matc
 | 2027-01-01 | The same, at 100,000 nodes and on top of BC-098 (BC-081) | The same build without it (`main` at `3246965`) | 100,000 nodes each | 14,632 | 4576 / 5634 / 4422 | +4 ± 4 | Rejected | Seed 81100, chosen before the first game, with the bounds 0 and 10. If there is a gain, it is too small for these bounds. Played without correction history (BC-083). On `main` at `3f69073`, which has it, the change also misses a mate of `bloodchess hidden`: `6R1/7p/5K2/7p/7k/7p/7P/8 b - - 1 1` takes 2,690,924 nodes instead of 115,708, and its limit is 930,000. The cause was not looked for. Code: `7d6f1f4`. |
 | 2027-01-01 | Shrinking the score evenly to half as the 50-move clock goes from 0 to 100, written again (BC-085, retest for section 4.10) | The same build without it (`57cdf3d`) | 10,000 nodes each | 7,636 | 2748 / 2248 / 2640 | +5 ± 6 | Undecided | Seed 8510, chosen before the first game. Stopped by hand when correction history (BC-083) was merged, which changes the same scores. It was mainly a check for crashes and large losses, and there were none. The CPU time per node is no higher (0.98, median of 16 alternating runs). |
 | 2027-01-01 | The same on a newer `main`, with longer searches (BC-085, retest for section 4.10) | The same build without it (`3812840`) | 100,000 nodes, 107,000 for the old build | 1,696 | 501 / 662 / 533 | -7 ± 12 | Rejected | Seed 85100, chosen before the first game. Interrupted once after 620 games by a restart of the machine and continued with `--save`. 1.02 to 1.07 times the CPU time per node, depending on the depth. `bench` goes from 182,348 to 176,749, and at depth 13 from 1,086,496 to 924,872. The clock counts once, before the correction of BC-083 is added. Only an even fall to one half was tried, not a later or smaller one, and not with a net. The code is on branch `bc-085-damping-retest`. |
+| 2027-01-01 | One correction history for all threads of a search, instead of one for each (BC-100), 4 threads on both sides | The same build without it (`8cc1f7f`) | 1+0.01 | 836 | 284 / 332 / 220 | +27 ± 17 | Accepted | Seed 100, `--hash 64`, one game at a time. Seed and limits were chosen before the first game. The match ended early, which overstates a gain. Cloud machine with 4 cores, Xeon at 2.10 GHz, all of them used by the side to move, with a few short commands beside it in the first minutes. With one thread nothing changes: `bench` stays at 182,348. 8 threads, longer games and a net were not tried. Section 4.29 has the cost per node. |
 
 #### Gains of the accepted changes
 
@@ -1175,9 +1185,9 @@ Each bar is one match from the table above: a change against the build without i
 %%{init: {"themeVariables": {"xyChart": {"plotColorPalette": "#4477aa"}}}}%%
 xychart-beta horizontal
     title "Elo of each change against the build without it (do not add up)"
-    x-axis ["1 Tapered tables", "2 Side to move", "3 Killers, history", "4 Mobility", "5 Losing captures", "6 Passed pawns", "7 PVS", "8 Isolated pawns", "9 Rook files", "10 Four prunings", "11 Check extensions", "12 Aspiration", "13 King distance", "14 Use of the clock", "15 More depth", "16 SEE, captures", "17 Table in QS", "18 Attacked squares", "19 Time by work", "20 Corrections"]
+    x-axis ["1 Tapered tables", "2 Side to move", "3 Killers, history", "4 Mobility", "5 Losing captures", "6 Passed pawns", "7 PVS", "8 Isolated pawns", "9 Rook files", "10 Four prunings", "11 Check extensions", "12 Aspiration", "13 King distance", "14 Use of the clock", "15 More depth", "16 SEE, captures", "17 Table in QS", "18 Attacked squares", "19 Time by work", "20 Corrections", "21 Shared corrections"]
     y-axis "Elo" 0 --> 320
-    bar [148, 40, 147, 35, 45, 19, 25, 15, 27, 315, 23, 39, 12, 30, 62, 57, 29, 43, 16, 21]
+    bar [148, 40, 147, 35, 45, 19, 25, 15, 27, 315, 23, 39, 12, 30, 62, 57, 29, 43, 16, 21, 27]
 ```
 
 | Bar | Change | Elo | Limit, new / old build |
@@ -1202,6 +1212,12 @@ xychart-beta horizontal
 | 18 | Quiet history by whether the squares are attacked (BC-098); +2 ± 7 at 10,000 nodes | +43 ± 23 | 100,000 / 105,000 nodes |
 | 19 | More time where the best move took little of the work, less where it took most (BC-086) | +16 ± 12 | 3+0.03 |
 | 20 | Correction history (BC-083), tested for no loss; +78 ± 32 at 100,000 nodes, before bar 18 was merged | +21 ± 18 | 40,000 / 42,900 nodes |
+| 21 | One correction history for all threads (BC-100), 4 threads on both sides | +27 ± 17 | 1+0.01 |
+| 2027-01-01 | Three results of 10 bytes in each 32-byte cluster of the table, where a position had one slot of 16 bytes (BC-077), first version, 1 MB table | The same build without it (`2c243fc`) | 40,000 nodes each | 10,002 | 3,335 / 3,537 / 3,130 | +7 ± 5 | Accepted, not added | Seed 77, `--hash 1`. Commit `41d9037`. Not safe once several threads share the table (#64), so it was written again. |
+| 2027-01-01 | The same, 16 MB table | The same build without it (`2c243fc`) | 40,000 nodes each | 3,900 | 1,234 / 1,382 / 1,284 | -4 ± 8 | Undecided | Seed 770, with `--elo0 -10 --elo1 0`. Stopped because the code could no longer be merged. |
+| 2027-01-01 | Three results in each 32-byte cluster of the table, where a position had one slot of 16 bytes (BC-077), safe for threads, 1 MB table | The same build without it (`c41e69b`) | 40,000 nodes, 40,600 for the old one | 4,084 | 1,392 / 1,417 / 1,275 | +10 ± 8 | Accepted | Seed 771, `--hash 1`. Commit `19abd26`. The old engine got 1.5% more nodes, because a node seemed to cost that much more (1.013 times, 95% 0.972 to 1.048). `bench` goes from 189,549 to 189,534. |
+| 2027-01-01 | The same, 16 MB table | The same build without it (`c41e69b`) | 40,000 nodes, 40,600 for the old one | 4,730 | 1,462 / 1,677 / 1,591 | -9 ± 8 | Rejected at 40,000 nodes | Seed 7710, with `--elo0 -10 --elo1 0`. So the clusters help a table that is too small and seem to cost strength at the normal size. Why is not known. |
+| 2027-01-01 | The same, 16 MB table, longer searches | The same build without it (`c41e69b`) | 100,000 nodes, 101,500 for the old one | 3,376 | 1,027 / 1,314 / 1,035 | -1 ± 9 | Rejected | Seed 7711. Not added: no gain at the normal size, whatever it does for a small one. The code is in commit `19abd26`. Its test runs showed that the slow test for high 50-move clocks was close to failing by chance: at depth 12 `main` (`c41e69b`) reached 9.7 times the nodes, with a limit of 10. It now uses depth 11 and more clocks, where that was 5 at most, and over 50 without BC-175. |
 
 - **What it shows:** which changes won clearly, and by roughly how much, each in its own match.
 - **What it does not show:** a rating, or a total. Every match had another opponent and often another limit, and a match that stops early overstates the gain, so the bars do not add up. The same change can also differ by limit: late move reductions alone gained 57 at 10,000 nodes and 101 at 100,000.
