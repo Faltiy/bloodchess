@@ -56,4 +56,4 @@ python scripts/analyze_pgn.py games.pgn
 
 ## License
 
-MIT — see [`LICENSE`](LICENSE).
+MIT — see [`LICENSE`](LICENSE). Code and data from others, and what to include when you share a built program, are in [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md).
