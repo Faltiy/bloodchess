@@ -15,6 +15,7 @@ pub const ENGINE_VERSION: str = "0.0.1"
 /// evaluation to one, `fit-wdl FILE` fits the odds that `UCI_ShowWDL` shows, `pack-net` makes a net file from the trainer's output, `scale-net` puts a
 /// net's scores on the scale of another, `tactics` counts solved test positions, and `hidden`
 /// prints the nodes needed to find mates that pruning can hide.
+/// `spsa` tunes the numbers of the search by playing games.
 /// Other arguments are ignored, so a GUI that passes some still gets an engine.
 pub fn start(args: Vec<str>) -> u8
 needs { std.sys.Stdio, std.sys.Clock, std.sys.Process, std.sys.Fs, std.tasks.Tasks } {
@@ -26,6 +27,7 @@ needs { std.sys.Stdio, std.sys.Clock, std.sys.Process, std.sys.Fs, std.tasks.Tas
             "fit-wdl" => { return wdl_fit.command(args.view_of()[1..args.len()]) }
             "pack-net" => { return nnue.command(args.view_of()[1..args.len()]) }
             "scale-net" => { return net_scale.command(args.view_of()[1..args.len()]) }
+            "spsa" => { return spsa.command(args.view_of()[1..args.len()]) }
             "tactics" => { return tactics.command(args.view_of()[1..args.len()]) }
             "tune" => { return tuner.command(args.view_of()[1..args.len()]) }
             _ => {}
