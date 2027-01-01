@@ -46,6 +46,8 @@ BAD_POSITIONS = [
     b"position fen 9/9/9/9/9/9/9/9 w - - 0 1", b"position startpos moves e2e5", b"position startpos moves",
     b"position startpos moves e2e4 e2e4", b"position startpos moves \xff\xfe e2e4", b"position startpos junk",
     b"position fen rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 99999999999999999999 1",
+    b"position fen 8/8/8/4k3/8/8/4P3/4K3 w - - 0 0", b"position fen 4k3/8/8/8/8/8/8/4K2R w KQkq - 0 1",
+    b"position fen 4k3/8/8/8/8/4P3/8/4K3 b - e3 0 1",
 ]
 BAD_OPTIONS = [
     b"setoption name Threads value 0", b"setoption name Threads value 1", b"setoption name Threads value 2",
@@ -174,13 +176,19 @@ class Judge:
 
     def __init__(self, path):
         self.engine = Engine(path, 10)
+        self.refused = False
 
     def position(self, line):
-        """Sends a command that sets the position. Returns the FEN and the legal moves."""
+        """Sends a command that sets the position. Returns the FEN and the legal moves, none after a refused FEN."""
         self.engine.send(line + b"\nd\ngo perft 1\n")
-        fen = self.engine.until("Fen: ")[-1][5:]
+        got = self.engine.until("Fen: ")
+        fen = got[-1][5:]
+        if any(x.startswith("info string position ignored") for x in got):
+            self.refused = True
+        elif line.split()[:1] == [b"ucinewgame"] or line.split()[1:2] in ([b"startpos"], [b"fen"]):
+            self.refused = False
         moves = [x.split(":")[0] for x in self.engine.until("Nodes: ") if ": " in x and not x.startswith(("Key", "Nodes"))]
-        return fen, moves
+        return fen, [] if self.refused else moves
 
     def bad_line(self, fen, lines):
         """The first of these lines of moves that is not legal from `fen`, or None. Forgets the position."""
@@ -304,7 +312,10 @@ class Scenario:
                 raise Failure(f"wants to ponder on an illegal move: {' '.join(best)!r} in {fen}")
         if self.owed:
             # The judge was used for other positions. Bad commands must leave it in this one.
+            refused = self.judge.refused
             self.judge.position(b"position fen " + self.fen.encode())
+            if refused:
+                self.judge.position(b"position fen")
         self.owed.clear()
         self.send(b"d", b"isready")
         got = self.engine.until("readyok", timeout)
