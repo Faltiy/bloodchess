@@ -83,6 +83,7 @@ flowchart LR
 | `src/eval_trace.blood` | The `eval` command: every evaluation term as a table, for both sides | Never called by the search; tested to match `evaluate` exactly |
 | `src/see.blood` | Whether a series of captures on one square wins enough | Stops once the answer is certain; tested against the full exchange |
 | `src/ordering.blood` | Which moves to try first: MVV-LVA with capture history, killers, countermoves, history, losing captures | Scores bounded by construction, so no overflow |
+| `src/params.blood` | Every number of the search, move ordering, clock and evaluation terms that can be tuned (section 4.16) | One `Copy` struct, constant in normal builds |
 | `src/stack.blood` | What the search remembers about each ply: move, killers, static value, check, counters | Empty frames on both sides, so looking back from the root needs no test and no bounds check |
 | `src/checks.blood` | Which quiet moves give check, told without making them | Tested against making every move |
 | `src/search.blood` | Iterative deepening, principal variation search with pruning and reductions, quiescence search | `needs { std.sys.Clock, Control }`, so tests can fake time and `stop` |
@@ -102,6 +103,7 @@ flowchart LR
 | `src/tactics.blood` | The `tactics` command: counts the test positions that any UCI engine solves (section 4.13) | `needs { std.sys.Stdio, std.sys.Process, std.sys.Fs }`; starts the engine as a child process |
 | `scripts/build_fast.blood` | Builds the fastest engine, with profile-guided optimization | A `std`-only script |
 | `scripts/build_stats.blood` | Builds an engine that prints search statistics after `bench` | A `std`-only script |
+| `scripts/build_tune.blood` | Builds an engine whose search numbers are UCI options (section 4.16) | A `std`-only script |
 | `scripts/check_repo.blood` | Fails on new code that is not Blood and on missing license headers | A `std`-only script; reads the file list from stdin |
 | `scripts/check_commits.blood` | Fails on commits that credit Claude as author, committer or co-author | A `std`-only script; reads `git log` from stdin |
 | `trainer/` | Trains the nets with bullet, in Rust. Not part of the engine, see `docs/training.md` | — |
@@ -361,6 +363,22 @@ Ideas worked out on paper before any code:
 
 - [learning-file.md](learning-file.md): remembering positions from one game to the next, off by default (#114)
 - [dag-search.md](dag-search.md): sharing positions in an MCTS mode, with the 50-move rule and repetitions (#105)
+
+### 4.16 Tuning Parameters
+
+The numbers that decide how the search prunes, orders moves and uses the clock, and the weights of the evaluation terms, are all in `TuneParams` in `src/params.blood`. Change a number there, and nowhere else. The piece-square tables stay in `src/eval.blood`, because they are data, not single numbers.
+
+A normal build reads the fixed `DEFAULT`, so the compiler still sees constants. A tuning build reads the numbers from the searcher and lists the search and clock numbers as UCI options:
+
+```
+blood run scripts/build_tune.blood -- tune.exe
+```
+
+- The command `knobs` in a tuning build prints one line per number: name, default, lowest, highest and a step that should change the strength a little.
+- To make another number tunable, add a `Knob` for it in `knobs()`. The ranges keep the search safe, so test the lowest and highest value: `src/params_tests.blood` searches with both.
+- Evaluation weights are not UCI options. The `tune` command fits those to game results (`docs/training.md`).
+- With default values a tuning build prints the same `bench` as a normal one. It is slower, so never use it in a speed test or against a normal build.
+- A new default is a functional change and must win a match (section 4.10).
 
 ---
 

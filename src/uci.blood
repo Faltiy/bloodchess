@@ -50,6 +50,7 @@ pub fn banner() -> str {
     out.push("option name Move Overhead type spin default $DEFAULT_OVERHEAD min 0 max $MAX_OVERHEAD\n")
     out.push("option name EvalFile type string default $NO_FILE\n")
     out.push("option name BookFile type string default $NO_FILE\n")
+    if params.ENABLED { out.push(params.options()) }
     out.push("uciok\n")
     out
 }
@@ -112,6 +113,7 @@ needs { std.sys.Stdio, std.sys.Clock, std.sys.Fs } {
             if bench_reply(words) is .Some(text) { link.send(text) }
         }
         "d" => link.send(describe(s.board))
+        "knobs" if params.ENABLED => link.send(params.table())
         "eval" => {
             link.send(eval.trace(s.board).to_text())
             if s.searcher.net_score(s.board) is .Some(n) { link.send("Net: $n\n") }
@@ -179,7 +181,12 @@ priv fn set_option(mut s: Session, words: Vec<str>) {
         "move overhead" => {
             if number(value) is .Some(n) { s.overhead_ms = std.num.min(n, MAX_OVERHEAD) }
         }
-        _ => {}
+        _ => {
+            // Changing a number forgets what was learned, so it also clears the hash table.
+            if params.ENABLED && number(value) is .Some(n) && params.changed(s.searcher.tune(), name, n) is .Some(p) {
+                s.searcher.set_params(p)
+            }
+        }
     }
 }
 
@@ -259,7 +266,7 @@ priv fn is_go_keyword(word: str) -> bool {
 }
 
 /// Reads the words after `go`. A limit without a usable number is ignored.
-pub fn parse_go(words: Vec<str>, side: Color, overhead_ms: u64) -> Go {
+pub fn parse_go(p: params.TuneParams, words: Vec<str>, side: Color, overhead_ms: u64) -> Go {
     let go = Go { limits: search.Limits {}, infinite: false, searchmoves: [] }
     let clock: Option<u64> = .None
     let increment: u64 = 0
@@ -315,7 +322,7 @@ pub fn parse_go(words: Vec<str>, side: Color, overhead_ms: u64) -> Go {
         }
     }
     if clock is .Some(left) {
-        let (soft, hard) = share_of_clock(left, increment, moves_to_go, overhead_ms)
+        let (soft, hard) = share_of_clock(p, left, increment, moves_to_go, overhead_ms)
         go.limits.soft_ms = std.num.min(go.limits.soft_ms, soft)
         go.limits.hard_ms = std.num.min(go.limits.hard_ms, hard)
         limited = true
@@ -335,17 +342,28 @@ pub fn parse_go(words: Vec<str>, side: Color, overhead_ms: u64) -> Go {
 /// If new time comes after a given number of moves, a new depth starts only in the first half of
 /// the share: what one move takes too much is then missing at the end, where a plan for 30 more
 /// moves would shrink. Nothing needs to be kept for later, so the last move may use most of it.
-pub fn share_of_clock(left: u64, increment: u64, moves_to_go: u64, overhead_ms: u64) -> (u64, u64) {
+pub fn share_of_clock(p: params.TuneParams, left: u64, increment: u64, moves_to_go: u64, overhead_ms: u64) -> (u64, u64) {
     let usable = left.saturating_sub(overhead_ms)
-    let moves = if moves_to_go == 0 { 30 } else { std.num.min(moves_to_go, 30) }
-    let share = (usable / moves).saturating_add(increment / 4 * 3)
-    let (soft, most) = if moves_to_go == 0 { (share, usable / 4) } else { (share / 2, usable / 5 * 4) }
-    let hard = std.num.min(share.saturating_mul(3), most)
+    let t = params.live(p)
+    let planned = t.time_moves.to_u64()
+    let moves = if moves_to_go == 0 { planned } else { std.num.min(moves_to_go, planned) }
+    let share = (usable / moves).saturating_add(increment / 4 * t.time_increment.to_u64())
+    let (soft, most) = if moves_to_go == 0 {
+        (hundredths(share, t.time_soft), usable / t.time_most.to_u64())
+    } else {
+        (share / t.time_to_go_soft.to_u64(), usable / 5 * t.time_to_go_most.to_u64())
+    }
+    let hard = std.num.min(hundredths(share, t.time_hard), most)
     (std.num.min(soft, hard), hard)
 }
 
+/// `part` hundredths of `x`, rounded down, or the largest number if that is too large.
+priv fn hundredths(x: u64, part: i32) -> u64 {
+    (x / 100).saturating_mul(part.to_u64()).saturating_add(x % 100 * part.to_u64() / 100)
+}
+
 priv fn Session.go(mut s: Session, words: Vec<str>, link: Link) needs { std.sys.Stdio, std.sys.Clock } {
-    let go = parse_go(words, s.board.side, s.overhead_ms)
+    let go = parse_go(s.searcher.tune(), words, s.board.side, s.overhead_ms)
     s.searcher.only.clear()
     for text in go.searchmoves {
         match try movegen.parse_uci(s.board, text) {

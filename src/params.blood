@@ -1,0 +1,208 @@
+// Copyright (C) 2026 Faltiy
+// SPDX-License-Identifier: GPL-3.0-only
+
+// Every number of the search, the move ordering, the clock and the evaluation that was chosen by
+// testing and could be chosen differently. Only the piece-square tables are elsewhere, in
+// `eval.blood`, because the `tune` command fits their 768 values all at once.
+//
+// A normal build uses `DEFAULT` and the compiler turns every use into a plain constant. Blood has no
+// build flags, so `scripts/build_tune.blood` turns on `ENABLED` in a copy of the source. That engine
+// reads the numbers from memory and offers those in `knobs` as UCI options.
+
+namespace params
+
+/// Whether the numbers can be changed while the engine runs.
+pub const ENABLED: bool = false
+
+pub const DEFAULT: TuneParams = TuneParams {}
+
+/// Margins are in centipawns and depths in plies.
+@derive(Copy, Eq, Show)
+pub struct TuneParams {
+    /// The first depth searched with a narrow window: shallower scores jump around too much.
+    pub aspiration_depth: i32 = 3
+    pub aspiration_margin: i32 = 25
+    /// Beyond this, guessing again costs more than it saves.
+    pub aspiration_max: i32 = 400
+
+    /// Checks are extended up to this depth.
+    pub extend_depth: i32 = 2
+    /// Internal iterative reduction: from this depth on, positions without a hint lose a ply.
+    pub iir_depth: i32 = 3
+
+    /// Razoring, up to this depth: how far behind alpha, per ply and one ply more.
+    pub razor_depth: i32 = 3
+    pub razor_margin: i32 = 150
+
+    /// Reverse futility pruning, up to this depth: how far ahead of beta, per ply.
+    pub rfp_depth: i32 = 6
+    pub rfp_margin: i32 = 80
+
+    /// Futility pruning, late move pruning and skipping losing moves, all up to this depth.
+    pub skip_depth: i32 = 6
+    pub futility_base: i32 = 100
+    pub futility_margin: i32 = 80
+    /// Late move pruning starts after `lmp_base` moves and `lmp_scale` hundredths of the depth squared.
+    pub lmp_base: i32 = 4
+    pub lmp_scale: i32 = 100
+    /// What a move may lose per ply of depth without being skipped.
+    pub see_quiet: i32 = 60
+    pub see_capture: i32 = 100
+
+    /// Null move pruning takes off `null_base` plies, the depth divided by `null_divisor`, and one for
+    /// each `null_eval_divisor` centipawns above beta, but at most `null_eval_max` of those.
+    pub null_depth: i32 = 3
+    pub null_base: i32 = 3
+    pub null_divisor: i32 = 4
+    pub null_eval_divisor: i32 = 200
+    pub null_eval_max: i32 = 3
+    /// From this depth on, a cutoff by passing must be confirmed by a search without passing.
+    pub null_verify_depth: i32 = 12
+
+    /// Late move reductions start at this depth and after this many moves.
+    pub lmr_depth: i32 = 3
+    pub lmr_moves: i32 = 3
+    /// In hundredths of a ply, and the factor of ln(depth) * ln(moves) in hundredths.
+    pub lmr_base: i32 = 150
+    pub lmr_scale: i32 = 100
+    /// This much history is worth one ply.
+    pub lmr_history: i32 = 8_192
+    /// Above this depth, quiet moves lose one more ply where the table's move is a capture.
+    pub lmr_capture_depth: i32 = 3
+
+    /// Delta pruning: what a capture may win besides the piece it takes.
+    pub delta_margin: i32 = 120
+    /// After this many plies, quiescence search only takes back on the square of the last move. Else
+    /// a position full of hanging pieces can use up the whole search before depth 1 is done.
+    pub free_captures: i32 = 4
+
+    /// What a cutoff adds to the move that caused it, times the depth squared, and the most it may.
+    pub bonus_scale: i32 = 16
+    pub bonus_max: i32 = 1_600
+    /// What it takes from the moves tried before.
+    pub malus_scale: i32 = 16
+    pub malus_max: i32 = 1_600
+    /// What is left of history scores in a new search is one part in this many.
+    pub history_decay: i32 = 2
+    /// The limit of history scores. Fixed, because the groups in `ordering.blood` depend on it.
+    pub history_max: i32 = 16_384
+    /// What one point of victim or attacker counts against the history of captures. Fixed, as above.
+    pub exchange: i32 = 256
+
+    /// How many more moves the clock is shared among, if that is not known.
+    pub time_moves: i32 = 30
+    /// The soft and the hard limit in hundredths of a share.
+    pub time_soft: i32 = 100
+    pub time_hard: i32 = 300
+    /// The quarters of the increment that go into a share.
+    pub time_increment: i32 = 3
+    /// One move gets at most one part of the clock in this many.
+    pub time_most: i32 = 4
+    /// With a known number of moves to go: the soft limit is one part of a share in this many, and one
+    /// move gets at most so many fifths of the clock.
+    pub time_to_go_soft: i32 = 2
+    pub time_to_go_most: i32 = 4
+
+    pub eval: EvalParams = EvalParams {}
+}
+
+/// Centipawns of the evaluation, `mg` for the middlegame and `eg` for the endgame. Fixed while the
+/// engine runs: the `tune` command fits them to games, which is far quicker than playing matches.
+/// What they mean is explained where `eval.blood` uses them.
+@derive(Copy, Eq, Show)
+pub struct EvalParams {
+    // Indexed by `PieceType.index`.
+    pub prices: [i32; 6] = [100, 320, 330, 500, 900, 0]
+    pub mg_values: [i32; 6] = [82, 337, 365, 477, 1025, 0]
+    pub eg_values: [i32; 6] = [94, 281, 297, 512, 936, 0]
+    pub tempo: i32 = 10
+    pub usual_moves: [i32; 6] = [0, 4, 6, 7, 13, 0]
+    pub mg_mobility: [i32; 6] = [0, 4, 5, 2, 1, 0]
+    pub eg_mobility: [i32; 6] = [0, 4, 5, 4, 2, 0]
+    pub max_mobility: i32 = 100
+    // Indexed by how many ranks the pawn is from its own back rank.
+    pub mg_passed: [i32; 8] = [0, 0, 5, 10, 20, 35, 50, 0]
+    pub eg_passed: [i32; 8] = [0, 10, 15, 25, 45, 70, 100, 0]
+    pub king_race: [i32; 8] = [0, 0, 0, 1, 3, 6, 9, 0]
+    pub mg_isolated: i32 = 8
+    pub eg_isolated: i32 = 12
+    pub mg_open: i32 = 20
+    pub eg_open: i32 = 10
+    pub mg_half_open: i32 = 10
+    pub eg_half_open: i32 = 8
+}
+
+/// The numbers to use: `p` in a tuning build, and constants in a normal one. Call this where a number
+/// is needed and not further out, or the compiler may no longer see that it is constant.
+@inline
+pub fn live(p: TuneParams) -> TuneParams { if ENABLED { p } else { DEFAULT } }
+
+/// A number that a tuning build offers as a UCI option.
+pub struct Knob {
+    pub name: str
+    pub min: i32
+    pub max: i32
+    /// A change about this large should be noticeable in a match. `scripts/spsa.blood` starts with it.
+    pub step: i32
+    pub get: fn(TuneParams) -> i32
+    pub with: fn(TuneParams, i32) -> TuneParams
+}
+
+/// Every value from `min` to `max` must be safe together with every other.
+pub fn knobs() -> Vec<Knob> {
+    [
+        Knob { name: "AspirationMargin", min: 5, max: 100, step: 5, get: { p => p.aspiration_margin }, with: { p, v => TuneParams { aspiration_margin: v, ..p } } }
+        Knob { name: "AspirationMax", min: 100, max: 1000, step: 75, get: { p => p.aspiration_max }, with: { p, v => TuneParams { aspiration_max: v, ..p } } }
+        Knob { name: "RazorMargin", min: 50, max: 400, step: 25, get: { p => p.razor_margin }, with: { p, v => TuneParams { razor_margin: v, ..p } } }
+        Knob { name: "RfpMargin", min: 20, max: 200, step: 12, get: { p => p.rfp_margin }, with: { p, v => TuneParams { rfp_margin: v, ..p } } }
+        Knob { name: "FutilityBase", min: 0, max: 300, step: 20, get: { p => p.futility_base }, with: { p, v => TuneParams { futility_base: v, ..p } } }
+        Knob { name: "FutilityMargin", min: 20, max: 200, step: 12, get: { p => p.futility_margin }, with: { p, v => TuneParams { futility_margin: v, ..p } } }
+        Knob { name: "LmpBase", min: 1, max: 12, step: 1, get: { p => p.lmp_base }, with: { p, v => TuneParams { lmp_base: v, ..p } } }
+        Knob { name: "LmpScale", min: 30, max: 300, step: 15, get: { p => p.lmp_scale }, with: { p, v => TuneParams { lmp_scale: v, ..p } } }
+        Knob { name: "SeeQuiet", min: 10, max: 200, step: 12, get: { p => p.see_quiet }, with: { p, v => TuneParams { see_quiet: v, ..p } } }
+        Knob { name: "SeeCapture", min: 20, max: 300, step: 15, get: { p => p.see_capture }, with: { p, v => TuneParams { see_capture: v, ..p } } }
+        Knob { name: "NullBase", min: 1, max: 6, step: 1, get: { p => p.null_base }, with: { p, v => TuneParams { null_base: v, ..p } } }
+        Knob { name: "NullDivisor", min: 2, max: 10, step: 1, get: { p => p.null_divisor }, with: { p, v => TuneParams { null_divisor: v, ..p } } }
+        Knob { name: "NullEvalDivisor", min: 50, max: 500, step: 25, get: { p => p.null_eval_divisor }, with: { p, v => TuneParams { null_eval_divisor: v, ..p } } }
+        Knob { name: "NullEvalMax", min: 0, max: 8, step: 1, get: { p => p.null_eval_max }, with: { p, v => TuneParams { null_eval_max: v, ..p } } }
+        Knob { name: "LmrBase", min: 0, max: 300, step: 15, get: { p => p.lmr_base }, with: { p, v => TuneParams { lmr_base: v, ..p } } }
+        Knob { name: "LmrScale", min: 30, max: 200, step: 10, get: { p => p.lmr_scale }, with: { p, v => TuneParams { lmr_scale: v, ..p } } }
+        Knob { name: "LmrHistory", min: 2000, max: 32000, step: 1000, get: { p => p.lmr_history }, with: { p, v => TuneParams { lmr_history: v, ..p } } }
+        Knob { name: "DeltaMargin", min: 0, max: 400, step: 20, get: { p => p.delta_margin }, with: { p, v => TuneParams { delta_margin: v, ..p } } }
+        Knob { name: "BonusScale", min: 1, max: 64, step: 3, get: { p => p.bonus_scale }, with: { p, v => TuneParams { bonus_scale: v, ..p } } }
+        Knob { name: "BonusMax", min: 200, max: 8000, step: 250, get: { p => p.bonus_max }, with: { p, v => TuneParams { bonus_max: v, ..p } } }
+        Knob { name: "MalusScale", min: 1, max: 64, step: 3, get: { p => p.malus_scale }, with: { p, v => TuneParams { malus_scale: v, ..p } } }
+        Knob { name: "MalusMax", min: 200, max: 8000, step: 250, get: { p => p.malus_max }, with: { p, v => TuneParams { malus_max: v, ..p } } }
+        Knob { name: "TimeMoves", min: 10, max: 60, step: 3, get: { p => p.time_moves }, with: { p, v => TuneParams { time_moves: v, ..p } } }
+        Knob { name: "TimeSoft", min: 30, max: 200, step: 10, get: { p => p.time_soft }, with: { p, v => TuneParams { time_soft: v, ..p } } }
+        Knob { name: "TimeHard", min: 100, max: 800, step: 30, get: { p => p.time_hard }, with: { p, v => TuneParams { time_hard: v, ..p } } }
+    ]
+}
+
+/// Changes the number called `name`, in any case, to `value` or the nearest one allowed. Returns
+/// `None` if there is no such option.
+pub fn changed(p: TuneParams, name: str, value: u64) -> Option<TuneParams> {
+    for k in knobs() {
+        if std.text.ascii_lower_str(k.name) == std.text.ascii_lower_str(name) {
+            let n = std.num.min(value, k.max.to_u64()).to_i32()
+            return .Some((k.with)(p, std.num.max(n, k.min)))
+        }
+    }
+    .None
+}
+
+/// The lines that offer the options to a GUI.
+pub fn options() -> str {
+    let out = ""
+    for k in knobs() {
+        out.push("option name ${k.name} type spin default ${(k.get)(DEFAULT)} min ${k.min} max ${k.max}\n")
+    }
+    out
+}
+
+/// The same numbers for `scripts/spsa.blood`, one per line: name, default, min, max and step.
+pub fn table() -> str {
+    let out = ""
+    for k in knobs() { out.push("${k.name} ${(k.get)(DEFAULT)} ${k.min} ${k.max} ${k.step}\n") }
+    out
+}
