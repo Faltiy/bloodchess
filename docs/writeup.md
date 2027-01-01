@@ -338,13 +338,13 @@ blood run --release scripts/rating.blood -- bloodchess.exe --stockfish stockfish
 It needs an idle machine and prints two numbers:
 
 - **Rating:** from timed games against Stockfish held to its own `UCI_Elo` levels, and against any engine given with `--rated ELO:PATH`. All games are fitted together. Stockfish's developers set the levels on the CCRL scale, but with a clock of 120+1, and a weakened engine does not play like a naturally weaker one. So treat the rating as an estimate, and compare only numbers made with the same options and the same Stockfish.
-- **Engines with a known rating:** Ubuntu packages `fruit`, `toga2` and `glaurung`, which speak UCI and have CCRL ratings. Its `crafty` does not speak UCI. The script turns off their books and gives them one thread, so use ratings for one CPU. CCRL plays with a much longer clock, so this rating is an estimate too:
-
-  ```bash
-  blood run --release scripts/rating.blood -- ./bloodchess --levels 0 --rated 2695:/usr/games/fruit --rated 2846:/usr/games/toga2 --rated 2779:/usr/games/glaurung --stockfish /usr/games/stockfish --seed 211
-  ```
-
 - **Handicap:** the nodes per move with which full-strength Stockfish scores 50% against our fixed 100,000. This is the progress measure: the closer to ours, the better. It does not depend on the machine, and it does not notice speed.
+
+**Engines with a known rating:** Ubuntu packages `fruit`, `toga2` and `glaurung`, which speak UCI and have CCRL ratings. Its `crafty` does not speak UCI. The script turns off their books and gives them one thread, so use ratings for one CPU. CCRL plays with a much longer clock, so this rating is an estimate too:
+
+```bash
+blood run --release scripts/rating.blood -- ./bloodchess --levels 0 --rated 2695:/usr/games/fruit --rated 2846:/usr/games/toga2 --rated 2779:/usr/games/glaurung --stockfish /usr/games/stockfish --seed 211
+```
 
 Run it after each large change and log both in section 7.2. The lost games are saved as `position` commands that any UCI engine can load.
 
