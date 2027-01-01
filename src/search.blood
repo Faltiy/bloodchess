@@ -784,7 +784,8 @@ needs { std.sys.Clock, Control } {
                     }
                     s.stack.frames[stack.slot(ply)].cutoffs += 1
                     if m.is_quiet() { s.stack.add_killer(ply, m) }
-                    s.ordering.learn(b, s.moves[ply], i, depth, s.last_move(ply))
+                    let attacked = if m.is_quiet() { picks.threats(b) } else { 0 }
+                    s.ordering.learn(b, s.moves[ply], i, depth, s.last_move(ply), attacked)
                     break
                 }
             }
