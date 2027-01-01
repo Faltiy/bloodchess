@@ -403,7 +403,7 @@ def main():
         print(f"new: {describe_net(args.new_net)}\nold: {describe_net(args.old_net)}", flush=True)
     try:
         saved = Saved(args.save, args)
-    except SaveError as e:
+    except (SaveError, OSError) as e:  # an engine may be missing
         print(f"FAILED: {e}")
         return 3
     code = 3
