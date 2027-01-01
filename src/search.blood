@@ -449,7 +449,7 @@ needs { std.sys.Clock, Control } {
         if ply == 0 && !s.allows(m) { continue }
         // Near the leaves, a move that gives material away has no time to show what it is for.
         // Checks stay, for the same reason as above.
-        if may_drop && best > -score.MATE_BOUND && !see.at_least(b, m, -max_loss(depth, m)) && !gives_check(mut b, m) { continue }
+        if may_drop && loses_too_much(mut b, m, depth, best) { continue }
         s.make(mut b, ply, m)
         let first = best == -score.INF
         // With good ordering the first move is usually the best one, and to show that the others
@@ -532,6 +532,12 @@ priv fn gives_check(mut b: board.Board, m: Move) -> bool {
     let found = b.in_check(b.side)
     b.unmake_move(m)
     found
+}
+
+/// Whether `m` gives away more than `depth` can make up for. Never so for a check, or while `best`
+/// still says that the side to move is mated.
+priv fn loses_too_much(mut b: board.Board, m: Move, depth: u64, best: i32) -> bool {
+    best > -score.MATE_BOUND && !see.at_least(b, m, -max_loss(depth, m)) && !gives_check(mut b, m)
 }
 
 /// The centipawns that a move may lose without being skipped.

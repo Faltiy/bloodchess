@@ -21,7 +21,7 @@ priv const MAX_HISTORY: i32 = 16_384
 priv const MAX_BONUS: i32 = 1_600
 
 /// How much one point of victim or attacker counts against the history of captures. A capture that
-/// did well passes one that did badly and takes the next better piece, but seldom more.
+/// did well passes one that did badly and takes the next better piece, and sometimes more.
 priv const EXCHANGE: i32 = 256
 
 /// Keeps the worst capture with the worst history in the group of captures. See `is_unproven`.
@@ -120,8 +120,9 @@ pub fn is_refutation(rating: i32) -> bool { rating >= COUNTER && rating < TACTIC
 /// The new rating for such a move once it is known to lose material.
 pub fn demoted(rating: i32) -> i32 { rating - TACTICAL + LOSING }
 
-/// Learns from the move `tried[n]` causing a cutoff `depth` plies deep. The captures before it were
-/// tried in vain, so they lose what it gains, and so do the quiet moves if it is quiet itself.
+/// Learns from the move `tried[n]` causing a cutoff `depth` plies deep. The captures before it,
+/// searched or skipped, were no use, so they lose what it gains, and so do the quiet moves if it is
+/// quiet itself.
 pub fn Ordering.learn(mut o: Ordering, b: board.Board, tried: MoveList, n: u64, ply: u64, depth: u64, last: Move) {
     let m = tried.at(n)
     let bonus = std.num.min(16 * (depth * depth).to_i32(), MAX_BONUS)

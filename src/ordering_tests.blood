@@ -87,11 +87,18 @@ test "a new search drops killers and halves history, a new game drops everything
     let l = list(b, ["e2e4"])?
     let last = Move.new(Square.from_index(52), Square.from_index(51), FLAG_QUIET)
     o.learn(b, l, 0, 0, 2, last)
+    let c = board.Board.from_fen("4k3/8/8/3Pp3/8/8/8/K3R3 w - e6 0 1")?
+    let taken = list(c, ["d5e6", "e1e5"])?
+    o.learn(c, taken, 0, 0, 2, MOVE_NONE)
     o.new_search()
     assert o.killers[0].is_none() && o.history[history_slot(Color.White, l.at(0))] == 32
+    assert o.captures[capture_slot(c, taken.at(0))] == 32
+    // En passant takes a pawn, though the square is empty.
+    assert victim_of(c, taken.at(0)) == PieceType.Pawn && victim_of(c, taken.at(1)) == PieceType.Pawn
     assert o.counter(b, last) == l.at(0)
     o.clear()
     assert o.counter(b, last).is_none() && o.history[history_slot(Color.White, l.at(0))] == 0
+    assert o.captures[capture_slot(c, taken.at(0))] == 0
 }
 
 priv fn rate_plain(o: Ordering, b: board.Board, m: Move) -> i32 { o.rate(b, m, 0, MOVE_NONE, MOVE_NONE) }
