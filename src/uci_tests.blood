@@ -157,6 +157,101 @@ test "the clock is never overspent" {
     assert share_of_clock(60_030, 0, 0, 30) == (1000, 6000)
 }
 
+/// `go` for one side, with the other side's clock and increment set to `theirs`.
+priv fn go_on_clock(side: Color, left: str, increment: str, rest: str, theirs: str) -> search.Limits {
+    let line = if side == Color.White {
+        "go wtime $left btime $theirs winc $increment binc $theirs$rest"
+    } else {
+        "go wtime $theirs btime $left winc $theirs binc $increment$rest"
+    }
+    go(line, side).limits
+}
+
+test "extreme clocks" {
+    for side in [Color.White, Color.Black] {
+        // The other side's numbers must not matter, whether there is nothing or plenty.
+        for theirs in ["0", "1000000000"] {
+            for (left, increment, rest, soft, hard) in [
+                // The last move before new time is added still keeps the overhead, and more.
+                ("1030", "0", " movestogo 1", 500u64, 800u64),
+                // No moves to go means the same as not saying.
+                ("60030", "0", " movestogo 0", 1000, 6000),
+                ("60030", "0", "", 1000, 6000),
+                // The increment arrives only after the move, so it cannot be spent on it.
+                ("50", "2000", "", 16, 16),
+                ("30", "2000", "", 0, 0),
+                ("-5", "2000", "", 0, 0),
+                // Eleven days.
+                ("1000000000", "0", "", 16_666_666, 99_999_996),
+            ] {
+                let limits = go_on_clock(side, left, increment, rest, theirs)
+                assert (limits.soft_ms, limits.hard_ms) == (soft, hard)
+            }
+            // Too large to hold. Nothing may overflow, here or when it is compared with the time.
+            let most = go_on_clock(side, "99999999999999999999999", "99999999999999999999999", "", theirs)
+            assert most.soft_ms <= most.hard_ms && most.hard_ms < std.u64.MAX - 30
+        }
+    }
+}
+
+/// Searches, and returns the result and how many milliseconds the clock moved.
+priv fn timed(mut s: search.Searcher, mut b: board.Board, limits: search.Limits) -> (search.Found, u64)
+needs { std.sys.Clock } {
+    let start = std.sys.Clock.now()
+    provide { search.Control.Quiet } {
+        let found = s.run(mut b, limits)
+        (found, (std.sys.Clock.now() - start) / 1_000_000)
+    }
+}
+
+test "a search on an extreme clock ends in time" {
+    provide { std.sys.Clock.Test } {
+        // As if the computer had been on for thirty years.
+        std.sys.Clock.Test.advance(std.time.seconds(1_000_000_000))
+        // The clock is read every 1,024 nodes, and each look takes 5 ms.
+        std.sys.Clock.Test.set_step(std.time.millis(5))
+        let s = search.Searcher.new(1)
+        for (fen, side) in [
+            ("r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1", Color.White),
+            ("r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R b KQkq - 0 1", Color.Black),
+        ] {
+            let b = board.Board.from_fen(fen)?
+            for (left, increment, rest) in [
+                (50u64, 2000u64, ""), (31, 2000, ""), (330, 0, " movestogo 1"), (530, 0, " movestogo 0"), (530, 0, ""),
+            ] {
+                let limits = go_on_clock(side, "$left", "$increment", rest, "1000000000")
+                let (found, taken) = timed(mut s, mut b, limits)
+                assert !found.best.is_none() && taken < left
+            }
+            // With days to think, only the depth ends the search.
+            let long = go_on_clock(side, "1000000000", "0", " depth 3", "1")
+            let (found, _) = timed(mut s, mut b, long)
+            assert found.depth == 3
+        }
+    }
+}
+
+test "the time lasts until the last move before new time is added" {
+    provide { std.sys.Clock.Test } {
+        // A slow computer: about 200,000 nodes a second.
+        std.sys.Clock.Test.set_step(std.time.millis(5))
+        let s = search.Searcher.new(1)
+        let b = board.Board.startpos()
+        let clocks = [2000u64, 2000]
+        for ply in 0u64..80 {
+            let i = ply % 2
+            let left = clocks[i]
+            let line = "go wtime ${clocks[0]} btime ${clocks[1]} movestogo ${40 - ply / 2}"
+            let (found, taken) = timed(mut s, mut b, go(line, b.side).limits)
+            assert taken < left
+            clocks[i] = left - taken
+            // Decided early. The clocks held until here.
+            if found.best.is_none() { break }
+            b.make_move(found.best)
+        }
+    }
+}
+
 test "hash options" {
     let s = Session.new()
     for (line, want) in [
