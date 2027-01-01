@@ -99,49 +99,6 @@ pub fn is_legal(b: board.Board, threats: board.KingThreats, m: Move) -> bool {
     bitboard.has(Restriction.new(king, threats).allowed(m.from()), m.to())
 }
 
-/// Whether any move at all, even one from another position, is legal here. Quicker than listing the
-/// legal moves and looking for it.
-pub fn is_playable(b: board.Board, m: Move) -> bool {
-    let us = b.side
-    let from = m.from()
-    let to = m.to()
-    let piece = b.piece_at(from)
-    if piece.is_none() || piece.color() != us { return false }
-    let kind = piece.kind()
-    if m.is_castle() || m.is_en_passant() || m.is_promotion() {
-        // Rare, and with conditions of their own.
-        if kind != PieceType.King && kind != PieceType.Pawn { return false }
-        let all = MoveList.new()
-        legal(b, mut all)
-        for i in 0..all.len() { if all.at(i) == m { return true } }
-        return false
-    }
-    if m.is_capture() {
-        if m.flags() != FLAG_CAPTURE || !bitboard.has(b.color_mask(us.flip()), to) { return false }
-    } else if bitboard.has(b.occupied, to) {
-        return false
-    }
-    let reach = match kind {
-        .Pawn => {
-            // Reaching the last rank without promoting is not a move.
-            if bitboard.has(bitboard.RANK_1 | bitboard.RANK_8, to) { return false }
-            if m.is_capture() { attacks.pawn(us, from) } else {
-                let white = us == Color.White
-                let one = forward(bitboard.of(from), white) & ~b.occupied
-                let third = if white { bitboard.RANK_3 } else { bitboard.RANK_6 }
-                if m.is_double_push() { forward(one & third, white) } else { one }
-            }
-        }
-        .Knight => attacks.knight(from)
-        .Bishop => attacks.bishop(from, b.occupied)
-        .Rook => attacks.rook(from, b.occupied)
-        .Queen => attacks.queen(from, b.occupied)
-        _ => attacks.king(from)
-    }
-    if kind != PieceType.Pawn && m.is_double_push() { return false }
-    bitboard.has(reach, to) && is_legal(b, b.king_threats(us), m)
-}
-
 /// Where pieces other than the king may go.
 @derive(Copy)
 priv struct Restriction {

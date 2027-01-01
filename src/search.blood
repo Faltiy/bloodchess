@@ -423,30 +423,16 @@ needs { std.sys.Clock, Control } {
         }
     }
 
-    // The table's move is so often enough by itself that the others are only listed once it is not.
-    let hint_only = ply > 0 && !hint.is_none() && movegen.is_playable(b, hint)
     s.moves[ply].clear()
-    if hint_only {
-        s.moves[ply].push(hint)
-        s.scores[ply].set(0, ordering.HINT)
-    } else {
-        movegen.legal(b, mut s.moves[ply])
-        if s.moves[ply].is_empty() { return if checked { score.mated_at(ply) } else { score.DRAW } }
-        s.rate_moves(b, ply, hint)
-    }
+    movegen.legal(b, mut s.moves[ply])
+    if s.moves[ply].is_empty() { return if checked { score.mated_at(ply) } else { score.DRAW } }
+    s.rate_moves(b, ply, hint)
 
     let best = -score.INF
     let best_move = MOVE_NONE
     let low = alpha
     let clock_draws = s.clock_draws
-    for i in 0..MAX_MOVES {
-        if i == 1 && hint_only {
-            s.moves[ply].clear()
-            movegen.legal(b, mut s.moves[ply])
-            s.rate_moves(b, ply, hint)
-            // Already searched.
-            let _ = s.best_left(ply, 0)
-        }
+    for i in 0..s.moves[ply].len() {
         // `drop_quiets` may have made the list shorter.
         if i >= s.moves[ply].len() { break }
         let m = s.next_move(b, ply, i)
@@ -664,8 +650,17 @@ needs { std.sys.Clock, Control } {
     if ply > 0 && s.is_draw(mut b, ply) { return score.DRAW }
     if ply >= score.MAX_PLY - 1 { return s.evaluate(b, ply) }
 
+    // A result of any depth will do here.
+    let hint = MOVE_NONE
+    if s.table.probe(b.hash) is .Some(known) {
+        hint = known.best
+        if settles(known, ply, alpha, beta) && b.halfmove_clock < NEAR_FIFTY && s.reuse_scores { return known.score_at(ply) }
+    }
+
     let best = -score.INF
+    let best_move = MOVE_NONE
     let low = alpha
+    let clock_draws = s.clock_draws
     s.moves[ply].clear()
     if checked {
         movegen.legal(b, mut s.moves[ply])
@@ -675,7 +670,7 @@ needs { std.sys.Clock, Control } {
         if best > low { low = best }
         movegen.captures(b, mut s.moves[ply])
     }
-    s.rate_moves(b, ply, MOVE_NONE)
+    s.rate_moves(b, ply, hint)
     let static_eval = best
 
     // Worked out once a capture is worth playing, which often none is.
@@ -714,12 +709,19 @@ needs { std.sys.Clock, Control } {
             best = value
             if value > low {
                 low = value
+                best_move = m
                 s.extend_line(ply, m)
                 if low >= beta { break }
             }
         }
     }
     if best == -score.INF { return score.mated_at(ply) }
+    // As in `negamax`, but with no use for the move alone: a capture is soon found again. Where only
+    // taking back is tried, the result depends on the last move, which the table does not know.
+    if s.clock_draws == clock_draws && ply < s.leaf + MAX_FREE_CAPTURES {
+        let bound = if best >= beta { tt.Bound.Lower } else if best > alpha { tt.Bound.Exact } else { tt.Bound.Upper }
+        s.table.store(b.hash, best_move, best, tt.QUIET_DEPTH, bound, ply)
+    }
     best
 }
 

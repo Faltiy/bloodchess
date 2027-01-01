@@ -268,6 +268,53 @@ test "quiescence search sees mate when in check" {
     }
 }
 
+test "quiescence search answers from the table, but never for a deeper search" {
+    provide { std.sys.Clock.Fixed, Control.Quiet } {
+        // The rook can be taken.
+        let b = board.Board.from_fen("4k3/8/8/3r4/4P3/8/8/4K3 w - - 0 1")?
+        let s = Searcher.new(1)
+        let value = quiesce(mut s, mut b, 1, -score.INF, score.INF, b.in_check(b.side))
+        let .Some(e) = s.table.probe(b.hash) else { assert false; return }
+        assert e.depth.to_u64() == tt.QUIET_DEPTH && e.bound == tt.Bound.Exact && e.score_at(1) == value
+        assert e.best.to_uci() == "e4d5"
+        // A wrong score shows where it is used: where the window already settles the question ...
+        s.table.store(b.hash, e.best, 5_000, tt.QUIET_DEPTH, tt.Bound.Exact, 1)
+        assert quiesce(mut s, mut b, 1, 0, 1, b.in_check(b.side)) == 5_000
+        // ... but not inside the window, near the 50-move rule, or one ply deep.
+        assert quiesce(mut s, mut b, 1, -score.INF, score.INF, b.in_check(b.side)) == value
+        s.table.store(b.hash, e.best, 5_000, tt.QUIET_DEPTH, tt.Bound.Exact, 1)
+        assert negamax(mut s, mut b, 1, 1, 0, 1, false, b.in_check(b.side)) < 5_000
+        let late = board.Board.from_fen("4k3/8/8/3r4/4P3/8/8/4K3 w - - 80 90")?
+        s.clear()
+        s.table.store(late.hash, e.best, 5_000, tt.QUIET_DEPTH, tt.Bound.Exact, 1)
+        assert quiesce(mut s, mut late, 1, 0, 1, late.in_check(late.side)) < 5_000
+    }
+}
+
+test "quiescence search does not store results that depend on the last move" {
+    provide { std.sys.Clock.Fixed, Control.Quiet } {
+        let b = board.Board.from_fen("4k3/8/8/3r4/4P3/8/8/4K3 w - - 0 1")?
+        // From here on only taking back is tried, so the rook may be left alone.
+        for (ply, stored) in [(MAX_FREE_CAPTURES - 1, true), (MAX_FREE_CAPTURES, false)] {
+            let s = Searcher.new(1)
+            let _ = quiesce(mut s, mut b, ply, -score.INF, score.INF, b.in_check(b.side))
+            assert s.table.probe(b.hash).is_some() == stored
+        }
+    }
+}
+
+test "quiescence search does not store what the 50-move rule decided" {
+    provide { std.sys.Clock.Fixed, Control.Quiet } {
+        // In check, every king move but the capture is a draw on the hundredth ply.
+        let b = board.Board.from_fen("1k6/8/8/8/8/8/4r3/4K2Q w - - 99 100")?
+        let s = Searcher.new(1)
+        // Else the quiet moves are skipped once the capture is found.
+        s.trust_order = false
+        let _ = quiesce(mut s, mut b, 1, -score.INF, score.INF, b.in_check(b.side))
+        assert s.clock_draws > 0 && s.table.probe(b.hash).is_none()
+    }
+}
+
 /// Collects what a search reports.
 priv shareable service Seen { fn all() -> str; }
 
@@ -324,7 +371,7 @@ test "a score outside the window is reported as a bound, and then exactly" {
         ("1r3rk1/p1qpn2p/2pb1p1P/n5p1/P2NPPQ1/2PB2PR/2P5/R1B1K3 b Q - 1 19", "upper"),
         ("2r1kb2/Qb2ppp1/1pq2n2/8/8/2N5/PPPP1PPP/R1B1K1NR w KQ - 0 13", "upper"),
         ("rnb1kbnr/1p3ppp/8/q2p4/pp6/3P4/P1PNPPPP/R2QKBNR b KQkq - 1 10", "lower"),
-        ("3rkb1r/pq1bpp2/5n1p/1BB1N1p1/Pp2P3/2P4P/1PQ2PP1/R4RK1 b k - 0 18", "lower"),
+        ("7r/1p2k3/1bp1p2p/p2pP1p1/P2P4/1P1Q2P1/5B1P/6K1 w - - 1 28", "lower"),
     ] {
         provide { std.sys.Clock.Fixed, Kinds } {
             let found = solve(fen, NARROW_FROM)?
@@ -544,7 +591,7 @@ needs { std.sys.Clock, Control } {
     best
 }
 
-// At depth 3 no stored score can come from a deeper search, so the values must be equal.
+// Stored scores may come from a deeper search, even at depth 1, so they are not used either.
 test "narrow windows do not change the value of a position" {
     provide { std.sys.Clock.Fixed, Control.Quiet } {
         for fen in [
@@ -557,8 +604,10 @@ test "narrow windows do not change the value of a position" {
                 // Guesses depend on the window, so both go without.
                 let plain = Searcher.new(1)
                 plain.trust_order = false
+                plain.reuse_scores = false
                 let s = Searcher.new(1)
                 s.trust_order = false
+                s.reuse_scores = false
                 let want = plain_value(mut plain, mut b, depth, 0, -score.INF, score.INF)
                 assert s.run(mut b, Limits { depth }).score == want
             }

@@ -140,14 +140,14 @@ A move changes two to four of the net's 768 inputs, so `src/tracker.blood` works
 
 The tests compare the sums with a full rebuild after every move and every undone move, for each kind of move and in random games. They also check that whole searches visit the same number of positions either way.
 
-Search speed on the dev PC on 2026-12-31, over 4 positions of 300,000 nodes each, median of 9 runs. The net has width 128 and was trained on 900 games:
+CPU time per position searched, on the dev PC on 2026-12-31: 5 positions of 300,000 nodes each, median of 14 alternating runs with other programs running. The net has width 128 and was trained on 900 games:
 
-| | Positions per second |
-|---|---|
-| Classical evaluation | 0.33 million |
-| Net, following moves | 0.40 million |
+| | Time | Positions per second |
+|---|---|---|
+| Classical evaluation | 526 ns | 1.90 million |
+| Net, following moves | 568 ns | 1.76 million |
 
-The two search different trees, so this is not the cost of the evaluation alone.
+So a net costs about 8% more per position (0.98 to 1.16 times between runs). The two search different trees, so this is not the cost of the evaluation alone.
 
 ## Checking the math
 
@@ -246,7 +246,7 @@ Dev PC: Ryzen 5 5600X (6 cores), RTX 3060 12 GB, 32 GB RAM, about 960 GB free di
 Lower loss does not mean stronger play, so only games decide. Every net plays two matches against the current best, which is the classical evaluation until a net beats it:
 
 ```powershell
-python scripts/match.py bloodchess.exe --new-net net2.net --old-net net1.net --nodes 10000 --tc 8+0.08
+python scripts/match.py .\bloodchess.exe --new-net net2.net --old-net net1.net --nodes 10000 --tc 8+0.08
 ```
 
 Leave out `--old-net` to play against the classical evaluation. Both sides run the same exe, and the match breaks if a net does not load.
@@ -262,6 +262,7 @@ Leave out `--old-net` to play against the classical evaluation. Both sides run t
 4. The net is accepted only if the timed match ends with `ACCEPTED`. `UNDECIDED` is not enough.
 5. Log every net below, rejected ones too. The script prints the SHA-256 of both nets and, for the timed match, their speed. Keep the files of rejected nets until the next one is accepted.
 6. An accepted net that becomes the engine's own evaluation changes the `bench` number. Put the new number in `bench.txt` in the same commit. A net loaded with `EvalFile` does not change it, because `bench` uses the evaluation inside the engine.
+7. To pick one of several nets, such as those with different result weights (#168), compare them with `--nodes` only. The pick then plays both matches with a new `--seed`, because the best of many looks better than it is.
 
 What a result means:
 
@@ -278,7 +279,8 @@ One row per net, oldest first. A result is Elo with its 95% margin and the numbe
 
 | Net | SHA-256 | Date | Dataset | Settings | Loss | Against | 10,000 nodes | `8+0.08` | Speed | Accepted |
 |---|---|---|---|---|---|---|---|---|---|---|
-| Classical baseline (`3756bc9`) | No file | 2026-12-31 | None | Hand-written, bench 212,416 | — | — | 0, the reference | 0, the reference | 0.33 (at BC-150) | The best so far |
-| Smoke test, width 128 | Not recorded | 2026-12-31 | 900 games at 1,000 nodes, 70,036 positions kept | 10 superbatches of 1,024 batches | 0.000027, learned by heart | — | Not played | Not played | 0.40 (at BC-150) | No, made only to test the tools |
+| Classical baseline (`3756bc9`) | No file | 2026-12-31 | None | Hand-written, bench 212,416 | — | — | 0, the reference | 0, the reference | 1.76 | The best so far |
+| Smoke test, width 128 | Not recorded | 2026-12-31 | 900 games at 1,000 nodes, 70,036 positions kept | 10 superbatches of 1,024 batches | 0.000027, learned by heart | — | Not played | Not played | Not measured | No, made only to test the tools |
+| Second test net, width 128 | `e58e8802e72c8ca7655d34a03d4463b6457f5ffa648aadff8f25de1ffd50c85a` | 2026-12-31 | The same 900 games | 4 superbatches of 1,024 batches, result weight 0.75 | 0.000129, learned by heart | Classical | -918 ± 836, 100 games | -918 ± 836, 100 games | 1.53 | No, rejected. Made only to test the tools |
 
-Both speeds are from [Following moves](#following-moves), not from a match.
+The second test net scored one draw and 99 losses in each match (seed 1, `6aeb475`), so its margin means little. Both speeds are from the timed match, which ran with other programs open. No game was lost on time.

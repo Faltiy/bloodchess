@@ -229,6 +229,57 @@ For changes that keep the node count. Build both engines with the same flags. Af
 - **How repeatable it is:** on 2026-12-31, with 94% of the other cores busy, an engine against a copy of itself gave 0.994x (0.989 to 1.016) by CPU cost, and 1.000x (0.984 to 1.007) on one core. By wall time the ranges were 0.983 to 1.055 and 0.934 to 1.071. So do not claim less than about 2% from a busy computer. The script warns when other programs use more than 20% of the other cores.
 - `--core` is the same as starting with `start /affinity`. It did not narrow the range on a busy computer, where other programs use that core too.
 
+### 4.10 Two Classes of Change
+
+Every change to the engine belongs to one of two classes, and the node count of `bench` (section 4.8) decides which:
+
+| | Non-functional | Functional |
+|---|---|---|
+| What it is | A speedup, a cleanup, or anything else that plays the same | A change to the search, the evaluation or the use of the clock |
+| `bench` | The number in `bench.txt`, unchanged | Usually a new number, put in `bench.txt` in the same commit |
+| A speedup must show | A gain by CPU cost whose whole range is above 1 (section 4.9) | — |
+| A cleanup must show | No loss by CPU cost: the range reaches 1 or more. Not needed if the compiled engine cannot have changed | — |
+| A gain in strength must show | — | `ACCEPTED` with `--elo0 0 --elo1 10`, the defaults |
+| A simplification or a bug fix must show | — | `ACCEPTED` with `--elo0 -10 --elo1 0`: nothing is lost |
+| A large change must also show | — | No loss in a second match with longer searches |
+| Log it in | Section 7, for a speedup | Section 7.1, accepted or not |
+
+- **When in doubt, it is functional.** The same `bench` number is necessary but does not prove that nothing changed. `bench` never uses the clock, so time management is functional even though the number stays. So is a rule for rare positions that none of the 24 contain.
+- **One idea per match.** Do not mix the classes in one commit: a speedup that hides in a functional change is never measured.
+- **Large** means that the effect may depend on depth: pruning, reductions, extensions, the table, or a new net. Nets have rules of their own in `docs/training.md`.
+- **Correctness comes first.** A fix for a crash, an illegal move or a broken rule goes in even if its match is undecided. Say so in the log.
+- **Undecided is not accepted.** If the match is stopped early, log it as undecided, and say why if the change is kept anyway.
+
+First build the old engine from the commit the branch started at, in a folder beside this one, and the new one here:
+
+```powershell
+git worktree add --detach ../bloodchess-base (git merge-base origin/main HEAD)
+powershell -ExecutionPolicy Bypass -File ../bloodchess-base/scripts/verify.ps1
+powershell -ExecutionPolicy Bypass -File scripts/verify.ps1
+```
+
+`verify.ps1` builds each `bloodchess.exe` with the same flags. On Windows, `blood build` alone often fails to link, because it does not find the MSVC libraries.
+
+Then compare them:
+
+```powershell
+# Both classes: is the node count the one in bench.txt?
+./bloodchess.exe bench
+
+# Non-functional: the speed
+python scripts/speed.py bloodchess.exe ../bloodchess-base/bloodchess.exe
+
+# Functional: the first match, on a busy machine or on an idle one
+python scripts/match.py bloodchess.exe ../bloodchess-base/bloodchess.exe --nodes 10000
+python scripts/match.py bloodchess.exe ../bloodchess-base/bloodchess.exe --tc 8+0.08
+
+# A large change: the second match, with longer searches and another seed
+python scripts/match.py bloodchess.exe ../bloodchess-base/bloodchess.exe --nodes 40000 --seed 2 --elo0 -10 --elo1 0
+python scripts/match.py bloodchess.exe ../bloodchess-base/bloodchess.exe --tc 40+0.4 --seed 2 --elo0 -10 --elo1 0
+```
+
+Each match needs only one of its two lines. A change to the clock needs `--tc`. If a node of the new engine costs more CPU time, fixed nodes are unfair to the old one: see `--old-nodes` in section 4.6. Remove the folder with `git worktree remove ../bloodchess-base`.
+
 ## 5. Development Environment & Toolchain
 
 Primary target is **native Windows 10/11 x86-64** (`x86_64-pc-windows-msvc`, experimental in Blood `0.x`):
@@ -239,7 +290,7 @@ Primary target is **native Windows 10/11 x86-64** (`x86_64-pc-windows-msvc`, exp
   - Windows 10 or 11 SDK
   - CPU: `x86-64-v3` (AVX2) default; set `BLOOD_CPU=generic` or `x86-64` on older CPUs
 - **Release flags:** build every exe with `--opt 3 --lto full`, as the gate and CI do. This includes the ones for matches and data generation. Never compare two builds with different flags. A build takes about 15 to 20 s instead of a few (see section 7), so leave the flags out when speed does not matter. `BLOOD_CPU=native` and `--lto thin` showed no gain over this in brief trials (BC-167).
-- **Fastest build:** `blood run scripts/build_fast.blood -- bloodchess.exe "C:\Program Files\LLVM\bin\llvm-profdata.exe"` adds profile-guided optimization, with a profile from a full LTO build. On Linux arm64 it gave 1.11x at depth 9 and 1.20x at depth 12 over the release flags, and the same node count. It takes three times as long and needs Clang's profiling runtime. Brief trials on Windows, without such a profile, had shown no gain (BC-167), and the script has not been run there yet. Use it for the engine you play with, not in the gate.
+- **Fastest build:** `blood run scripts/build_fast.blood -- bloodchess.exe "C:\Program Files\LLVM\bin\llvm-profdata.exe"` adds profile-guided optimization, with a profile from a full LTO build. On Linux arm64 it was about 1.15 times as fast as the release flags, with the same node count (section 7). It takes three times as long and needs Clang's profiling runtime. Brief trials on Windows, without such a profile, had shown no gain (BC-167), and the script has not been run there yet. Use it for the engine you play with, not in the gate.
 - **CI:** `.github/workflows/verify.yml` runs the gate on Linux x86-64 with Blood pinned to 0.0.27 by SHA-256. It covers the Linux build; Windows is checked with `scripts/verify.ps1`.
 - **Fallback:** WSL2 Linux x86-64 if experimental Windows quirks block progress (WSL2 also supports `blood rewrite`).
 
@@ -339,7 +390,9 @@ Record one row per measured change, on an idle machine, with the exact build fla
 | Legal generation | 2026-12-30 | BC-070 | `blood build` | Ryzen 5 5600X, 1 thread | — | — | — | — | Only legal moves are generated, from the checkers and pinned pieces. Against a build of the commit before, alternating runs, best of 9: 1.35x as fast on `startpos` perft(5), 1.30x on Kiwipete perft(4), 1.47x on position 6 perft(4). Other programs were running, so only the ratios mean anything. |
 | Honest `bench` time | 2026-12-31 | BC-166 | `blood build` | Ryzen 5 5600X, 1 thread | — | — | 2.40 M | — | Same engine, new clock: `bench` no longer times the creation of its 24 tables. Best of 12 alternating runs, old against new: 0.68 M and 1.65 M at depth 5, 2.13 M and 2.40 M at depth 9, which is now the default. Other programs were running. Do not compare with numbers from before. |
 | Full link-time optimization | 2026-12-31 | BC-167 | `--opt 3 --lto full` | Ryzen 5 5600X, 1 thread | — | — | 3.14 M | — | Against `blood build` of the same commit, `bench` at depth 9, 20 alternating runs: 1.38x as fast by CPU cycles (median, from 1.19 to 1.58) and 1.45x by wall time (1.18 to 1.86). Best runs: 299 ms against 433 ms. With the CPU full, the cycles said 1.39x. Same node count at depths 5 and 9. Once the computer had warmed up, a build took 14 to 21 s instead of 3 to 5 s. Other programs used about half the CPU, so the gain on an idle PC is still to be measured. |
-| Less work per position | 2026-12-31 | BC-168 to BC-170 | `--opt 3 --lto full` | Arm Cortex-A78 (cloud), 1 thread | — | — | 8.24 M at depth 15 | — | Main before it (`f13603f`): 5.60 M at depth 15, so 1.48x. At depth 9, 4.46 M against 3.32 M. With `scripts/build_fast.blood`: 9.50 M and 5.09 M. Median of 7 runs on an idle machine. Not measured on x86-64. Single steps by CPU time, at depth 9: piece sums kept with the board 1.10x, moving a piece in one step 1.02x or more, move rating and picking 1.04x, pawn terms found once 1.03x, the table's move before the others about 1.04x, early exits in exchanges 1.01x, asking about check once 1.01x, kept evaluations 1.01x (1.035x at depth 12). Tried and dropped for lack of a gain: reading the transposition table earlier, a two-pass maximum for picking moves, stopping at the first attacker in king steps, one multiplication per piece type in mobility (slower). |
+| Evaluation sums kept in `Board` | 2027-01-01 | BC-168 | `--opt 3 --lto full` | Intel(R) Xeon(R) Processor @ 2.10GHz, cloud machine, 1 thread | — | — | 3.73 M | — | Same node counts at depths 5 and 9. Each step against the one before, with `scripts/speed.py`, by CPU cost. Material, piece squares and phase updated by `put` and `take`: 1.059x (1.049 to 1.081). Passed pawns found once, not twice: 1.017x (1.004 to 1.025) at depth 13, after 1.014x (1.004 to 1.026) at depth 9 and 1.006x (1.000 to 1.014) at depth 11. Both together: 1.076x (1.055 to 1.144), from 3.32 M. Rejected: finding the files with pawns once for rooks and isolated pawns, 1.005x (0.985 to 1.017) and 0.994x (0.984 to 1.003). A build against its own copy: 1.003x (0.997 to 1.005). Not measured on Windows. |
+| Less work per position | 2026-12-31 | BC-168 to BC-170 | `--opt 3 --lto full` | Arm Cortex-A78 (cloud), 1 thread | — | — | 6.46 M at depth 13 | — | Against main (`ec557f8`), same node counts at depths 9 and 13, by CPU cost: 1.168x (1.166 to 1.172) at depth 13, where main reaches 5.53 M, and 1.128x (1.125 to 1.134) at depth 9. Single steps at depth 9, measured before the last merge: moving a piece in one step, not undoing hash and sums, and skipping pawns with nothing to take; move rating and picking without looking up the list each time 1.041x (1.039 to 1.043); exchanges that stop once their outcome is certain 1.013x (1.011 to 1.016); check asked about once per move, and captures tested without playing them 1.011x (1.010 to 1.016); evaluations of recent positions kept 1.012x (1.009 to 1.015), and 1.035x (1.032 to 1.039) at depth 12. Tried and rejected: reading the transposition table earlier 1.001x, a two-pass maximum for picking moves 0.996x, stopping at the first attacker in king steps 0.996x, one multiplication per piece type in mobility 0.954x. Not measured on x86-64. |
+| Profile-guided build | 2026-12-31 | BC-058 | `scripts/build_fast.blood` | Arm Cortex-A78 (cloud), 1 thread | — | — | 7.39 M at depth 13 | — | The same engine against main (`ec557f8`) with release flags: 1.349x (1.344 to 1.354) at depth 13, 1.267x (1.255 to 1.274) at depth 9. Same node counts. Not tried on Windows. |
 
 ### 7.1 Match Log
 
@@ -386,5 +439,6 @@ One row per tested change, rejected ones included. All matches use `scripts/matc
 | 2026-12-31 | The harmless ideas together, first version (BC-144) | `0aa64a2` (BC-150) | 5,000 nodes each | 1,024 | 397 / 311 / 316 | +28 ± 17 | Accepted | Seed 151, a fresh match after picking the best of four stacks. At 40,000 nodes (seed 152, 598 games): +38 ± 21. It hid quick mates, among them Morphy's mate in two, so it was changed once more. |
 | 2026-12-31 | The same, but no razoring when there is a quiet check, and root moves keep half their depth (BC-144) | `0aa64a2` (BC-150) | 5,000 nodes each | 448 | 203 / 121 / 124 | +62 ± 28 | Accepted | Seed 161. CPU time per node is the same (median of 14 alternating runs 1.00, from 0.78 to 1.36, other programs running). Median depth 7 instead of 5. Of 28 known mates it finds 23 within 2,000 nodes and 27 within 10,000; before, 26 and 28. |
 | 2026-12-31 | The same, with longer searches (BC-144) | `0aa64a2` (BC-150) | 40,000 nodes each | 1,266 | 463 / 422 / 381 | +23 ± 15 | Accepted | Seed 162. |
-| 2026-12-31 | Less work per position, and the table's move searched before the others are listed (BC-168 to BC-170) | main (`f13603f`) | 5,000 nodes each | 1,336 | 485 / 403 / 448 | +10 ± 15 | Undecided | Seed 170. Only a check that nothing was lost, because the order of moves changed slightly. Median depth stays 7. |
-| 2026-12-31 | The same, built with `scripts/build_fast.blood` | main (`f13603f`), release flags | 0.5+0.01 | 198 | 91 / 79 / 28 | +115 ± 41 | Accepted | Seed 172. Different builds on purpose, to show what the speed is worth. 4.77 against 3.45 million nodes per second in these games, on a cloud Arm machine. Seed 171 was accepted too. A match that stops early tends to overstate the gain. |
+| 2026-12-31 | Quiescence search reads and writes the transposition table (BC-125) | The same build without it (`f70146e`) | 10,000 nodes, 10,800 for the old build | 4,950 | 1764 / 1519 / 1667 | +7 ± 8 | Undecided | Seed 125. Paused near the end, and the script then exited without a verdict. |
+| 2026-12-31 | The same, with longer searches (BC-125) | The same build without it (`f70146e`) | 40,000 nodes, 43,200 for the old build | 1,406 | 518 / 459 / 429 | +22 ± 15 | Accepted | Seed 126. Played before BC-144 changed quiescence search. |
+| 2026-12-31 | The same on top of BC-144, not storing results where only taking back was tried (BC-125) | The same build without it (`3756bc9`) | 40,000 nodes, 43,600 for the old build | 2,206 | 747 / 777 / 682 | +10 ± 11 | Undecided | Seed 127, stopped after 20 minutes. At 40,000 nodes a move it needs 1.09 times the CPU time (median of 10 alternating runs from 1.04 to 1.41, other programs running). Median depth with 5,000 nodes: 7 on random positions, as before, and 7 instead of 6 on positions from games. |

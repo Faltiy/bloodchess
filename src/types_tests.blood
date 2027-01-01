@@ -148,7 +148,8 @@ priv fn fill_move_list() -> u64 {
     list.swap(0, MAX_MOVES - 1)
     scores.swap(0, MAX_MOVES - 1)
     let undo = UndoInfo {
-        captured: NO_PIECE, castling: ALL_CASTLING, ep_square: NO_SQUARE, halfmove_clock: 0, hash: 0, placed: 0
+        captured: NO_PIECE, castling: ALL_CASTLING, ep_square: NO_SQUARE, halfmove_clock: 0, hash: 0,
+        mg: 0, eg: 0, phase: 0
     }
     list.len() + scores.at(0).to_u64() + undo.captured.index()
 }

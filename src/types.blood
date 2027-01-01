@@ -251,7 +251,9 @@ pub struct UndoInfo {
     pub ep_square: Square
     pub halfmove_clock: u16
     pub hash: u64
-    pub placed: i64
+    pub mg: i32
+    pub eg: i32
+    pub phase: i32
 }
 
 /// No legal position has more than 218 moves, so 256 slots never fill up.

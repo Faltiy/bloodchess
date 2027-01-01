@@ -22,7 +22,7 @@ priv const TEMPO: i32 = 10
 
 /// What each piece adds to the phase, which says how much of the middlegame is left: `MAX_PHASE`
 /// with all pieces on the board, 0 with only kings and pawns. Indexed by `Piece.index`.
-priv const PHASES: [i32; 12] = [0, 1, 1, 2, 4, 0, 0, 1, 1, 2, 4, 0]
+pub const PHASES: [i32; 12] = [0, 1, 1, 2, 4, 0, 0, 1, 1, 2, 4, 0]
 priv const MAX_PHASE: i32 = 24
 
 // Drawn as White sees the board, rank 8 first, so White's square `s` is entry `s ^ 56`
@@ -153,40 +153,21 @@ priv const EG_BONUS: [[i32; 64]; 6] = [
     ],
 ]
 
-/// Value and bonus of a piece on a square, positive for White and negative for Black, and its
-/// phase, in one number that `Board` can add up: middlegame in the low 20 bits, endgame in the
-/// next 20, phase above. Even 64 queens overflow none of them.
-priv fn placed_table() -> [[i64; 64]; 12] {
-    let t: [[i64; 64]; 12] = [[0; 64]; 12]
+/// Value and bonus of every piece on every square, positive for White and negative for Black.
+/// `Board` keeps the sums over its pieces.
+priv fn score_table(values: [i32; 6], bonus: [[i32; 64]; 6]) -> [[i32; 64]; 12] {
+    let t: [[i32; 64]; 12] = [[0; 64]; 12]
     for kind in 0..6 {
         for s in 0..64 {
-            t[kind][s] = pack(MG_VALUES[kind] + MG_BONUS[kind][s ^ 56], EG_VALUES[kind] + EG_BONUS[kind][s ^ 56], PHASES[kind])
-            t[kind + 6][s] = pack(-(MG_VALUES[kind] + MG_BONUS[kind][s]), -(EG_VALUES[kind] + EG_BONUS[kind][s]), PHASES[kind])
+            t[kind][s] = values[kind] + bonus[kind][s ^ 56]
+            t[kind + 6][s] = -(values[kind] + bonus[kind][s])
         }
     }
     t
 }
 
-priv fn pack(mg: i32, eg: i32, phase: i32) -> i64 {
-    mg.to_i64() + eg.to_i64() * (1 << 20) + phase.to_i64() * (1 << 40)
-}
-
-/// The middlegame score, the endgame score and the phase in a sum of packed numbers. A negative
-/// part borrows from the one above, so each is taken out before the next is read.
-priv fn unpack(sum: i64) -> (i32, i32, i32) {
-    let mg = low_part(sum)
-    let rest = sum - mg >> 20
-    let eg = low_part(rest)
-    (mg.to_i32(), eg.to_i32(), (rest - eg >> 20).to_i32())
-}
-
-/// The low 20 bits as a signed number.
-priv fn low_part(x: i64) -> i64 { ((x & 0xF_FFFF) ^ 0x8_0000) - 0x8_0000 }
-
-priv const PLACED: [[i64; 64]; 12] = placed_table()
-
-/// What a piece on a square adds to `Board.placed`. See `placed_table`.
-pub fn placed(p: Piece, s: Square) -> i64 { PLACED[p.index()][s.index()] }
+pub const MG_SCORES: [[i32; 64]; 12] = score_table(MG_VALUES, MG_BONUS)
+pub const EG_SCORES: [[i32; 64]; 12] = score_table(EG_VALUES, EG_BONUS)
 
 // Mobility: centipawns for each square a piece can safely go to, above or below a usual number.
 // The piece tables already price a normal position, so a normal number must add nothing. The
@@ -274,10 +255,8 @@ priv fn passed_pawns(b: board.Board, color: Color) -> u64 {
     ours & ~stopped
 }
 
-/// The middlegame and endgame bonus for one color's passed pawns.
-priv fn passed_score(b: board.Board, color: Color) -> (i32, i32) { score_passed(b, color, passed_pawns(b, color)) }
-
-priv fn score_passed(b: board.Board, color: Color, passed: u64) -> (i32, i32) {
+/// The middlegame and endgame bonus for one color's passed pawns, `passed`.
+priv fn passed_score(b: board.Board, color: Color, passed: u64) -> (i32, i32) {
     let mg: i32 = 0
     let eg: i32 = 0
     let left = passed
@@ -301,18 +280,13 @@ priv const EG_ISOLATED: i32 = 12
 /// can defend.
 priv fn isolated_pawns(b: board.Board, color: Color) -> u64 {
     let ours = b.pieces_of(color, PieceType.Pawn)
-    isolated_among(ours, files_of(ours))
+    let files = fill_north(fill_south(ours))
+    ours & ~(bitboard.east(files) | bitboard.west(files))
 }
 
-priv fn isolated_among(pawns: u64, files: u64) -> u64 { pawns & ~(bitboard.east(files) | bitboard.west(files)) }
-
-/// Every square of the files that `bb` has a square on.
-@overflow(wrap)
-priv fn files_of(bb: u64) -> u64 {
-    let x = bb | bb >> 32
-    x |= x >> 16
-    x |= x >> 8
-    (x & 0xFF) * 0x0101_0101_0101_0101
+/// How many more isolated pawns Black has than White.
+priv fn isolated_balance(b: board.Board) -> i32 {
+    isolated_pawns(b, Color.Black).popcount().to_i32() - isolated_pawns(b, Color.White).popcount().to_i32()
 }
 
 /// Centipawns for each rook on a file with no pawns, and on one with enemy pawns only.
@@ -323,12 +297,9 @@ priv const EG_HALF_OPEN: i32 = 8
 
 /// How many of a color's rooks are on open files, and how many on half-open ones.
 priv fn rook_files(b: board.Board, color: Color) -> (i32, i32) {
-    let ours = files_of(b.pieces_of(color, PieceType.Pawn))
-    free_rooks(b.pieces_of(color, PieceType.Rook) & ~ours, files_of(b.pieces_of(color.flip(), PieceType.Pawn)))
-}
-
-/// The same for rooks on files without pawns of their own, given the files of the enemy's.
-priv fn free_rooks(free: u64, theirs: u64) -> (i32, i32) {
+    let ours = fill_north(fill_south(b.pieces_of(color, PieceType.Pawn)))
+    let theirs = fill_north(fill_south(b.pieces_of(color.flip(), PieceType.Pawn)))
+    let free = b.pieces_of(color, PieceType.Rook) & ~ours
     ((free & ~theirs).popcount().to_i32(), (free & theirs).popcount().to_i32())
 }
 
@@ -345,10 +316,9 @@ priv fn king_steps(a: Square, b: Square) -> i32 {
 }
 
 /// The endgame bonus for passed pawns whose next square is near their own king and far from the
-/// enemy's. The enemy king counts more: it is the one that can stop the pawn for good.
-priv fn king_race(b: board.Board, color: Color) -> i32 { score_race(b, color, passed_pawns(b, color)) }
-
-priv fn score_race(b: board.Board, color: Color, passed: u64) -> i32 {
+/// enemy's. The enemy king counts more: it is the one that can stop the pawn for good. `passed`
+/// are the color's passed pawns.
+priv fn king_race(b: board.Board, color: Color, passed: u64) -> i32 {
     let eg: i32 = 0
     let left = passed
     while left != 0 {
@@ -365,34 +335,24 @@ priv fn score_race(b: board.Board, color: Color, passed: u64) -> i32 {
 
 /// The score without mobility, from the side to move's point of view, and the phase.
 priv fn piece_score(b: board.Board) -> (i32, i32) {
-    let (mg, eg, phase) = unpack(b.placed)
-    // Several terms need the files of the pawns and the passed pawns, so find them once.
-    let white_pawns = b.pieces_of(Color.White, PieceType.Pawn)
-    let black_pawns = b.pieces_of(Color.Black, PieceType.Pawn)
-    let white_files = files_of(white_pawns)
-    let black_files = files_of(black_pawns)
-    let isolated = isolated_among(black_pawns, black_files).popcount().to_i32()
-        - isolated_among(white_pawns, white_files).popcount().to_i32()
-    let (white_open, white_half) = free_rooks(b.pieces_of(Color.White, PieceType.Rook) & ~white_files, black_files)
-    let (black_open, black_half) = free_rooks(b.pieces_of(Color.Black, PieceType.Rook) & ~black_files, white_files)
+    let mg = b.mg
+    let eg = b.eg
+    let white_passed = passed_pawns(b, Color.White)
+    let black_passed = passed_pawns(b, Color.Black)
+    let (white_mg, white_eg) = passed_score(b, Color.White, white_passed)
+    let (black_mg, black_eg) = passed_score(b, Color.Black, black_passed)
+    mg += white_mg - black_mg
+    eg += white_eg - black_eg
+    let isolated = isolated_balance(b)
+    let (white_open, white_half) = rook_files(b, Color.White)
+    let (black_open, black_half) = rook_files(b, Color.Black)
     let open = white_open - black_open
     let half_open = white_half - black_half
     mg += MG_ISOLATED * isolated + MG_OPEN * open + MG_HALF_OPEN * half_open
     eg += EG_ISOLATED * isolated + EG_OPEN * open + EG_HALF_OPEN * half_open
-    let white_passed = passed_pawns(b, Color.White)
-    if white_passed != 0 {
-        let (passed_mg, passed_eg) = score_passed(b, Color.White, white_passed)
-        mg += passed_mg
-        eg += passed_eg + score_race(b, Color.White, white_passed)
-    }
-    let black_passed = passed_pawns(b, Color.Black)
-    if black_passed != 0 {
-        let (passed_mg, passed_eg) = score_passed(b, Color.Black, black_passed)
-        mg -= passed_mg
-        eg -= passed_eg + score_race(b, Color.Black, black_passed)
-    }
-    let white = taper(mg, eg, phase)
-    (TEMPO + (if b.side == Color.White { white } else { -white }), phase)
+    eg += king_race(b, Color.White, white_passed) - king_race(b, Color.Black, black_passed)
+    let white = taper(mg, eg, b.phase)
+    (TEMPO + (if b.side == Color.White { white } else { -white }), b.phase)
 }
 
 /// How much better the side to move's mobility is, never more than `MAX_MOBILITY` either way.
