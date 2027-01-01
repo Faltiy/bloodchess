@@ -140,6 +140,8 @@ pub struct Searcher {
     priv verifying: bool
     /// The ply at which the current quiescence search began.
     priv leaf: u64
+    /// The depth that the root is being searched to.
+    priv root_depth: u64
     /// Cutoffs in `negamax`, and how many of them the first legal move caused.
     priv cutoffs: u64
     priv first_cutoffs: u64
@@ -208,6 +210,7 @@ pub fn Searcher.new(hash_mb: u64) -> Searcher {
         rising_score: score.DRAW
         verifying: false
         leaf: 0
+        root_depth: 0
         cutoffs: 0
         first_cutoffs: 0
         stack: stack.SearchStack.new()
@@ -331,6 +334,7 @@ priv fn answer_in(mut b: board.Board, line: [Move]) -> Move {
 priv fn Searcher.deepen(mut s: Searcher, mut b: board.Board, depth: u64, expected: i32, checked: bool) -> i32
 needs { std.sys.Clock, Control } {
     let result = expected
+    s.root_depth = depth
     let window = window_around(s.params, expected, depth)
     loop {
         let value = negamax(mut s, mut b, depth, 0, window.low, window.high, Node.Root, checked)
@@ -541,23 +545,34 @@ needs { std.sys.Clock, Control } {
     let at_root = node == Node.Root
     let has_window = is_pv(node)
     let hint = MOVE_NONE
+    // Set while `singular` asks about the other moves of this position. What the table knows is about
+    // all of them, and the result here must not get into it.
+    let excluded = s.stack.before(ply, 0).excluded
+    let partial = !excluded.is_none()
+    // The score that the hinted move is known to reach, if that is worth a closer look.
+    let proven: Option<i32> = .None
     if stats.ENABLED { s.count_probe(table_key(b)) }
     if s.table.probe(table_key(b)) is .Some(known) {
         hint = known.best
         s.stack.frames[stack.slot(ply)].tt_hit = true
-        if !at_root && known.depth.to_u64() >= depth && settles(known, ply, alpha, beta) && s.reuse_scores {
+        if !at_root && !partial && known.depth.to_u64() >= depth && settles(known, ply, alpha, beta) && s.reuse_scores {
             // Positions before this one may have a lower clock, and must not keep this score.
             if known.clocked { s.clock_draws += 1 }
             if stats.ENABLED { s.stats.table_cutoffs += 1 }
             return known.score_at(ply)
         }
+        if depth >= s.tune().singular_depth.to_u64() && known.depth.to_u64() + 3 >= depth && !hint.is_none()
+            && (known.bound == tt.Bound.Lower || known.bound == tt.Bound.Exact) && !score.is_mate(known.score_at(ply)) {
+            proven = .Some(known.score_at(ply))
+        }
     }
+    if partial { hint = MOVE_NONE }
     // The last depth's best line is a better guide at the root than the table.
     if at_root { hint = s.line[0] }
 
     // Without a move to try first, the search here is slow and its result less use. The next time
     // round there will be one.
-    if depth >= s.tune().iir_depth.to_u64() && hint.is_none() && !at_root && s.trust_order {
+    if depth >= s.tune().iir_depth.to_u64() && hint.is_none() && !at_root && !partial && s.trust_order {
         depth -= 1
         if stats.ENABLED { s.stats.unguided += 1 }
     }
@@ -575,7 +590,7 @@ needs { std.sys.Clock, Control } {
         hope = static_eval + s.tune().futility_base + s.tune().futility_margin * depth.to_i32()
         // So far behind that only captures or checks could help. If there is no check to give and
         // the captures do not, nothing will.
-        if depth <= s.tune().razor_depth.to_u64() && s.trust_order && static_eval + s.tune().razor_margin * (depth.to_i32() + 1) < alpha
+        if !partial && depth <= s.tune().razor_depth.to_u64() && s.trust_order && static_eval + s.tune().razor_margin * (depth.to_i32() + 1) < alpha
             && !has_quiet_check(mut s, b, ply) {
             s.leaf = ply
             let value = quiesce(mut s, mut b, ply, alpha, beta, .Some(checked))
@@ -585,11 +600,11 @@ needs { std.sys.Clock, Control } {
             }
         }
         // So far ahead that a few more plies are unlikely to lose it all.
-        if depth <= s.tune().rfp_depth.to_u64() && static_eval - s.tune().rfp_margin * depth.to_i32() >= beta {
+        if !partial && depth <= s.tune().rfp_depth.to_u64() && static_eval - s.tune().rfp_margin * depth.to_i32() >= beta {
             if stats.ENABLED { s.stats.standing_cutoffs += 1 }
             return static_eval
         }
-        if depth >= s.tune().null_depth.to_u64() && static_eval >= beta && may_pass(s, b, ply) {
+        if !partial && depth >= s.tune().null_depth.to_u64() && static_eval >= beta && may_pass(s, b, ply) {
             let value = pass(mut s, mut b, depth, ply, beta, static_eval, node)
             if s.stopped { return 0 }
             if stats.ENABLED {
@@ -600,9 +615,34 @@ needs { std.sys.Clock, Control } {
         }
     }
 
+    // Whether the hinted move is searched a ply deeper. Not where the line is already twice as long as
+    // it was meant to be, or a row of forced moves could go on for ever.
+    let deeper = false
+    if proven is .Some(known) {
+        if !at_root && !partial && !s.verifying && s.trust_order && s.reuse_scores && ply < 2 * s.root_depth {
+            let bar = known - s.tune().singular_margin * depth.to_i32()
+            let others = singular(mut s, mut b, depth, ply, bar, hint, node, checked)
+            if s.stopped { return 0 }
+            deeper = others < bar
+            // Without its best move the position still reaches beta, so with it, it surely does.
+            let enough = !deeper && bar >= beta
+            if stats.ENABLED {
+                s.stats.singular_tries += 1
+                if deeper { s.stats.singular_extensions += 1 }
+                if enough { s.stats.multi_cutoffs += 1 }
+            }
+            if enough { return bar }
+        }
+    }
+
     s.moves[ply].clear()
     movegen.legal(b, mut s.moves[ply])
-    if s.moves[ply].is_empty() { return if checked { score.mated_at(ply) } else { score.DRAW } }
+    if partial { drop_move(mut s, ply, excluded) }
+    if s.moves[ply].is_empty() {
+        // The excluded move was the only one. That is no mate, but the others are no better than alpha.
+        if partial { return alpha }
+        return if checked { score.mated_at(ply) } else { score.DRAW }
+    }
     if stats.ENABLED { s.count_quiets(ply) }
     s.rate_moves(b, ply, hint)
 
@@ -646,7 +686,8 @@ needs { std.sys.Clock, Control } {
         // are no better is quicker than to find out how good they are. Quiet moves far down the
         // list are not even searched to the full depth, unless that makes them look good.
         let value = if first {
-            -negamax(mut s, mut b, depth - 1, ply + 1, -beta, -low, first_child(node), gives_check)
+            let more = if deeper && m == hint { 1 } else { 0 }
+            -negamax(mut s, mut b, depth - 1 + more, ply + 1, -beta, -low, first_child(node), gives_check)
         } else {
             let less = if checked || !s.trust_order || !m.is_quiet() || gives_check { 0 } else {
                 let usual = reduction(s.params, depth, i, s.scores[ply].at(i), has_window)
@@ -701,6 +742,7 @@ needs { std.sys.Clock, Control } {
             }
         }
     }
+    if partial { return best }
     let bound = if best >= beta { tt.Bound.Lower } else if best > alpha { tt.Bound.Exact } else { tt.Bound.Upper }
     // With `searchmoves`, or after the first of several lines, the root's result is not the
     // position's true value.
@@ -714,6 +756,36 @@ needs { std.sys.Clock, Control } {
         }
     }
     best
+}
+
+/// What the position is worth without `m`, its best move as far as the table knows: at least `bar`,
+/// or less. Less means that everything depends on `m`. Call it before this ply's moves are generated.
+priv fn singular(mut s: Searcher, mut b: board.Board, depth: u64, ply: u64, bar: i32, m: Move, node: Node, checked: bool) -> i32
+needs { std.sys.Clock, Control } {
+    let at = stack.slot(ply)
+    let before = s.stack.frames[at]
+    s.stack.frames[at].excluded = m
+    let child = if is_pv(node) { Node.Cut } else { node }
+    let value = negamax(mut s, mut b, (depth - 1) / 2, ply, bar - 1, bar, child, checked)
+    // Keep what this position knew about itself, but also the killers just found.
+    let killers = s.stack.frames[at].killers
+    s.stack.frames[at] = before
+    s.stack.frames[at].killers = killers
+    // The moves tried without `m` say nothing about the ones tried after it.
+    s.stack.frames[at + 1].cutoffs = 0
+    value
+}
+
+/// Takes `m` off this ply's list, if it is there.
+priv fn drop_move(mut s: Searcher, ply: u64, m: Move) {
+    let last = s.moves[ply].len()
+    for i in 0..last {
+        if s.moves[ply].at(i) == m {
+            s.moves[ply].swap(i, last - 1)
+            s.moves[ply].truncate(last - 1)
+            return
+        }
+    }
 }
 
 /// For `stats`: what the table knows about a position.

@@ -27,6 +27,10 @@ pub struct TuneParams {
 
     /// Checks are extended up to this depth.
     pub extend_depth: i32 = 2
+    /// Singular extensions: from this depth on, the table's move is searched one ply deeper if all others
+    /// stay this many centipawns per ply below its score.
+    pub singular_depth: i32 = 8
+    pub singular_margin: i32 = 4
     /// Internal iterative reduction: from this depth on, positions without a hint lose a ply.
     pub iir_depth: i32 = 3
 
@@ -166,6 +170,7 @@ pub fn knobs() -> Vec<Knob> {
         Knob { name: "LmpScale", min: 30, max: 300, step: 15, get: { p => p.lmp_scale }, with: { p, v => TuneParams { lmp_scale: v, ..p } } }
         Knob { name: "SeeQuiet", min: 10, max: 200, step: 12, get: { p => p.see_quiet }, with: { p, v => TuneParams { see_quiet: v, ..p } } }
         Knob { name: "SeeCapture", min: 20, max: 300, step: 15, get: { p => p.see_capture }, with: { p, v => TuneParams { see_capture: v, ..p } } }
+        Knob { name: "SingularMargin", min: 1, max: 12, step: 1, get: { p => p.singular_margin }, with: { p, v => TuneParams { singular_margin: v, ..p } } }
         Knob { name: "NullBase", min: 1, max: 6, step: 1, get: { p => p.null_base }, with: { p, v => TuneParams { null_base: v, ..p } } }
         Knob { name: "NullDivisor", min: 2, max: 10, step: 1, get: { p => p.null_divisor }, with: { p, v => TuneParams { null_divisor: v, ..p } } }
         Knob { name: "NullEvalDivisor", min: 50, max: 500, step: 25, get: { p => p.null_eval_divisor }, with: { p, v => TuneParams { null_eval_divisor: v, ..p } } }

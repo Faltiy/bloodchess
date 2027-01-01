@@ -31,6 +31,7 @@ test "a normal build counts nothing, and one with statistics counts consistently
         assert c.quiets_played + c.futile_moves + c.late_moves <= c.quiets_made
         assert c.null_cutoffs > 0 && c.null_cutoffs <= c.null_tries
         assert c.reduced > 0 && c.researched <= c.reduced
+        assert c.singular_extensions + c.multi_cutoffs <= c.singular_tries
         assert c.standing_cutoffs > 0 && c.late_moves > 0 && c.losing_moves > 0 && c.check_extensions > 0
     }
 }

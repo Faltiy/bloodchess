@@ -245,7 +245,7 @@ After the node count, it prints a table: how often the first move causes the cut
 
 - The switch is the constant `ENABLED` in `src/stats.blood`, because Blood has no build flags. The script turns it on in a copy of the source. In normal builds it is off, and the compiler leaves every count out.
 - **Counting something new:** add a field to `stats.Counts`, a line to `to_text`, and `if stats.ENABLED { s.stats.NAME += 1 }` where it happens. A new kind of pruning or extension should get a count.
-- There are no lines for ProbCut, singular extensions and multi-cut, because the search has none of them.
+- There is no line for ProbCut, because the search does not have it.
 - "Quiet moves not played" counts what a move generator that works in stages could save at most. Today all moves are generated at once.
 
 ### 4.9 Comparing Speed
@@ -413,11 +413,11 @@ Sizes and alignments in bytes, from `std.mem.size_of` and `align_of` on x86-64 L
 | `Move` | 2 | 2 | |
 | `MoveList` | 520 | 8 | 256 moves and a length |
 | `MoveScores` | 1,024 | 4 | 256 scores |
-| `stack.Frame` | 24 | 8 | One ply |
-| `stack.SearchStack` | 3,264 | 8 | 136 frames, inside `Searcher` |
+| `stack.Frame` | 32 | 8 | One ply |
+| `stack.SearchStack` | 4,352 | 8 | 136 frames, inside `Searcher` |
 | `tt.Entry` | 16 | 8 | No `TTCluster`: a position has one slot, and four slots fill a line |
 | `tt.Table` | 32 | 8 | The entries are on the heap |
-| `ordering.Ordering` | 536 | 8 | 460 of it is a copy of `TuneParams`, which only a tuning build reads. Heap tables: counters 1,536, history 32,768, captures 18,432 |
+| `ordering.Ordering` | 544 | 8 | 468 of it is a copy of `TuneParams`, which only a tuning build reads. Heap tables: counters 1,536, history 32,768, captures 18,432 |
 | `search.Searcher` | 4,848 | 8 | One per search, with two copies of `TuneParams` |
 
 - **Padding:** Blood orders fields itself, so sorting them by hand saves nothing: `{ u8, u64, u8 }` takes 16 bytes, not the 24 of C.

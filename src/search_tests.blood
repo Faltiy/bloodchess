@@ -1223,3 +1223,60 @@ test "several lines, stopped anywhere, give a legal move" {
         }
     }
 }
+
+/// Asks `singular` about the moves of `fen` other than `m`, `depth` plies deep.
+priv fn others_reach(mut s: Searcher, mut b: board.Board, m: Move, depth: u64, bar: i32) -> i32
+needs { std.sys.Clock, Control } {
+    // Something must have led here, since only ply 0 is the root.
+    s.stack.clear()
+    singular(mut s, mut b, depth, 1, bar, m, Node.Cut, b.in_check(b.side))
+}
+
+test "without its only legal move a position is not mate, and the table learns nothing" {
+    provide { std.sys.Clock.Fixed, Control.Quiet } {
+        // In check, and only the king can move, to one square.
+        let b = board.Board.from_fen("k7/8/1K6/8/8/8/8/R7 b - - 0 1")?
+        let legal = MoveList.new()
+        movegen.legal(b, mut legal)
+        assert legal.len() == 1
+        let s = Searcher.new(1)
+        for bar in [-500i32, 0, 500] {
+            assert others_reach(mut s, mut b, legal.at(0), 9, bar) == bar - 1
+            assert s.table.probe(table_key(b)) is .None
+            assert s.stack.before(1, 0).excluded.is_none()
+        }
+    }
+}
+
+test "the other moves are judged without the excluded one, and the table keeps what it knew" {
+    provide { std.sys.Clock.Fixed, Control.Quiet } {
+        // Only taking the queen keeps White in the game.
+        let b = board.Board.from_fen("3qk3/8/8/8/8/8/8/3RK3 w - - 0 1")?
+        let before = b.hash
+        let takes = movegen.parse_uci(b, "d1d8")?
+        let waits = movegen.parse_uci(b, "e1f1")?
+        let s = Searcher.new(1)
+        s.table.store(table_key(b), takes, 400, 9, tt.Bound.Lower, 1)
+        s.stack.frames[stack.slot(1)].static_eval = 77
+        assert others_reach(mut s, mut b, takes, 9, 0) < 0
+        assert others_reach(mut s, mut b, waits, 9, 0) >= 0
+        let kept = match s.table.probe(table_key(b)) {
+            .Some(e) => e.best == takes && e.depth == 9 && e.score_at(1) == 400
+            .None => false
+        }
+        assert kept
+        assert b.hash == before
+    }
+}
+
+test "excluding a move that is not in the list changes nothing" {
+    let b = board.Board.startpos()
+    let s = Searcher.new(1)
+    movegen.legal(b, mut s.moves[3])
+    drop_move(mut s, 3, MOVE_NONE)
+    assert s.moves[3].len() == 20
+    let m = s.moves[3].at(4)
+    drop_move(mut s, 3, m)
+    assert s.moves[3].len() == 19
+    for i in 0..19 { assert s.moves[3].at(i) != m }
+}
