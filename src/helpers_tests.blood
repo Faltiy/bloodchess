@@ -1,0 +1,95 @@
+// Copyright (C) 2026 Faltiy
+// SPDX-License-Identifier: GPL-3.0-only
+
+namespace search
+
+test "helpers leave everything as it was and give legal moves" {
+    provide { std.sys.Clock.Fixed, Control.Quiet, std.tasks.PoolTasks } {
+        let s = Searcher.new(1)
+        let helpers = s.make_helpers(1)
+        let b = board.Board.startpos()
+        for _ in 0..20 {
+            let before = b.hash
+            let crew = Crew.new(1)
+            let found = s.run_with(mut helpers, crew, mut b, Limits { depth: 5 })
+            assert b.hash == before && helpers.len() == 1
+            // The table came back, with what the search has found.
+            assert s.table.probe(before).is_some()
+            assert found.depth == 5
+            let legal = MoveList.new()
+            movegen.legal(b, mut legal)
+            let known = false
+            for i in 0..legal.len() { if legal.at(i) == found.best { known = true } }
+            assert known
+            b.make_move(found.best)
+        }
+    }
+}
+
+test "a helper searches until it is told to stop, and its nodes count" {
+    provide { std.tasks.PoolTasks } {
+        let s = Searcher.new(1)
+        let helpers = s.make_helpers(1)
+        let b = board.Board.startpos()
+        let crew = Crew.new(1)
+        let shared = s.lend()
+        let h = std.mem.replace(mut helpers, [])
+        let team = std.sync.Mutex.new(move h)
+        scope {
+            let work = fork { team.with { mut all => help(mut all[0], shared, b, crew, 0, true) } }
+            while crew.nodes() < 20_000 { let _ = std.tasks.scope_cancelled() }
+            crew.stop.value.store(true, .Relaxed)
+            work.join_ok()
+        }
+        let _ = std.sync.Mutex.into_inner(move team)
+        assert crew.nodes() >= 20_000 && shared.table.probe(b.hash).is_some()
+        // Told before it starts, it does nothing.
+        let done = crew.nodes()
+        let late = s.make_helpers(1)
+        help(mut late[0], shared, b, crew, 0, true)
+        assert crew.nodes() == done
+    }
+}
+
+test "a helper asks the endgame tables while another thread does, unless they are turned off" {
+    provide { std.sys.MemFs } {
+        syzygy.write_test_tables()?
+        let s = Searcher.new(1)
+        s.tables = syzygy.open("t").tables
+        // A few captures lead to the tables, and there is far too much to search for a helper to finish.
+        let b = board.Board.from_fen("8/2p1p3/8/1P1P4/8/8/8/K6k w - - 0 1")?
+        for use_tables in [true, false] {
+            let crew = Crew.new(2)
+            let team = std.sync.Mutex.new(s.make_helpers(2))
+            let shared = s.lend()
+            provide { std.tasks.PoolTasks } {
+                scope {
+                    let work = fork {
+                        team.with { mut all =>
+                            std.tasks.par_for_chunks_mut(mut all, 1) { index, mut one =>
+                                help(mut one[0], shared, b, crew, index, use_tables)
+                            }
+                        }
+                    }
+                    while crew.nodes() < 20_000 { let _ = std.tasks.scope_cancelled() }
+                    crew.stop.value.store(true, .Relaxed)
+                    work.join_ok()
+                }
+            }
+            s.take_back(move shared)
+            assert s.tables.largest == 4
+            let hits: u64 = 0
+            for h in std.sync.Mutex.into_inner(move team) { hits += h.table_hits }
+            assert (hits > 0) == use_tables
+        }
+    }
+}
+
+test "the limit on nodes counts every thread, and is left to the search without helpers" {
+    let alone = Crew.new(0)
+    assert !alone.is_past(0)
+    let crew = Crew.new(2)
+    add(crew.counts[0], 1024)
+    add(crew.counts[1], 2048)
+    assert crew.nodes() == 3072 && !crew.is_past(4097) && crew.is_past(5120)
+}
