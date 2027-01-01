@@ -2,6 +2,7 @@
 name = "trainer"
 version = "0.1.0"
 edition = "2024"
+license = "MIT"
 publish = false
 default-run = "trainer"
 description = "Trains bloodchess's neural nets with bullet. Not part of the engine."
