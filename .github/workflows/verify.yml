@@ -109,5 +109,26 @@ jobs:
             --levels 0 --games 4 --tc 0.5+0.01 --nodes 500 --handicap-games 8 --workers 2 --lost lost.txt | tee rating.txt
           grep '^Handicap: ' rating.txt
           grep '^Games ended by: ' rating.txt
+      - name: Stop and continue a match
+        run: |
+          match() { code=0; python3 scripts/match.py ./bloodchess ./bloodchess --nodes 200 "$@" || code=$?; }
+          match --games 12 --save whole.jsonl > whole.txt
+          test $code = 2
+          # As if it had been killed while it wrote the fourth pair.
+          head -n 4 whole.jsonl > cut.jsonl
+          sed -n 5p whole.jsonl | head -c 50 >> cut.jsonl
+          match --games 12 --save cut.jsonl | tee cut.txt
+          grep -x 'going on after 6 saved games' cut.txt
+          test "$(grep '^12 games' cut.txt)" = "$(grep '^12 games' whole.txt)"
+          cmp <(sort whole.jsonl) <(sort cut.jsonl)
+          match --games 12 --save cut.jsonl --seed 2
+          test $code = 3
+          # Ctrl+C
+          code=0
+          timeout --preserve-status -s INT 5 python3 scripts/match.py ./bloodchess ./bloodchess --nodes 200 \
+            --elo0 -500 --elo1 500 --alpha 1e-300 --beta 1e-300 --save stopped.jsonl || code=$?
+          test $code = 2
+          match --games 2 --elo0 -500 --elo1 500 --alpha 1e-300 --beta 1e-300 --save stopped.jsonl
+          test $code = 2
       - name: PGN analysis test
         run: python3 scripts/analyze_pgn_test.py ./bloodchess
