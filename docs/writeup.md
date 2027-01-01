@@ -302,6 +302,27 @@ Run it after each large change and log both in section 7.2. The lost games are s
 
 ---
 
+### 4.12 Where the Evaluation Is Most Wrong
+
+A match says whether a change helps, not what the evaluation misunderstands. This compares the evaluation of quiet positions with our own, much deeper search (BC-162):
+
+```powershell
+./bloodchess.exe datagen report.vf --seed 162 --games 1500 --nodes 1000
+./bloodchess.exe eval-report report.vf
+```
+
+Searches stop at 50,000 nodes (`--nodes`) and start with an empty table, so the same engine, file and options always give the same report. It takes 2,000 positions (`--positions`) and 500 even trades (`--trades`), spread evenly over the file.
+
+- **Quiet** means not in check, no promotion, and no capture that wins at least half a pawn. Positions before move 9, and those the game's own search scored beyond 600 centipawns, are left out. Both scores are limited to 1,000.
+- **Error** is the average distance between the two scores, with a 95% margin that counts games, because positions of one game are alike. **Bias** is the average of evaluation minus search, seen from the side the evaluation prefers, or from the side with the exposed king or the exchange.
+- **Too few to judge** marks groups with fewer than 100 positions or 30 games. They are never listed among the worst.
+- **An exposed king** has at most one own pawn in the two ranks ahead of it, on its file or beside it, while the enemy has a queen. **An extra exchange** is a rook for a knight or bishop, with no other difference in pieces.
+- **Jumps** compare how far the evaluation and the search move across a capture and a recapture of equal worth. Output buckets (BC-154) must not make these worse.
+
+Use it to choose the next term. A smaller error is a hint, not a reason to accept a change: the search uses the same evaluation at its leaves, so both can be wrong together. Compare two engines only on the same file. Log the result in section 7.3.
+
+---
+
 ## 5. Development Environment & Toolchain
 
 Primary target is **native Windows 10/11 x86-64** (`x86_64-pc-windows-msvc`, experimental in Blood `0.x`):
@@ -487,3 +508,38 @@ One row per run of `scripts/rating.blood` (section 4.11). Margins are 95%, and d
 | Date | Commit | Opponents | Clock, machine | Rated games | Rating | Stockfish nodes for 50% against our 100,000 | Notes |
 |---|---|---|---|---|---|---|---|
 | 2027-01-01 | `2f27faf` | Stockfish 17.1, `UCI_Elo` 2200, 2400, 2600 and 2800 | 2+0.02, Xeon at 2.30 GHz, cloud machine, 3 games at once | 400 | 2647 ± 79 | 1,448 (1,206 to 1,738), 69 times fewer, 200 games | Seed 1. By level, + = −: 88 / 4 / 8, 77 / 4 / 19, 63 / 10 / 27 and 16 / 13 / 71. Alone they would mean 2582, 2630, 2731 and 2585. No losses on time. No other engines with CCRL ratings were played. |
+
+### 7.3 Evaluation Error Log
+
+From `eval-report` (section 4.12), in centipawns. "±" is the 95% margin of the error.
+
+**Baseline, 2026-12-31** (BC-162): `bench` 210,088, the file from the command in section 4.12 (SHA-256 `91d46c47…c59f6`), 50,000 nodes per position, median depth 13. 2,000 of 96,547 quiet positions and 500 of 5,146 even trades.
+
+| Group | Positions | Games | Error | Bias |
+|---|---|---|---|---|
+| All | 2,000 | 1,301 | 63.5 ± 3.9 | -18.3 |
+| Phase 17 to 24, middlegame | 676 | 659 | 53.4 ± 5.3 | 4.1 |
+| Phase 8 to 16 | 510 | 487 | 67.0 ± 8.3 | -19.9 |
+| Phase 0 to 7, endgame | 814 | 585 | 69.8 ± 6.8 | -35.9 |
+| 25 to 32 pieces and pawns | 539 | 527 | 47.0 ± 4.6 | 4.5 |
+| 17 to 24 | 496 | 486 | 65.1 ± 8.5 | -11.7 |
+| **9 to 16 (third worst)** | 532 | 499 | 71.2 ± 7.8 | -32.0 |
+| **Up to 8 (second worst)** | 433 | 319 | 72.9 ± 10.4 | -37.5 |
+| Opposite-colored bishops alone | 50 | 26 | 32.3 ± 8.7, too few to judge | 3.2 |
+| Opposite-colored bishops and more | 116 | 102 | 66.8 ± 19.4 | -19.8 |
+| 0 or 1 blocked pawn pairs | 1,651 | 1,131 | 64.4 ± 4.4 | -18.6 |
+| 2 or 3 blocked pawn pairs | 311 | 273 | 59.4 ± 8.4 | -15.7 |
+| 4 or more blocked pawn pairs | 38 | 29 | 60.6 ± 35.1, too few to judge | -28.4 |
+| One king exposed | 388 | 372 | 63.9 ± 10.4 | 5.5 |
+| **Both kings exposed (worst)** | 161 | 154 | 85.4 ± 17.9 | 13.5 |
+| Extra exchange | 220 | 180 | 68.2 ± 11.1 | -27.1 |
+
+The margins of the three worst groups overlap with each other and with several others, so their order is not certain. In endgames the evaluation is too careful: the search gives the better side about 36 centipawns more. It also undervalues an extra exchange, by about 27.
+
+| Even trade | Trades | Evaluation moves | Search moves | Error | Bias |
+|---|---|---|---|---|---|
+| All | 500 | 23.8 | 26.4 | 37.2 ± 3.8 | 6.6 |
+| Pawns | 156 | 21.9 | 23.2 | 30.6 ± 5.0 | -6.0 |
+| Knights and bishops | 216 | 24.1 | 25.9 | 37.6 ± 5.3 | 10.1 |
+| Rooks | 72 | 22.7 | 22.5 | 36.1 ± 11.8, too few to judge | 14.0 |
+| Queens | 56 | 29.6 | 42.6 | 55.8 ± 16.5, too few to judge | 18.5 |
