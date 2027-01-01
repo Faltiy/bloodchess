@@ -119,7 +119,22 @@ The engine answers with an `info string`. If the file is missing, cut off, damag
 
 Files with weights larger than training can produce are refused too: 505 in the first layer and 127 in the second. With these limits no sum can overflow, at any width up to 1,024.
 
-**A loaded net does not play yet.** Only the `eval` command shows its score, as `Net: ` and centipawns for the side to move. Working a position out from nothing for every evaluation is too slow for the search, so that waits for #167.
+**A loaded net plays.** The search judges every position with it instead of the classical evaluation, and `eval` also shows its score, as `Net: ` and centipawns for the side to move. Loading or removing a net clears the hash table, because the two kinds of score do not mix. `bench` and `datagen` still use the classical evaluation.
+
+## Following moves
+
+A move changes two to four of the net's 768 inputs, so `src/tracker.blood` works the first layer out from the position before instead of from nothing. It keeps one row of sums per ply, so undoing a move costs nothing. A move is only written down at first, and the sums follow when a score is needed.
+
+The tests compare the sums with a full rebuild after every move and every undone move, for each kind of move and in random games. They also check that whole searches visit the same number of positions either way.
+
+Search speed on the dev PC on 2026-12-31, over 4 positions of 300,000 nodes each, median of 9 runs. The net has width 128 and was trained on 900 games:
+
+| | Positions per second |
+|---|---|
+| Classical evaluation | 0.33 million |
+| Net, following moves | 0.40 million |
+
+The two search different trees, so this is not the cost of the evaluation alone.
 
 ## Checking the math
 
