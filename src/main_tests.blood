@@ -409,3 +409,30 @@ test "a book answers go, except when a search is asked for" {
         }
     }
 }
+
+test "a search with a node limit repeats exactly after ucinewgame" {
+    for fen in [
+        "r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1"
+        "r1bq1rk1/pp2ppbp/2np1np1/8/3NP3/2N1BP2/PPPQ2PP/R3KB1R w KQ - 3 9"
+        "8/2p5/3p4/KP5r/1R3p1k/8/4P1P1/8 w - - 0 1"
+    ] {
+        provide { FakeGui } {
+            let search = "ucinewgame\nposition fen $fen\ngo nodes 100000\n"
+            // The other game fills the table, killer moves and history with something else.
+            let other = "position startpos moves e2e4 e7e5\ngo nodes 30000\n"
+            let games: Vec<str> = []
+            let lines = ""
+            for line in reply_to("$search$search$other$search")?.lines() {
+                lines.push("$line\n")
+                if line.starts_with("bestmove ") {
+                    games.push(lines)
+                    lines = ""
+                }
+            }
+            // Every depth, score, node count and line, and the move. The clock stands still.
+            assert games.len() == 4 && games[0].contains(" depth 8 ") && games[0].contains(" pv ")
+            assert games[1] == games[0]
+            assert games[3] == games[0]
+        }
+    }
+}

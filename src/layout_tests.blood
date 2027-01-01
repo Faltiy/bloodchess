@@ -3,7 +3,7 @@
 
 namespace layout
 
-/// Keeps the table in section 4.13 of docs/writeup.md true. When one of these fails, a struct
+/// Keeps the table in section 4.16 of docs/writeup.md true. When one of these fails, a struct
 /// changed: update the table and the number here.
 priv fn is<T>(size: u64, align: u64) -> bool { std.mem.size_of<T>() == size && std.mem.align_of<T>() == align }
 
