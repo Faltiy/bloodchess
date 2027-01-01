@@ -252,7 +252,7 @@ Every change to the engine belongs to one of two classes, and the node count of 
 - **When in doubt, it is functional.** The same `bench` number is necessary but does not prove that nothing changed. `bench` never uses the clock, so time management is functional even though the number stays. So is a rule for rare positions that none of the 24 contain.
 - **One idea per match.** Do not mix the classes in one commit: a speedup that hides in a functional change is never measured.
 - **Large** means that the effect may depend on depth: pruning, reductions, extensions, the table, or a new net. Nets have rules of their own in `docs/training.md`.
-- **A short match cannot reject a large change for good** (BC-172). Real games search far more than 10,000 nodes per move, and history tables and depth-based rules need long searches to pay off. So log such a failure as "Rejected at 10,000 nodes", with the number that was used, and keep the code on a branch. Only the final match in the table above makes it "Rejected". Before blaming the idea, check the code: does its table get filled, is it cleared only by `ucinewgame`, and does `first_cutoffs / cutoffs` in `Searcher` go up? Older rows in section 7.1 that only say "Rejected" were played at the limit they name.
+- **A short match cannot reject a large change for good** (BC-172). Real games search far more than 10,000 nodes per move, and history tables and depth-based rules need long searches to pay off. Late move reductions, for one, are worth +57 ± 18 at 10,000 nodes and +101 ± 18 at 100,000 (section 7.1). So log such a failure as "Rejected at 10,000 nodes", with the number that was used, and keep the code on a branch. Only the final match in the table above makes it "Rejected". Before blaming the idea, check the code: does its table get filled, is it cleared only by `ucinewgame`, and does `first_cutoffs / cutoffs` in `Searcher` go up? Older rows in section 7.1 that only say "Rejected" were played at the limit they name.
 - **Correctness comes first.** A fix for a crash, an illegal move or a broken rule goes in even if its match is undecided. Say so in the log.
 - **Undecided is not accepted.** If the match is stopped early, log it as undecided, and say why if the change is kept anyway.
 
@@ -284,7 +284,7 @@ python scripts/match.py bloodchess.exe ../bloodchess-base/bloodchess.exe --nodes
 python scripts/match.py bloodchess.exe ../bloodchess-base/bloodchess.exe --tc 40+0.4 --seed 2 --elo0 -10 --elo1 0
 
 # A large change that failed the first match: the final one. Choose the seed before the first game
-python scripts/match.py bloodchess.exe ../bloodchess-base/bloodchess.exe --nodes 100000 --seed 3
+python scripts/match.py bloodchess.exe ../bloodchess-base/bloodchess.exe --nodes 100000 --seed 3 --save final.jsonl
 python scripts/match.py bloodchess.exe ../bloodchess-base/bloodchess.exe --tc 8+0.08 --seed 3
 ```
 
@@ -486,6 +486,8 @@ One row per tested change, rejected ones included. All matches use `scripts/matc
 | 2026-12-31 | Continuation history: quiet moves rated by what the last two moves were (BC-082) | `4d35c6e` with a first version of BC-125 | 10,000 nodes, 10,700 for the old build | 638 | 193 / 196 / 249 | -31 ± 22 | Rejected | Seed 82. Played before BC-144. |
 | 2026-12-31 | Correction history for pawns and for each side's pieces, at most 128 centipawns (BC-083) | `4d35c6e` with a first version of BC-125 | 10,000 nodes, 11,100 for the old build | 1,134 | 362 / 361 / 411 | -15 ± 16 | Rejected | Seed 83. Played before BC-144. |
 | 2026-12-31 | ProbCut: trying captures that reach well above beta with a shallow search first (BC-081) | The same build without it, with both of the changes above | 10,000 nodes, 10,500 for the old build | 2,518 | 856 / 779 / 883 | -4 ± 11 | Rejected | Seed 812. |
+| 2027-01-01 | A control for BC-172: late move reductions (BC-051) as they are | The same build without them (`4f961a2`, `less` always 0) | 10,000 nodes each | 1,000 | 446 / 270 / 284 | +57 ± 18 | Control | Seed 172, chosen before the first game. Played to a fixed length without an early stop, which would overstate the gain. A node costs the same CPU time (median of 10 alternating runs 1.00, from 0.97 to 1.02, other programs running). |
+| 2027-01-01 | The same control, with longer searches (BC-172) | The same build without them (`4f961a2`) | 100,000 nodes each | 1,000 | 493 / 298 / 209 | +101 ± 18 | Control | Seed 172, fixed length. The gain is 44 ± 25 larger than at 10,000 nodes, so a short match can hide much of what a depth-based idea is worth. |
 
 ### 7.2 Rating Log
 
