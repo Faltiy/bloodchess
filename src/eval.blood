@@ -306,13 +306,16 @@ priv fn rook_files(b: board.Board, color: Color) -> (i32, i32) {
 /// How much the distance of the kings to a passed pawn counts, by how many ranks the pawn is from
 /// its own back rank. Far from promoting, it is no concern of the kings yet.
 priv const KING_RACE: [i32; 8] = params.DEFAULT.eval.king_race
+priv const RACE_THEIRS: i32 = params.DEFAULT.eval.race_theirs
+priv const RACE_OURS: i32 = params.DEFAULT.eval.race_ours
+priv const RACE_STEPS: i32 = params.DEFAULT.eval.race_steps
 
-/// How many moves a king needs from one square to the other on an empty board, but at most 5:
-/// further away makes no difference.
+/// How many moves a king needs from one square to the other on an empty board, but at most
+/// `RACE_STEPS`: further away makes no difference.
 priv fn king_steps(a: Square, b: Square) -> i32 {
     let files = (a.file().to_i32() - b.file().to_i32()).abs()
     let ranks = (a.rank().to_i32() - b.rank().to_i32()).abs()
-    std.num.min(std.num.max(files, ranks), 5)
+    std.num.min(std.num.max(files, ranks), RACE_STEPS)
 }
 
 /// The endgame bonus for passed pawns whose next square is near their own king and far from the
@@ -328,7 +331,7 @@ priv fn king_race(b: board.Board, color: Color, passed: u64) -> i32 {
         let next = Square.new(s.file(), if color == Color.White { s.rank() + 1 } else { s.rank() - 1 })
         let ours = king_steps(b.king_square(color), next)
         let theirs = king_steps(b.king_square(color.flip()), next)
-        eg += (5 * theirs - 2 * ours) * KING_RACE[rank] / 2
+        eg += (RACE_THEIRS * theirs - RACE_OURS * ours) * KING_RACE[rank] / 2
     }
     eg
 }

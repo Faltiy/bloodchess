@@ -124,6 +124,11 @@ pub struct EvalParams {
     pub mg_passed: [i32; 8] = [0, 0, 5, 10, 20, 35, 50, 0]
     pub eg_passed: [i32; 8] = [0, 10, 15, 25, 45, 70, 100, 0]
     pub king_race: [i32; 8] = [0, 0, 0, 1, 3, 6, 9, 0]
+    // In halves: what each step of the enemy king and of the own king counts, times `king_race`.
+    pub race_theirs: i32 = 5
+    pub race_ours: i32 = 2
+    // More steps than this make no difference.
+    pub race_steps: i32 = 5
     pub mg_isolated: i32 = 8
     pub eg_isolated: i32 = 12
     pub mg_open: i32 = 20
@@ -142,7 +147,7 @@ pub struct Knob {
     pub name: str
     pub min: i32
     pub max: i32
-    /// A change about this large should be noticeable in a match. `scripts/spsa.blood` starts with it.
+    /// A change about this large should be noticeable in a match. An SPSA tuner starts with it.
     pub step: i32
     pub get: fn(TuneParams) -> i32
     pub with: fn(TuneParams, i32) -> TuneParams
@@ -200,7 +205,7 @@ pub fn options() -> str {
     out
 }
 
-/// The same numbers for `scripts/spsa.blood`, one per line: name, default, min, max and step.
+/// The same numbers for a tuning script, one per line: name, default, min, max and step.
 pub fn table() -> str {
     let out = ""
     for k in knobs() { out.push("${k.name} ${(k.get)(DEFAULT)} ${k.min} ${k.max} ${k.step}\n") }

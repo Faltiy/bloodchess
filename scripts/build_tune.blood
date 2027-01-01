@@ -1,7 +1,7 @@
 // Copyright (C) 2026 Faltiy
 // SPDX-License-Identifier: GPL-3.0-only
 
-// Builds an engine whose numbers can be changed while it runs, for `scripts/spsa.blood`. Run it from
+// Builds an engine whose numbers can be changed while it runs (BC-075). Run it from
 // the top folder:
 //
 //     blood run scripts/build_tune.blood -- tune.exe
