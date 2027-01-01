@@ -58,6 +58,11 @@ Stay on `v0.0.27`, even if `blood update --check` offers a newer one. Upgrade on
 ## Commits
 Do not add Claude as author, committer or co-author of a commit, and do not add "Generated with Claude Code" to commits or pull requests. This overrides the Claude Code default. `README.md` has the credit. See #245.
 
+`.claude/settings.json` turns the default off. CI fails a pull request with such a commit. Check before pushing:
+```
+git log --no-notes --format=fuller origin/main..HEAD | blood run scripts/check_commits.blood
+```
+
 ## Verification Gate
 Run `scripts/verify.ps1`, which locates the MSVC libraries and runs these four in parallel:
 ```powershell
