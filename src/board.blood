@@ -110,7 +110,12 @@ pub fn Board.king_square(b: Board, color: Color) -> Square {
     bitboard.lsb(b.pieces_of(color, PieceType.King))
 }
 
+// The next six are `@inline(always)`: every move runs two or more of them, and inside `make_move`
+// and `unmake_move` the compiler sees that most of their checks repeat. `@inline` is not enough.
+// Section 4.24 of `docs/writeup.md` has the numbers.
+
 /// Adds a piece to an empty square, to the hash and to the sums.
+@inline(always)
 priv fn put(mut b: Board, p: Piece, s: Square) requires b.piece_at(s).is_none() {
     put_back(mut b, p, s)
     b.hash ^= zobrist.piece(p, s)
@@ -120,6 +125,7 @@ priv fn put(mut b: Board, p: Piece, s: Square) requires b.piece_at(s).is_none() 
 }
 
 /// Removes and returns the piece on an occupied square, and takes it out of both as well.
+@inline(always)
 priv fn take(mut b: Board, s: Square) -> Piece requires !b.piece_at(s).is_none() {
     let p = take_back(mut b, s)
     b.hash ^= zobrist.piece(p, s)
@@ -130,6 +136,7 @@ priv fn take(mut b: Board, s: Square) -> Piece requires !b.piece_at(s).is_none()
 }
 
 /// Moves the piece on `from` to an empty square. The same as `take` and `put`, but quicker.
+@inline(always)
 priv fn shift(mut b: Board, from: Square, to: Square) -> Piece
 requires !b.piece_at(from).is_none() && b.piece_at(to).is_none() {
     let p = shift_back(mut b, from, to)
@@ -140,6 +147,7 @@ requires !b.piece_at(from).is_none() && b.piece_at(to).is_none() {
 }
 
 /// `shift` for undoing a move.
+@inline(always)
 priv fn shift_back(mut b: Board, from: Square, to: Square) -> Piece {
     let p = b.piece_at(from)
     let both = bitboard.of(from) | bitboard.of(to)
@@ -152,6 +160,7 @@ priv fn shift_back(mut b: Board, from: Square, to: Square) -> Piece {
 }
 
 /// `put` for undoing a move: `restore` brings back the old hash and sums.
+@inline(always)
 priv fn put_back(mut b: Board, p: Piece, s: Square) {
     let bit = bitboard.of(s)
     b.pieces[p.index()] |= bit
@@ -161,6 +170,7 @@ priv fn put_back(mut b: Board, p: Piece, s: Square) {
 }
 
 /// `take` for undoing a move.
+@inline(always)
 priv fn take_back(mut b: Board, s: Square) -> Piece {
     let p = b.piece_at(s)
     let bit = bitboard.of(s)
