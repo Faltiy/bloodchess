@@ -1,0 +1,46 @@
+// Copyright (C) 2026 Faltiy
+// SPDX-License-Identifier: GPL-3.0-only
+
+namespace timing
+
+priv const A: Move = Move.new(Square.new(4, 1), Square.new(4, 3), FLAG_QUIET)
+priv const B: Move = Move.new(Square.new(3, 1), Square.new(3, 3), FLAG_QUIET)
+
+test "work is counted for the move just finished" {
+    let p = Pace.new()
+    assert p.share(A) == 0
+    p.finish(A, 600)
+    p.finish(B, 700)
+    // The next depth goes on counting.
+    p.finish(A, 900)
+    p.finish(B, 1000)
+    assert p.share(A) == 800 && p.share(B) == 200
+    p.start()
+    assert p.share(A) == 0 && p.share(B) == 0
+}
+
+test "the more work went into the best move, the less time it takes" {
+    let p = Pace.new()
+    let t = params.DEFAULT
+    let none = p.percent(t, A)
+    assert none == t.time_share_base.to_u64()
+    p.finish(A, 500)
+    p.finish(B, 1000)
+    let half = p.percent(t, A)
+    p.finish(A, 10_000)
+    assert none > half && half > p.percent(t, A)
+    let all = Pace.new()
+    all.finish(A, 1)
+    assert all.percent(t, A) == (t.time_share_base - t.time_share_scale).to_u64()
+}
+
+test "extreme numbers never give less than no time" {
+    let p = Pace.new()
+    p.finish(A, 1)
+    for base in [0i32, 100, 300] {
+        for scale in [0i32, 250, 1000] {
+            let percent = p.percent(params.TuneParams { time_share_base: base, time_share_scale: scale, ..params.DEFAULT }, A)
+            assert percent <= 300
+        }
+    }
+}
