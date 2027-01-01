@@ -451,6 +451,19 @@ Below 1 is faster. These are the medians of 15 runs of `blood bench -k bench_out
 - **Assembly:** `blood profile main --release --fn sparse.dense --asm`, in a small program that calls it, shows AVX2: `vpmullw`, `vpmulhw` and `vpmaddwd` on `ymm` registers. With `BLOOD_CPU=generic` it uses only `xmm`. `plain` uses neither.
 - **Without AVX2:** all four agree with `BLOOD_CPU=generic`, and on one input in a `wasm32-wasip1` build.
 
+### 4.18 In the Browser
+
+`blood run scripts/build_web.blood -- target/board.html` builds the engine for WebAssembly and puts it into one page, with a board. Open the file in a browser: it needs no server and loads nothing else.
+
+- **Parts:** `web/web.blood` exports the engine, `web/legal.blood` answers the page's questions about the rules, and `web/board.html` is the page. The engine's own source is used unchanged, so `bench` gives the number in `bench.txt` there too.
+- **Messages:** the engine runs in a Web Worker. Each message to it is one UCI line, and each message back is one line of the answer. One command is not UCI: `legal startpos|fen <fen> [moves ...]` lists the legal moves and says whether the game is over. The page knows no rules itself, and plays only moves from this list, the engine's too.
+- **Target:** `wasm32-unknown-unknown`. `wasm32-wasip1` does not link the whole engine: `wasm-ld` misses `__wasi_clock_time_get` and `close`, because Blood supports only `std.sys.Stdio` there. Without WASI, two layers in `web.blood` get the time and the output from the page.
+- **`stop`:** Blood has no threads on WebAssembly, so the worker hears nothing during a search. "Move now" ends the worker, plays the first move of its last line and starts a new worker, which forgets the hash table. `go` without a limit is refused, since nothing could end it.
+- **Files:** there are none, so `EvalFile` and `BookFile` only report an error.
+- **Memory:** 42 MiB with the default 16 MB hash table, after `bench` and a search of one second (Node.js 22).
+- **JavaScript:** browsers can only start WebAssembly from it, so `web/board.html` is the one page that `scripts/check_repo.blood` allows.
+- **Tested** in Edge 159 on Windows 11, without a window, opened from disk with the network off: the engine against itself to mate, and random legal moves by mouse against the engine to mate. Stockfish 19 agreed that every move was legal and that both ended in mate. Castling, en passant, promotion, "Move now" and "Take back" were tried by mouse too. Other browsers and phones were not tested.
+
 ---
 
 ## 5. Development Environment & Toolchain
@@ -548,7 +561,8 @@ See [`docs/issues.md`](issues.md) for the full engineering backlog, including th
   - [ ] The other issues of this milestone that are still open on GitHub.
 - [ ] **Milestone 4 — Polish & Stretch Goals**
   - Document final architecture, Blood DX lessons, pre-alpha friction, and NPS benchmarks.
-  - Stretch ideas: Lazy SMP (Blood structured concurrency), WASM build playable in browser, or native `pkg/ui` board viewer.
+  - Stretch ideas: Lazy SMP (Blood structured concurrency) or native `pkg/ui` board viewer.
+  - [x] WebAssembly build with a board in the browser (section 4.18).
 
 ---
 

@@ -1,0 +1,14 @@
+// Copyright (C) 2026 Faltiy
+// SPDX-License-Identifier: GPL-3.0-only
+
+/// The engine for the browser. `scripts/build_web.blood` copies this next to the engine's source.
+Package {
+    name: "bloodchess"
+    src: "src"
+    entry: "web"
+    caps: [.Stdio, .Clock, .Process, .Scheduler, .Env, .Fs]
+    ffi: Ffi {
+        symbols: ["engine_line", "engine_new", "page_now_ms", "page_write"]
+        common: Link { ld_flags: ["--allow-undefined"] }
+    }
+}
