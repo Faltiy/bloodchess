@@ -68,6 +68,16 @@ pub fn is_insufficient_material(b: board.Board) -> bool {
     bishops & bitboard.DARK_SQUARES == 0 || bishops & bitboard.LIGHT_SQUARES == 0
 }
 
+/// Both tests above and below in one, for the search, which asks at every node: the first needs
+/// a board without pawns, and the second needs pawns and a lone king.
+pub fn is_material_draw(b: board.Board) -> bool {
+    if b.pieces_of(Color.White, PieceType.Pawn) | b.pieces_of(Color.Black, PieceType.Pawn) == 0 {
+        return is_insufficient_material(b)
+    }
+    let lone = std.u64.clear_lowest(b.color_mask(Color.White)) == 0 || std.u64.clear_lowest(b.color_mask(Color.Black)) == 0
+    lone && is_wrong_bishop_draw(b)
+}
+
 /// Whether a lone king holds the draw against a bishop that cannot reach the corner where the
 /// pawns promote. All pawns must be on that one edge file, and any number of bishops on the
 /// wrong color. Once the king is in the corner or beside it, nothing can drive it out: the
