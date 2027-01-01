@@ -39,6 +39,8 @@ Club-level UCI chess engine written from scratch in **Blood** (`v0.0.27`).
 - After changing the math in `src/nnue.blood`, run `python scripts/net_check.py` on a trained net too (`docs/training.md`). It needs the built trainer, so CI does not run it.
 - Property tests use the built-in tape, `test "name" (seed: u64, mut t: std.Tape)`, which shrinks failures. `pkg/verify` is not a dependency.
 - Benchmarks are `pub fn bench_*(mut b: std.perf.Bencher) -> u64` in `src/benches.blood`, with no `needs`, `fails`, `requires` or type parameters. Run them with `blood bench`.
+- Build both engines of a comparison with the same flags, `--opt 3 --lto full`.
+- Measure a speedup that keeps the node count with `python scripts/speed.py NEW.exe OLD.exe` (section 4.9 of `docs/writeup.md`).
 - Measure a search or evaluation change with `python scripts/match.py NEW.exe OLD.exe --nodes 10000`, and log the result, good or bad, in section 7.1 of `docs/writeup.md`. New evaluation terms must also follow section 4.5.
 
 - `bloodchess bench` must print the node count in `bench.txt`; the gate and CI check it. A refactor or speedup keeps the number. A change to the search or evaluation moves it: put the new number in `bench.txt` in the same commit. After merging `main` into such a branch, run `bench` again instead of picking a side.
@@ -57,7 +59,7 @@ Run `scripts/verify.ps1`, which locates the MSVC libraries and runs these four i
 blood test
 blood check
 blood lint
-blood build main -o bloodchess.exe
+blood build main --opt 3 --lto full -o bloodchess.exe
 ```
 Then it runs `scripts/check_repo.blood` and compares `bloodchess.exe bench` with `bench.txt`.
 After changing `src/link.blood`, `src/main.blood` or how a search stops, also run `python scripts/shutdown_test.py` on the built engine. CI runs it on Linux.

@@ -210,6 +210,20 @@ python scripts/match.py new.exe old.exe --tc 8+0.08          # needs an idle one
 
 Each position gets a new 16 MB table and new search state, whatever `Hash` is set to. The same count does not prove that nothing changed: a rare case may not come up in these positions. The time covers only the searches, not creating the tables. `bench` does not listen for `stop`.
 
+### 4.9 Comparing Speed
+
+```powershell
+python scripts/speed.py new.exe old.exe              # about 30 seconds
+python scripts/speed.py new.exe old.exe --core 8     # both on one logical processor
+```
+
+For changes that keep the node count. Build both engines with the same flags. After one discarded run each, the script runs `bench` on both in turn, 15 times, and compares each run with the one beside it. It prints nodes per second, CPU cost, peak memory and two ratios with a 95% range for the median. It stops if the node counts differ.
+
+- **Go by the CPU cost**, which is in cycles on Windows. Time spent waiting for a busy computer does not count. It covers the whole process, with startup and table creation, so it slightly understates a gain in the search. At depth 5 most of the cost is startup, so stay at depth 9 or more. Builds from before BC-166 also count table creation in their wall time.
+- **A gain is real only if its whole range is above 1**, and a small one only if a second run agrees.
+- **How repeatable it is:** on 2026-12-31, with 94% of the other cores busy, an engine against a copy of itself gave 0.994x (0.989 to 1.016) by CPU cost, and 1.000x (0.984 to 1.007) on one core. By wall time the ranges were 0.983 to 1.055 and 0.934 to 1.071. So do not claim less than about 2% from a busy computer. The script warns when other programs use more than 20% of the other cores.
+- `--core` is the same as starting with `start /affinity`. It did not narrow the range on a busy computer, where other programs use that core too.
+
 ## 5. Development Environment & Toolchain
 
 Primary target is **native Windows 10/11 x86-64** (`x86_64-pc-windows-msvc`, experimental in Blood `0.x`):
@@ -219,7 +233,7 @@ Primary target is **native Windows 10/11 x86-64** (`x86_64-pc-windows-msvc`, exp
   - Visual Studio C++ Build Tools (desktop C++ workload)
   - Windows 10 or 11 SDK
   - CPU: `x86-64-v3` (AVX2) default; set `BLOOD_CPU=generic` or `x86-64` on older CPUs
-- **Release flags:** all of these build and run on Windows with Blood 0.0.27 and LLVM 23: `--opt 3`, `--lto thin`, `--lto full`, `BLOOD_CPU=native`, and PGO. No speed is claimed yet, since there is no engine to measure. For PGO:
+- **Release flags:** build every exe with `--opt 3 --lto full`, as the gate and CI do. This includes the ones for matches and data generation. Never compare two builds with different flags. A build takes about 15 to 20 s instead of a few (see section 7), so leave the flags out when speed does not matter. `BLOOD_CPU=native`, `--lto thin` and PGO also build and run on Windows with Blood 0.0.27 and LLVM 23, but brief trials showed no gain over this (BC-167). PGO has not been tried with a profile from a full LTO build. For PGO:
   1. `blood build main --pgo generate=prof -o pgo.exe`, then run it on a typical workload.
   2. `llvm-profdata merge -o m.profdata prof\*.profraw` (`C:\Program Files\LLVM\bin`).
   3. `blood build main --pgo use=m.profdata -o bloodchess.exe`.
@@ -321,6 +335,7 @@ Record one row per measured change, on an idle machine, with the exact build fla
 | M1 move generator | 2026-12-30 | BC-026 | `blood test --release` (-O3) | Ryzen 5 5600X, 1 thread | 22.9 M | 19.5 M | — | — | Pseudo-legal moves, each played and undone; no bulk counting. Median of 3; other programs were running. |
 | Legal generation | 2026-12-30 | BC-070 | `blood build` | Ryzen 5 5600X, 1 thread | — | — | — | — | Only legal moves are generated, from the checkers and pinned pieces. Against a build of the commit before, alternating runs, best of 9: 1.35x as fast on `startpos` perft(5), 1.30x on Kiwipete perft(4), 1.47x on position 6 perft(4). Other programs were running, so only the ratios mean anything. |
 | Honest `bench` time | 2026-12-31 | BC-166 | `blood build` | Ryzen 5 5600X, 1 thread | — | — | 2.40 M | — | Same engine, new clock: `bench` no longer times the creation of its 24 tables. Best of 12 alternating runs, old against new: 0.68 M and 1.65 M at depth 5, 2.13 M and 2.40 M at depth 9, which is now the default. Other programs were running. Do not compare with numbers from before. |
+| Full link-time optimization | 2026-12-31 | BC-167 | `--opt 3 --lto full` | Ryzen 5 5600X, 1 thread | — | — | 3.14 M | — | Against `blood build` of the same commit, `bench` at depth 9, 20 alternating runs: 1.38x as fast by CPU cycles (median, from 1.19 to 1.58) and 1.45x by wall time (1.18 to 1.86). Best runs: 299 ms against 433 ms. With the CPU full, the cycles said 1.39x. Same node count at depths 5 and 9. Once the computer had warmed up, a build took 14 to 21 s instead of 3 to 5 s. Other programs used about half the CPU, so the gain on an idle PC is still to be measured. |
 
 ### 7.1 Match Log
 

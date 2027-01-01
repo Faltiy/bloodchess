@@ -45,7 +45,7 @@ jobs:
       - run: blood lint
       - name: blood test
         run: blood test ${{ inputs.slow && '--release' || '--skip-tag slow' }}
-      - run: blood build main -o bloodchess
+      - run: blood build main --opt 3 --lto full -o bloodchess
       - name: Smoke test
         run: |
           test -z "$(./bloodchess < /dev/null)"
@@ -56,6 +56,8 @@ jobs:
           got=$(./bloodchess bench | sed -n 's/^Nodes searched *: //p')
           echo "bench: $got nodes, bench.txt says $(cat bench.txt)"
           test "$got" = "$(cat bench.txt)"
+      - name: Speed comparison script
+        run: python3 scripts/speed.py ./bloodchess ./bloodchess --depth 3 --runs 2 --core 0
       - name: Shutdown test
         run: python3 scripts/shutdown_test.py ./bloodchess
       - name: UCI fuzz test

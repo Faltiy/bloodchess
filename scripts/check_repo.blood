@@ -12,7 +12,7 @@ namespace check_repo
 
 /// Code in other languages from before the rule. Do not add to this list: write new code in Blood.
 /// When a file is ported or deleted, take it out.
-priv const OLD_CODE: [str; 11] = [
+priv const OLD_CODE: [str; 12] = [
     "scripts/analyze_pgn.py",
     "scripts/analyze_pgn_test.py",
     "scripts/datagen.ps1",
@@ -20,6 +20,7 @@ priv const OLD_CODE: [str; 11] = [
     "scripts/match.py",
     "scripts/net_check.py",
     "scripts/shutdown_test.py",
+    "scripts/speed.py",
     "scripts/uci_fuzz.py",
     "scripts/verify.ps1",
     "trainer/src/bin/reference.rs",

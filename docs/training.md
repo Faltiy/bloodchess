@@ -44,7 +44,7 @@ A Blood prototype of the SIMD output layer (`std.simd.i16x16`) matched plain cod
 
 ## Training a net
 
-`trainer/` is a small Rust program that uses bullet at commit `43e36092f8d659da15de82e9c7c2267bda48afdb`, fixed in `trainer/Cargo.toml` and `Cargo.lock`. It is not part of the engine, and neither the gate nor CI builds it.
+`trainer/` is a small Rust program that uses bullet at commit `43e36092f8d659da15de82e9c7c2267bda48afdb`, fixed in `trainer/Cargo.toml` and `Cargo.lock`. It is not part of the engine, and neither the gate nor CI builds it. Do not share built copies: bullet builds in GPL and AGPL crates, see [THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md).
 
 **Setup on Windows**, once:
 

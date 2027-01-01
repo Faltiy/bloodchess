@@ -37,7 +37,7 @@ Requires Blood `v0.0.27` (Windows `x86_64-pc-windows-msvc` requires Clang 16+, `
 blood test
 blood check
 blood lint
-blood build main -o bloodchess.exe
+blood build main --opt 3 --lto full -o bloodchess.exe
 ```
 
 Or run all four at once, with the MSVC libraries located for you:
@@ -58,6 +58,6 @@ python scripts/analyze_pgn.py games.pgn
 
 Copyright (C) 2026 Faltiy. GNU General Public License, version 3 only (`GPL-3.0-only`), see [`LICENSE`](LICENSE). You may use, change and share `bloodchess`, but if you distribute it or a program based on it, you must do so under the same license and provide the source. It comes without any warranty.
 
-Versions up to commit `4d35c6e` were published under the MIT license, and those copies keep it.
+Earlier versions, whose `LICENSE` file says MIT, stay under the MIT license.
 
-Tables and code from other projects are credited in [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md).
+Code and data from others, and what to include when you share a built program, are in [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md).
