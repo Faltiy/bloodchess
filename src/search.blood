@@ -112,7 +112,8 @@ pub struct Searcher {
     priv trust_order: bool
     /// The net that judges positions. Off for the classical evaluation. See `use_net`.
     priv tracker: nnue.Tracker
-    /// Classical evaluations of positions seen lately. They depend on nothing but the position.
+    /// Evaluations of positions seen lately. They depend on the position, and on whether a net or the
+    /// classical evaluation judged it, so `use_net` clears them.
     priv evals: eval.Cache
     priv ordering: ordering.Ordering
     /// Change them only through `set_params`.
@@ -241,6 +242,7 @@ pub fn Searcher.tune(s: Searcher) -> params.TuneParams { params.live(s.params) }
 /// Forgets what earlier searches found, since those scores are on another scale.
 pub fn Searcher.use_net(mut s: Searcher, move net: Option<nnue.Net>) {
     s.clear()
+    s.evals.clear()
     s.tracker = match move net {
         .Some(n) => nnue.Tracker.new(n, score.MAX_PLY)
         .None => nnue.Tracker.off()
@@ -464,15 +466,24 @@ priv fn Searcher.make(mut s: Searcher, mut b: board.Board, ply: u64, m: Move) {
     b.make_move(m)
 }
 
+/// What the net thinks of the position at `ply`. Often it has been asked before.
+priv fn Searcher.net_evaluate(mut s: Searcher, b: board.Board, ply: u64) -> i32 {
+    // A test compares the two ways.
+    if !s.tracker.rebuild && s.evals.net_score(b) is .Some(raw) { return eval.adjust(raw) }
+    let raw = s.tracker.evaluate(b, ply)
+    s.evals.save_net_score(b, raw)
+    eval.adjust(raw)
+}
+
 /// The static value of the position at `ply`. Never a mate score.
 priv fn Searcher.evaluate(mut s: Searcher, b: board.Board, ply: u64) -> i32 {
-    if s.tracker.is_on() { return eval.adjust(s.tracker.evaluate(b, ply)) }
+    if s.tracker.is_on() { return s.net_evaluate(b, ply) }
     s.evals.evaluate(b)
 }
 
 /// The same for a search that needs the exact value only between `alpha` and `beta`.
 priv fn Searcher.evaluate_within(mut s: Searcher, b: board.Board, ply: u64, alpha: i32, beta: i32) -> i32 {
-    if s.tracker.is_on() { return eval.adjust(s.tracker.evaluate(b, ply)) }
+    if s.tracker.is_on() { return s.net_evaluate(b, ply) }
     s.evals.evaluate_within(b, alpha, beta)
 }
 
@@ -601,34 +612,35 @@ needs { std.sys.Clock, Control } {
     }
 
     s.moves[ply].clear()
-    movegen.legal(b, mut s.moves[ply])
-    if s.moves[ply].is_empty() { return if checked { score.mated_at(ply) } else { score.DRAW } }
-    if stats.ENABLED { s.count_quiets(ply) }
-    s.rate_moves(b, ply, hint)
+    let counter = s.ordering.counter(b, s.last_move(ply))
+    // Why quiet moves are skipped, if they are. Only for `stats`.
+    let is_futile = false
+    let picks = picker.Picker.new(b, hint, s.stack.before(ply, 0).killers, counter)
 
     let best = -score.INF
     let best_move = MOVE_NONE
     let low = alpha
     let clock_draws = s.clock_draws
-    for i in 0..s.moves[ply].len() {
-        // `drop_quiets` may have made the list shorter.
-        if i >= s.moves[ply].len() { break }
-        let m = s.next_move(b, ply, i)
+    for i in 0..MAX_MOVES {
+        let m = picks.next(b, s.ordering, mut s.moves[ply], mut s.scores[ply], i)
+        if stats.ENABLED { s.count_quiets(mut picks, is_futile) }
+        if m.is_none() {
+            if i == 0 { return if checked { score.mated_at(ply) } else { score.DRAW } }
+            break
+        }
         // Near the leaves, quiet moves are not worth a look if the position is far too bad for
         // them to help, or if many better-looking moves have failed. Checks stay: without them
         // even a mate in two can be missed. The first move is always searched, so skipping
         // cannot make a position look like mate.
         if may_skip && best > -score.MATE_BOUND && m.is_quiet() && (hope <= alpha || i >= many(s.params, depth)) {
             if hope <= alpha && hope > best { best = hope }
-            let before = if stats.ENABLED { s.moves[ply].len() } else { 0 }
-            s.drop_quiets(b, ply, i)
-            if stats.ENABLED {
-                let dropped = before - s.moves[ply].len()
-                if hope <= alpha { s.stats.futile_moves += dropped } else { s.stats.late_moves += dropped }
-            }
             may_skip = false
-            if i >= s.moves[ply].len() { break }
-            m = s.next_move(b, ply, i)
+            is_futile = hope <= alpha
+            if !picks.skip_quiets(b, mut s.moves[ply], mut s.scores[ply], i) {
+                m = picks.next(b, s.ordering, mut s.moves[ply], mut s.scores[ply], i)
+                if stats.ENABLED { s.count_quiets(mut picks, is_futile) }
+                if m.is_none() { break }
+            }
         }
         if at_root && !s.allows(m) { continue }
         // Near the leaves, a move that gives material away has no time to show what it is for.
@@ -729,11 +741,12 @@ priv fn Searcher.count_probe(mut s: Searcher, hash: u64) {
     }
 }
 
-/// For `stats`: the quiet moves in this ply's list.
-priv fn Searcher.count_quiets(mut s: Searcher, ply: u64) {
-    for i in 0..s.moves[ply].len() {
-        if s.moves[ply].at(i).is_quiet() { s.stats.quiets_made += 1 }
-    }
+/// For `stats`: what became of quiet moves since the last call.
+priv fn Searcher.count_quiets(mut s: Searcher, mut p: picker.Picker, is_futile: bool) {
+    s.stats.quiets_made += p.quiets_made
+    if is_futile { s.stats.futile_moves += p.quiets_skipped } else { s.stats.late_moves += p.quiets_skipped }
+    p.quiets_made = 0
+    p.quiets_skipped = 0
 }
 
 /// Whether a quiet move gives check here. Uses this ply's move list.
@@ -772,20 +785,6 @@ priv fn max_loss(p: params.TuneParams, depth: u64, m: Move) -> i32 {
 @inline
 priv fn many(p: params.TuneParams, depth: u64) -> u64 {
     params.live(p).lmp_base.to_u64() + depth * depth * params.live(p).lmp_scale.to_u64() / 100
-}
-
-/// Takes the quiet moves that give no check, from position `from` on, off this ply's list.
-priv fn Searcher.drop_quiets(mut s: Searcher, b: board.Board, ply: u64, from: u64) {
-    let c = checks.Checks.of(b)
-    let kept = from
-    for i in from..s.moves[ply].len() {
-        let m = s.moves[ply].at(i)
-        if m.is_quiet() && !c.given_by(b, m) { continue }
-        s.moves[ply].swap(kept, i)
-        s.scores[ply].swap(kept, i)
-        kept += 1
-    }
-    s.moves[ply].truncate(kept)
 }
 
 /// Late move reductions: plies to take off, by depth and by how many moves came before.
@@ -843,9 +842,15 @@ needs { std.sys.Clock, Control } {
     // A mate found after passing is not proven with a real move.
     if score.is_mate(value) { value = beta }
     if depth < s.tune().null_verify_depth.to_u64() { return value }
+    let known = s.stack.before(ply, 0).tt_hit
     s.verifying = true
     let confirmed = negamax(mut s, mut b, left, ply, beta - 1, beta, Node.All, false)
     s.verifying = false
+    // That searched this very position and left its own notes. If the cutoff does not hold, the
+    // moves are still to come, and the positions after them look back at this frame.
+    s.stack.enter(ply, false)
+    s.stack.frames[stack.slot(ply)].tt_hit = known
+    s.stack.frames[stack.slot(ply)].static_eval = static_eval
     if confirmed >= beta { value } else { confirmed }
 }
 
@@ -913,14 +918,19 @@ needs { std.sys.Clock, Control } {
         if best > low { low = best }
         movegen.captures(b, mut s.moves[ply])
     }
-    s.rate_moves(b, ply, hint)
+    let counter = s.ordering.counter(b, s.last_move(ply))
+    s.ordering.rate_all(b, s.moves[ply], s.stack.before(ply, 0).killers, hint, counter, mut s.scores[ply])
     let static_eval = best
 
     // Worked out once a capture is worth playing, which often none is.
     let threats = board.KingThreats { checkers: 0, blockers: 0, pinners: 0 }
     let knows_threats = false
     for i in 0..s.moves[ply].len() {
-        let m = if checked { s.next_move(b, ply, i) } else { s.best_left(ply, i) }
+        let m = if checked {
+            picker.best_proven(b, mut s.moves[ply], mut s.scores[ply], i)
+        } else {
+            picker.best_left(mut s.moves[ply], mut s.scores[ply], i)
+        }
         if checked {
             if s.trust_order && best > -score.MATE_BOUND && m.is_quiet() { continue }
         } else {
@@ -978,33 +988,5 @@ priv fn Searcher.extend_line(mut s: Searcher, ply: u64, m: Move) {
     s.stack.frames[stack.slot(ply)].line_len = n + 1
 }
 
-/// Gives every move of this ply a score to be tried by, `hint` first if it is among them.
-priv fn Searcher.rate_moves(mut s: Searcher, b: board.Board, ply: u64, hint: Move) {
-    let counter = s.ordering.counter(b, s.last_move(ply))
-    s.ordering.rate_all(b, s.moves[ply], s.stack.before(ply, 0).killers, hint, counter, mut s.scores[ply])
-}
-
 /// The move that led to this ply, or `MOVE_NONE` at the root.
 priv fn Searcher.last_move(s: Searcher, ply: u64) -> Move { s.stack.before(ply, 1).played }
-
-/// Like `best_left`, but puts off captures that lose material until the quiet moves are done.
-/// Judging a capture takes time, so it waits until the capture's turn comes.
-priv fn Searcher.next_move(mut s: Searcher, b: board.Board, ply: u64, i: u64) -> Move {
-    loop {
-        let m = s.best_left(ply, i)
-        let rating = s.scores[ply].at(i)
-        if !ordering.is_unproven(rating) || see.at_least(b, m, 0) { return m }
-        s.scores[ply].set(i, ordering.demoted(rating))
-    }
-}
-
-/// Moves the best-rated move from position `i` on to position `i` and returns it. Sorting
-/// one step at a time pays off because a cutoff often comes within a few moves.
-priv fn Searcher.best_left(mut s: Searcher, ply: u64, i: u64) -> Move {
-    let top = s.scores[ply].highest(i, s.moves[ply].len())
-    if top != i {
-        s.moves[ply].swap(i, top)
-        s.scores[ply].swap(i, top)
-    }
-    s.moves[ply].at(i)
-}
