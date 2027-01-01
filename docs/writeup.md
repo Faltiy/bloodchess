@@ -2,7 +2,7 @@
 
 > **Status:** Plays whole games over UCI. Milestones 0 and 1 are done, 2 to 4 still have open issues (section 6). No release has been tagged  
 > **Repository:** `Faltiy/bloodchess` (public)  
-> **Target Language:** [Blood](https://github.com/anomalyco/blood) (`v0.0.27`, pre-alpha)  
+> **Target Language:** [Blood](https://github.com/anomalyco/blood) (`v0.0.28`, pre-alpha)  
 > **Primary Target:** Native Windows `x86_64-pc-windows-msvc` (with WSL2 Linux as fallback)  
 > **License:** GPL-3.0-only  
 > **Last Updated:** 2027-01-01, checked against commit `7dac46b`
@@ -11,7 +11,7 @@
 
 ## 1. Overview & Motivation
 
-Build a fast, correct, **club-level** UCI chess engine **from scratch** in **Blood** — Anomaly's memory-safe, GC-free systems programming language (`v0.0.27`, released December 30, 2026).
+Build a fast, correct, **club-level** UCI chess engine **from scratch** in **Blood** — Anomaly's memory-safe, GC-free systems programming language (`v0.0.28`, released December 30, 2026).
 
 Why Blood makes an interesting host for a chess engine:
 - **Zero-GC, lifetime-free ownership** with native LLVM compilation (`x86_64-pc-windows-msvc`, Linux, macOS, and WebAssembly).
@@ -23,7 +23,7 @@ Why Blood makes an interesting host for a chess engine:
   - Built-in property-based testing (with automatic shrinking) and `blood bench` / `blood profile` (`--asm`, `--alloc`, `--compare`).
 - **Bonus target:** Blood compiles to compact WebAssembly, leaving the door open for a browser-playable version later.
 
-> **Pre-alpha reality check:** Blood is early `0.x` pre-alpha with **no backward compatibility before 1.0**, and Windows `x86_64` is explicitly marked **experimental**. We pin `v0.0.27`, keep modules flat and small, and avoid relying on unstable third-party packages.
+> **Pre-alpha reality check:** Blood is early `0.x` pre-alpha with **no backward compatibility before 1.0**, and Windows `x86_64` is explicitly marked **experimental**. We pin `v0.0.28`, keep modules flat and small, and avoid relying on unstable third-party packages.
 
 ---
 
@@ -879,7 +879,7 @@ For the speed, send `setoption name Threads value N`, `position startpos` and `g
 ## 5. Development Environment & Toolchain
 
 Primary target is **native Windows 10/11 x86-64** (`x86_64-pc-windows-msvc`, experimental in Blood `0.x`):
-- Prebuilt Windows archive: **`blood-0.0.27-windows-x86_64.zip`** (via `install.ps1` into `%LOCALAPPDATA%\Programs\Blood\bin`).
+- Prebuilt Windows archive: **`blood-0.0.28-windows-x86_64.zip`** (via `install.ps1` into `%LOCALAPPDATA%\Programs\Blood\bin`).
 - **Native build prerequisites:**
   - Clang 16+ and `lld-link.exe`
   - Visual Studio C++ Build Tools (desktop C++ workload)
@@ -889,7 +889,7 @@ Primary target is **native Windows 10/11 x86-64** (`x86_64-pc-windows-msvc`, exp
 - **Fastest build:** `blood run scripts/build_fast.blood -- bloodchess.exe "C:\Program Files\LLVM\bin\llvm-profdata.exe"` adds profile-guided optimization, with a profile from a full LTO build. On Linux arm64 it was about 1.15 times as fast as the release flags, with the same node count (section 7), and on x86-64 Linux 1.14 times (section 4.24). It takes three times as long and needs Clang's profiling runtime. Brief trials on Windows, without such a profile, had shown no gain (BC-167), and the script has not been run there yet. Use it for the engine you play with, not in the gate.
 - **Release build:** `blood run scripts/build_release.blood` builds from a clean checkout with the release flags, checks the program (`uci`, `perft 6` against 119,060,324 and `bench` against `bench.txt`) and fills `target/release` with it, its SHA-256 and the license files. It refuses uncommitted changes, another Blood version and a set `BLOOD_CPU`.
 - **Reproducible:** on 2027-01-01 two fresh clones in different folders, each with an empty Blood cache, gave the same file byte for byte. This held on Linux (Clang 21.1.8, WSL) and on Windows 11 (Clang 21.1.8, MSVC 14.44), each on one PC. Expect another Clang, linker or C library to give another file.
-- **CI:** `.github/workflows/verify.yml` runs the gate on Linux x86-64 with Blood pinned to 0.0.27 by SHA-256. It covers the Linux build; Windows is checked with `scripts/verify.ps1`.
+- **CI:** `.github/workflows/verify.yml` runs the gate on Linux x86-64 with Blood pinned to 0.0.28 by SHA-256. It covers the Linux build; Windows is checked with `scripts/verify.ps1`.
 - **Fallback:** WSL2 Linux x86-64 if experimental Windows quirks block progress (WSL2 also supports `blood rewrite`).
 
 ### 5.1 Windows setup notes
@@ -898,7 +898,7 @@ Verified 2026-12-30 with `scripts/verify.ps1` (check, lint, test and build all e
 
 | Tool | Version |
 |---|---|
-| Blood | `0.0.27` (`#7bcb4607`), on the user `PATH` |
+| Blood | `0.0.27` (`#7bcb4607`), on the user `PATH`. Since 2027-01-01 `0.0.28` (`#905363dd`), which passes `scripts/verify.ps1 -Slow` with LLVM 20.1.8 |
 | Clang / `lld-link` | 23.1.7, `C:\Program Files\LLVM\bin` (not on `PATH`; Blood finds it) |
 | MSVC libraries | 14.44.35207, Visual Studio Build Tools 2022 (17.14) |
 | Windows SDK | 10.0.26100.0 |
@@ -910,7 +910,7 @@ Verified 2026-12-30 with `scripts/verify.ps1` (check, lint, test and build all e
 
 ### 5.2 Upgrading Blood
 
-Blood promises no backward compatibility before 1.0, and new versions can come out days apart. We stay on 0.0.27 until a newer version has something we need: a fix, a feature or a clear speedup. An upgrade is a pull request of its own, with no other change in it.
+Blood promises no backward compatibility before 1.0, and new versions can come out days apart. We stay on 0.0.28 until a newer version has something we need: a fix, a feature or a clear speedup. An upgrade is a pull request of its own, with no other change in it.
 
 **Before starting**
 
@@ -924,8 +924,8 @@ Blood promises no backward compatibility before 1.0, and new versions can come o
 5. Install the new version. On Windows, `blood update` only prints the steps to follow; `blood toolchain install` does not work there.
 6. Migrate the code. `blood rewrite --to` does not run on Windows, so use WSL2 or Linux, on a clean Git tree. `package.blood` has no `toolchain:` line, so `--from` is required:
    ```sh
-   blood rewrite --to X.Y.Z --from 0.0.27            # shows the changes
-   blood rewrite --to X.Y.Z --from 0.0.27 --apply    # makes them
+   blood rewrite --to X.Y.Z --from 0.0.28            # shows the changes
+   blood rewrite --to X.Y.Z --from 0.0.28 --apply    # makes them
    ```
    If it stops at a bridge release, upgrade to that one first.
 7. Change the version everywhere: `git grep -n "0\.0\.27"` lists the places. The ones that decide something are `$bloodVersion` in `scripts/verify.ps1`, `BLOOD` in `scripts/build_release.blood`, and `BLOOD_VERSION` with `BLOOD_SHA256` in `.github/workflows/verify.yml`. The digest is the `linux-x86_64` line of the release's `SHA256SUMS.txt`. Leave notes about what was measured on an old version, unless you measure again. `docs/issues.md` is history.
@@ -942,7 +942,8 @@ If a step fails and you cannot find or fix the cause, close the pull request, wr
 
 | Version | Tried | Result |
 |---|---|---|
-| 0.0.27 | 2026-12-30 | In use |
+| 0.0.27 | 2026-12-30 | In use until 2027-01-01 |
+| 0.0.28 | 2027-01-01 | In use (#332). No code had to change: it removes only the OpenSSL packages, which we do not use. On Windows (LLVM 20.1.8) it builds the same `bloodchess.exe` as 0.0.27, byte for byte, so the speed is the same too |
 
 ---
 
