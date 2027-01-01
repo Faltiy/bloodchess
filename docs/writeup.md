@@ -1155,7 +1155,44 @@ Solved positions with 100,000 nodes each (section 4.13).
 | Date | Commit | `suites/lichess.epd` | WAC | Notes |
 |---|---|---|---|---|
 | 2026-12-31 | `4f961a2` | 264 of 300 | 252 of 300 | The baseline. WAC is `tests/wacnew.epd` of Arasan, with corrected solutions, SHA-256 `9bfb7b42...` |
-| 2027-01-01 | `7dac46b` | 258 of 300 | 248 of 300 | The same WAC file. Fewer than the baseline on both suites. Which changes lost them was not looked into, and a match, not this, says which engine is stronger. |
+| 2027-01-01 | `7dac46b` | 258 of 300 | 248 of 300 | The same WAC file. Fewer than the baseline on both suites, mostly because of BC-144 (see below). A match, not this, says which engine is stronger. |
+
+#### What each part of BC-144 costs (BC-183)
+
+BC-144 made the search two plies deeper and lost the most positions of any change (#322). On `a491b74`, which also solves 258 and 248, each of its parts was turned off alone, with 100,000 nodes and 16 MB. "Fresh" is 1,101 other puzzles, from the first 20,000 lines of the Lichess file: rated 2200 or more, with a deviation of at most 100, a popularity of 75 or more, at least 100 plays and no mate in one. In brackets: positions won and lost against `a491b74`.
+
+| Turned off | WAC, of 300 | `suites/lichess.epd`, of 300 | Fresh, of 1,101 | All, net | p |
+|---|---|---|---|---|---|
+| Nothing | 248 | 258 | 950 | | |
+| Delta pruning | 258 (+12 −2) | 262 (+7 −3) | 959 (+22 −13) | +23 | 0.004 |
+| Narrow window from depth 3, not 5 | 250 (+6 −4) | 260 (+3 −1) | 964 (+21 −7) | +18 | 0.008 |
+| One ply less without a table move | 254 (+13 −7) | 261 (+12 −9) | 969 (+42 −23) | +28 | 0.008 |
+| Check extensions only near the leaves | 257 (+14 −5) | 262 (+11 −7) | 963 (+37 −24) | +26 | 0.011 |
+| Razoring | 255 (+9 −2) | 260 (+3 −1) | 959 (+20 −11) | +18 | 0.011 |
+| One more ply off quiet moves where a capture is best | 252 (+9 −5) | 263 (+8 −3) | 962 (+28 −16) | +21 | 0.015 |
+| Stronger late move reductions | 251 (+13 −10) | 261 (+7 −4) | 955 (+38 −33) | +11 | 0.33 |
+| Root moves keep half their depth | 245 (+8 −11) | 258 (+7 −7) | 963 (+26 −13) | +10 | 0.29 |
+| Only taking back after 4 plies of quiescence search | 251 (+7 −4) | 259 (+5 −4) | 951 (+15 −14) | +5 | 0.57 |
+| Only captures in check once one way out holds | 247 (+4 −5) | 259 (+3 −2) | 949 (+13 −14) | −1 | 1.00 |
+| All of them | 269 (+24 −3) | 267 (+16 −7) | 984 (+52 −18) | +64 | below 0.001 |
+
+- **How large a difference means something:** p is the chance of a split at least this uneven if winning and losing a position were equally likely (sign test). Eight tiny changes, such as a margin of 81 instead of 80, moved up to 16 of the 600 suite positions and the total by at most 3. As a rule, the net must be above twice the square root of the positions that changed. With ten parts tested, only p below 0.005 is clear on its own: that is delta pruning. All rows share one baseline, so an unlucky one would make every part look costly.
+- **No single part is to blame.** Six parts cost 18 to 28 of the 1,701 positions each, and four show no clear cost. Together they explain the loss: with all of them off, the suites are back at or above the 264 and 267 from before BC-144.
+- **What is hidden:** razoring hides quiet keys such as `Qd2` in WAC.073 and `Bh6` in WAC.169. Extending every check finds sacrifices that give check, such as `Rxh7+` in WAC.213 and `Re8+` in WAC.250. Seven of the nine WAC positions that razoring hides are also solved without delta pruning. Razoring leaves captures to quiescence search, and so far behind alpha delta pruning skips many of them, even those that give check.
+
+Exceptions tried, chosen by looking at the lost positions. None was played in a match, so none is in the engine:
+
+| Exception | WAC | `suites/lichess.epd` | Fresh | All, net | p |
+|---|---|---|---|---|---|
+| No delta pruning of captures that give check, and razoring only up to depth 2 | 253 (+8 −3) | 263 (+9 −4) | 963 (+25 −12) | +23 | 0.004 |
+| No delta pruning in the first ply of quiescence search | 254 (+11 −5) | 262 (+6 −2) | 959 (+22 −13) | +19 | 0.018 |
+| Delta margin of 300 instead of 120 | 255 (+10 −3) | 262 (+5 −1) | 955 (+22 −17) | +16 | 0.048 |
+| No delta pruning of captures that give check | 252 (+7 −3) | 260 (+6 −4) | 959 (+18 −9) | +15 | 0.040 |
+| The first ply and the checks together | 254 (+11 −5) | 259 (+4 −3) | 958 (+23 −15) | +15 | 0.072 |
+| No delta pruning in a quiescence search that razoring started | 249 (+3 −2) | 263 (+7 −2) | 951 (+6 −5) | +7 | 0.23 |
+| The same, only in its first ply | 250 (+4 −2) | 263 (+6 −1) | 950 (+5 −5) | +7 | 0.21 |
+
+On the two suites alone, these gained at most 6 positions net: checks extended up to depth 4 or 6, in the main line, or with only one way out; razoring only up to depth 1 or 2. A delta margin of 200 did too. The first row above is the one to try in a match. The options are on the branch `bc-183-experiment`, for a tuning build (section 4.19).
 
 ### 7.5 Low-Node Log
 
@@ -1168,7 +1205,7 @@ The profiles of section 4.18. Elo is against the reference build `0aa64a2`, with
 | 2027-01-01 | `e7e348a` | 10,000 nodes, 1 MB | 230 of 300 | 202 of 300 | 400 | 210 / 96 / 94 | +104 ± 31 | Seed 116. |
 | 2027-01-01 | `e7e348a` | 50,000 nodes, 4 MB | 255 of 300 | 238 of 300 | 400 | 186 / 129 / 85 | +90 ± 29 | Seed 1160. |
 
-WAC is the file of section 7.4. With both profiles, `e7e348a` solves about 20 fewer of its positions than the older reference, but about as many of the Lichess ones. Which change lost them was not looked into.
+WAC is the file of section 7.4. With both profiles, `e7e348a` solves about 20 fewer of its positions than the older reference, but about as many of the Lichess ones. With 100,000 nodes, most of the loss came with BC-144 (section 7.4).
 
 The size of the table hardly matters for the suites, where each position is a new game. `e7e348a` solves:
 
