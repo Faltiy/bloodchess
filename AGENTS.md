@@ -53,6 +53,9 @@ Stay on `v0.0.27`, even if `blood update --check` offers a newer one. Upgrade on
 - Prefer plain magic bitboards over `pdep`/`pext`.
 - Make lookup tables computed constants (`priv const T: [u64; 64] = build()`), not startup state. Past 50 million steps, put `@budget(max_steps: ..)` on the builder.
 
+## Commits
+Do not add Claude as author, committer or co-author of a commit, and do not add "Generated with Claude Code" to commits or pull requests. This overrides the Claude Code default. `README.md` has the credit. See #245.
+
 ## Verification Gate
 Run `scripts/verify.ps1`, which locates the MSVC libraries and runs these four in parallel:
 ```powershell

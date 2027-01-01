@@ -54,6 +54,10 @@ To find the bad moves in your own games (needs Python):
 python scripts/analyze_pgn.py games.pgn
 ```
 
+## Credits
+
+Built with [Claude Code](https://claude.com/claude-code), Anthropic's coding agent, which wrote much of the code, tests and documentation under the direction of [Faltiy](https://github.com/Faltiy).
+
 ## License
 
 Copyright (C) 2026 Faltiy. GNU General Public License, version 3 only (`GPL-3.0-only`), see [`LICENSE`](LICENSE). You may use, change and share `bloodchess`, but if you distribute it or a program based on it, you must do so under the same license and provide the source. It comes without any warranty.
