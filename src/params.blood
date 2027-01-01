@@ -69,10 +69,6 @@ pub struct TuneParams {
     pub lmr_history: i32 = 8_192
     /// Above this depth, quiet moves lose one more ply where the table's move is a capture.
     pub lmr_capture_depth: i32 = 3
-    /// A reduced move that beats alpha is searched again one ply deeper than usual if it also beats the
-    /// best move by this much, and one ply less deep if it beats it by less than `lmr_shallower`.
-    pub lmr_deeper: i32 = 60
-    pub lmr_shallower: i32 = 8
 
     /// Delta pruning: what a capture may win besides the piece it takes.
     pub delta_margin: i32 = 120
@@ -185,8 +181,6 @@ pub fn knobs() -> Vec<Knob> {
         Knob { name: "LmrBase", min: 0, max: 300, step: 15, get: { p => p.lmr_base }, with: { p, v => TuneParams { lmr_base: v, ..p } } }
         Knob { name: "LmrScale", min: 30, max: 200, step: 10, get: { p => p.lmr_scale }, with: { p, v => TuneParams { lmr_scale: v, ..p } } }
         Knob { name: "LmrHistory", min: 2000, max: 32000, step: 1000, get: { p => p.lmr_history }, with: { p, v => TuneParams { lmr_history: v, ..p } } }
-        Knob { name: "LmrDeeper", min: 20, max: 300, step: 15, get: { p => p.lmr_deeper }, with: { p, v => TuneParams { lmr_deeper: v, ..p } } }
-        Knob { name: "LmrShallower", min: 0, max: 20, step: 3, get: { p => p.lmr_shallower }, with: { p, v => TuneParams { lmr_shallower: v, ..p } } }
         Knob { name: "DeltaMargin", min: 0, max: 400, step: 20, get: { p => p.delta_margin }, with: { p, v => TuneParams { delta_margin: v, ..p } } }
         Knob { name: "BonusScale", min: 1, max: 64, step: 3, get: { p => p.bonus_scale }, with: { p, v => TuneParams { bonus_scale: v, ..p } } }
         Knob { name: "BonusMax", min: 200, max: 8000, step: 250, get: { p => p.bonus_max }, with: { p, v => TuneParams { bonus_max: v, ..p } } }
