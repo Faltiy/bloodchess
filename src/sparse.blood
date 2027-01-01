@@ -5,7 +5,7 @@
 //
 // All functions here work out the same number, the sum of `clamp(x, 0, QA)^2 * weight` that
 // `Net.output` in `nnue.blood` needs, for inputs and weights of the real format. They must agree bit
-// for bit. `benches.blood` compares their speed, and section 4.14 of `docs/writeup.md` has the result.
+// for bit. `benches.blood` compares their speed, and section 4.17 of `docs/writeup.md` has the result.
 //
 // The weights must be within `nnue.MAX_OUTPUT`, and there may be at most 2,048 of them. Then
 // nothing overflows, as `nnue.blood` explains.
