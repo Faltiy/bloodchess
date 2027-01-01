@@ -401,16 +401,30 @@ needs { std.sys.Clock, Control } {
         }
     }
 
+    // The table's move is so often enough by itself that the others are only listed once it is not.
+    let hint_only = ply > 0 && !hint.is_none() && movegen.is_playable(b, hint)
     s.moves[ply].clear()
-    movegen.legal(b, mut s.moves[ply])
-    if s.moves[ply].is_empty() { return if checked { score.mated_at(ply) } else { score.DRAW } }
-    s.rate_moves(b, ply, hint)
+    if hint_only {
+        s.moves[ply].push(hint)
+        s.scores[ply].set(0, ordering.HINT)
+    } else {
+        movegen.legal(b, mut s.moves[ply])
+        if s.moves[ply].is_empty() { return if checked { score.mated_at(ply) } else { score.DRAW } }
+        s.rate_moves(b, ply, hint)
+    }
 
     let best = -score.INF
     let best_move = MOVE_NONE
     let low = alpha
     let clock_draws = s.clock_draws
-    for i in 0..s.moves[ply].len() {
+    for i in 0..MAX_MOVES {
+        if i == 1 && hint_only {
+            s.moves[ply].clear()
+            movegen.legal(b, mut s.moves[ply])
+            s.rate_moves(b, ply, hint)
+            // Already searched.
+            let _ = s.best_left(ply, 0)
+        }
         // `drop_quiets` may have made the list shorter.
         if i >= s.moves[ply].len() { break }
         let m = s.next_move(b, ply, i)

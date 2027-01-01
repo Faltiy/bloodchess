@@ -346,3 +346,37 @@ test "perft never touches the heap" {
     let b = board.Board.startpos()
     assert perft_without_heap(mut b) == 197_281
 }
+
+/// Compares `is_playable` with the list of legal moves, for everything a `Move` can hold.
+priv fn check_playable(b: board.Board) needs { std.test.Asserts } {
+    let list = MoveList.new()
+    legal(b, mut list)
+    let found: u64 = 0
+    for from in 0..64 {
+        for to in 0..64 {
+            for flags in 0..16u64 {
+                let m = Move.new(Square.from_index(from), Square.from_index(to), flags.to_u16())
+                if !is_playable(b, m) { continue }
+                found += 1
+                let listed = false
+                for i in 0..list.len() { if list.at(i) == m { listed = true } }
+                if !listed { std.test.assert_eq("is_playable", "${b.to_fen()} ${m.to_uci()} flags $flags", "not legal") }
+            }
+        }
+    }
+    if found != list.len() { std.test.assert_eq("${b.to_fen()}", "$found playable", "${list.len()} legal") }
+}
+
+test "a move is playable exactly if it is legal" {
+    let random = zobrist.SplitMix64.new(71)
+    for game in 0..12u64 {
+        let b = board.Board.from_fen([STARTPOS, KIWIPETE, POS3, POS4, POS4_MIRROR, POS5][game % 6])?
+        for _ in 0..40 {
+            check_playable(b)
+            let list = MoveList.new()
+            legal(b, mut list)
+            if list.is_empty() { break }
+            b.make_move(list.at(random.next() % list.len()))
+        }
+    }
+}
