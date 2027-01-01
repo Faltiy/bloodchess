@@ -1119,6 +1119,7 @@ One row per tested change, rejected ones included. All matches use `scripts/matc
 | 2027-01-01 | The same with moves generated in stages (BC-074), and longer searches (BC-080, retest for BC-172) | The same build without it (`afefbec`) | 100,000 nodes each | 2,474 | 749 / 952 / 773 | -3 ± 10 | Rejected | Seed 80100, chosen before the first game. The CPU time per node is the same (0.99, from 0.98 to 1.01). At depth 13 on the `bench` positions, before BC-074, 35% of 4,182 tries extended the move and 18% cut off, for 23% more nodes. Solves 258 of 300 tactical positions at 100,000 nodes, against 264 without it. Double and negative extensions and other margins were not tried, and nothing was tried with a net. The code, with tests for BC-139, is in commit `7d11f36`. |
 | 2027-01-01 | Continuation history, rewritten: quiet moves also rated by what the last two moves were, for ordering and for reductions (BC-082, retest for BC-172) | The same build without it (`4f961a2`) | 100,000 nodes, 105,000 for the old build | 8,250 | 2554 / 3205 / 2491 | +3 ± 5 | Rejected | Seed 82261, chosen before the first game. Anything from -2 to +8 Elo fits, less than the test asks for. 1.05 times the CPU time per node (0.99 to 1.07). `bench` goes from 210,088 to 219,617. The first move tried causes as many of the cutoffs as before (91.76%, 91.75% without it), so the ordering did not get better where it matters most. Stopped three times and continued with `--save`, as one test. Played before BC-125 and BC-074 were merged. Only one weight for the new tables was tried. The code is on branch `bc-082-continuation-history`. |
 | 2027-01-01 | Correction history, rewritten: the static value corrected by what earlier searches found with the same pawns and with the same pieces of each side, at most 128 centipawns (BC-083, retest for BC-172) | The same build without it (`fbc80cb`) | 100,000 nodes, 105,000 for the old build | 296 | 117 / 120 / 59 | +69 ± 30 | Accepted | Seed 83261, chosen before the first game. The match ended early, which overstates a gain, so the true one is probably smaller. 1.05 times the CPU time per node (1.01 to 1.10). `bench` goes from 210,088 to 205,233. An earlier version was rejected at 10,000 nodes (-15 ± 16), but both the code and the build it was played against have changed since, so this does not show that the longer search alone made the difference. Played before BC-125 and BC-074 were merged, and not tried with a net. Not on `main`: adding it is a change of its own. The code is on branch `bc-083-correction-history`. |
+| 2027-01-01 | The same, moved to a newer `main` with BC-125 and BC-074, without learning from endgame tables, and with its numbers in `TuneParams` (BC-083) | The same build without it (`7a46538`) | 100,000 nodes, 107,000 for the old build | 276 | 120 / 97 / 59 | +78 ± 32 | Accepted | Seed 83262, chosen before the first game. This match ended early too, so the true gain is probably smaller. 1.07 times the CPU time per node (median of 10 alternating runs from 0.99 to 1.14). `bench` goes from 189,549 to 186,385. One of the 18 mates of section 4.15 takes more nodes: the mate in 2 in `7k/6p1/5pK1/5N2/3B4/8/6P1/8 w` is found at the same depth, after 31,177 nodes instead of 20,886, because corrected values let reverse futility pruning cut more. Without that pruning it takes 108. Not tried with a net. |
 
 #### Gains of the accepted changes
 
@@ -1128,9 +1129,9 @@ Each bar is one match from the table above: a change against the build without i
 %%{init: {"themeVariables": {"xyChart": {"plotColorPalette": "#4477aa"}}}}%%
 xychart-beta horizontal
     title "Elo of each change against the build without it (do not add up)"
-    x-axis ["1 Tapered tables", "2 Side to move", "3 Killers, history", "4 Mobility", "5 Losing captures", "6 Passed pawns", "7 PVS", "8 Isolated pawns", "9 Rook files", "10 Four prunings", "11 Check extensions", "12 Aspiration", "13 King distance", "14 Use of the clock", "15 More depth", "16 SEE, captures", "17 Table in QS"]
+    x-axis ["1 Tapered tables", "2 Side to move", "3 Killers, history", "4 Mobility", "5 Losing captures", "6 Passed pawns", "7 PVS", "8 Isolated pawns", "9 Rook files", "10 Four prunings", "11 Check extensions", "12 Aspiration", "13 King distance", "14 Use of the clock", "15 More depth", "16 SEE, captures", "17 Table in QS", "18 Corrections"]
     y-axis "Elo" 0 --> 320
-    bar [148, 40, 147, 35, 45, 19, 25, 15, 27, 315, 23, 39, 12, 30, 62, 57, 29]
+    bar [148, 40, 147, 35, 45, 19, 25, 15, 27, 315, 23, 39, 12, 30, 62, 57, 29, 78]
 ```
 
 | Bar | Change | Elo | Limit, new / old build |
@@ -1152,6 +1153,7 @@ xychart-beta horizontal
 | 15 | Several ideas for more depth (BC-144) | +62 ± 28 | 5,000 nodes |
 | 16 | Skipping moves that lose material, and capture history (BC-084, BC-082) | +57 ± 26 | 10,000 / 10,600 nodes |
 | 17 | Quiescence search uses the transposition table (BC-125), tested for no loss | +29 ± 21 | 40,000 / 41,600 nodes |
+| 18 | Correction history (BC-083) | +78 ± 32 | 100,000 / 107,000 nodes |
 
 - **What it shows:** which changes won clearly, and by roughly how much, each in its own match.
 - **What it does not show:** a rating, or a total. Every match had another opponent and often another limit, and a match that stops early overstates the gain, so the bars do not add up. The same change can also differ by limit: late move reductions alone gained 57 at 10,000 nodes and 101 at 100,000.
