@@ -243,11 +243,13 @@ Every change to the engine belongs to one of two classes, and the node count of 
 | A gain in strength must show | — | `ACCEPTED` with `--elo0 0 --elo1 10`, the defaults |
 | A simplification or a bug fix must show | — | `ACCEPTED` with `--elo0 -10 --elo1 0`: nothing is lost |
 | A large change must also show | — | No loss in a second match with longer searches |
+| Before a large change is given up | — | A final match with at least 100,000 nodes per move, or at `8+0.08` on an idle machine |
 | Log it in | Section 7, for a speedup | Section 7.1, accepted or not |
 
 - **When in doubt, it is functional.** The same `bench` number is necessary but does not prove that nothing changed. `bench` never uses the clock, so time management is functional even though the number stays. So is a rule for rare positions that none of the 24 contain.
 - **One idea per match.** Do not mix the classes in one commit: a speedup that hides in a functional change is never measured.
 - **Large** means that the effect may depend on depth: pruning, reductions, extensions, the table, or a new net. Nets have rules of their own in `docs/training.md`.
+- **A short match cannot reject a large change for good** (BC-172). Real games search far more than 10,000 nodes per move, and history tables and depth-based rules need long searches to pay off. So log such a failure as "Rejected at 10,000 nodes", with the number that was used, and keep the code on a branch. Only the final match in the table above makes it "Rejected". Before blaming the idea, check the code: does its table get filled, is it cleared only by `ucinewgame`, and does `first_cutoffs / cutoffs` in `Searcher` go up? Older rows in section 7.1 that only say "Rejected" were played at the limit they name.
 - **Correctness comes first.** A fix for a crash, an illegal move or a broken rule goes in even if its match is undecided. Say so in the log.
 - **Undecided is not accepted.** If the match is stopped early, log it as undecided, and say why if the change is kept anyway.
 
@@ -277,6 +279,10 @@ python scripts/match.py bloodchess.exe ../bloodchess-base/bloodchess.exe --tc 8+
 # A large change: the second match, with longer searches and another seed
 python scripts/match.py bloodchess.exe ../bloodchess-base/bloodchess.exe --nodes 40000 --seed 2 --elo0 -10 --elo1 0
 python scripts/match.py bloodchess.exe ../bloodchess-base/bloodchess.exe --tc 40+0.4 --seed 2 --elo0 -10 --elo1 0
+
+# A large change that failed the first match: the final one. Choose the seed before the first game
+python scripts/match.py bloodchess.exe ../bloodchess-base/bloodchess.exe --nodes 100000 --seed 3
+python scripts/match.py bloodchess.exe ../bloodchess-base/bloodchess.exe --tc 8+0.08 --seed 3
 ```
 
 Each match needs only one of its two lines. A change to the clock needs `--tc`. If a node of the new engine costs more CPU time, fixed nodes are unfair to the old one: see `--old-nodes` in section 4.6. Remove the folder with `git worktree remove ../bloodchess-base`.
