@@ -1,0 +1,51 @@
+// Copyright (C) 2026 Faltiy
+// SPDX-License-Identifier: GPL-3.0-only
+
+namespace hidden
+
+// If this fails after a change to the search, see section 4.15 of `docs/writeup.md` before raising a limit.
+test "pruning hides no short mate" {
+    provide { std.sys.Clock.Fixed } {
+        for p in POSITIONS { std.test.assert_eq(p.fen, nodes_to_solve(p)?.is_some(), true) }
+    }
+}
+
+priv const MORPHY: str = "kbK5/pp6/1P6/8/8/8/8/R7 w - - 0 1"
+
+test "the nodes repeat" {
+    provide { std.sys.Clock.Fixed } {
+        let first = nodes_to_solve(Position { fen: MORPHY, mate: 2, limit: 20_000 })?
+        assert first.is_some() && nodes_to_solve(Position { fen: MORPHY, mate: 2, limit: 20_000 })? == first
+    }
+}
+
+test "a missed position is reported and counted" {
+    provide { std.sys.Clock.Fixed } {
+        let (text, missed) = report([
+            Position { fen: MORPHY, mate: 2, limit: 20_000 }
+            // Too few nodes.
+            Position { fen: MORPHY, mate: 2, limit: 50 }
+            // Mate in two is no mate in one, and the winner is not mated.
+            Position { fen: MORPHY, mate: 1, limit: 20_000 }
+            Position { fen: MORPHY, mate: -2, limit: 20_000 }
+        ])?
+        assert missed == 3
+        assert text.contains("  MISSED       50     2  $MORPHY\n")
+        assert text.ends_with("Solved 1 of 4\n")
+    }
+}
+
+test "a key counts only if it is found and does not lose" {
+    provide { std.sys.Clock.Fixed } {
+        let found = nodes_to_solve(Position { fen: MORPHY, mate: 2, key: "a1a6", by_key: true, limit: 20_000 })?
+        assert found.is_some()
+        assert nodes_to_solve(Position { fen: MORPHY, mate: 2, key: "a1a5", by_key: true, limit: 5_000 })?.is_none()
+        // The only legal move, but it runs into mate.
+        let lost = Position { fen: "7k/8/6K1/8/8/8/8/R7 b - - 0 1", mate: -1, key: "h8g8", by_key: true, limit: 5_000 }
+        assert nodes_to_solve(lost)?.is_none()
+    }
+}
+
+test "limits are not below the least" {
+    for p in POSITIONS { assert p.limit >= LEAST_LIMIT }
+}
