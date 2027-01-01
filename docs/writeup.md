@@ -227,6 +227,57 @@ For changes that keep the node count. Build both engines with the same flags. Af
 - **How repeatable it is:** on 2026-12-31, with 94% of the other cores busy, an engine against a copy of itself gave 0.994x (0.989 to 1.016) by CPU cost, and 1.000x (0.984 to 1.007) on one core. By wall time the ranges were 0.983 to 1.055 and 0.934 to 1.071. So do not claim less than about 2% from a busy computer. The script warns when other programs use more than 20% of the other cores.
 - `--core` is the same as starting with `start /affinity`. It did not narrow the range on a busy computer, where other programs use that core too.
 
+### 4.10 Two Classes of Change
+
+Every change to the engine belongs to one of two classes, and the node count of `bench` (section 4.8) decides which:
+
+| | Non-functional | Functional |
+|---|---|---|
+| What it is | A speedup, a cleanup, or anything else that plays the same | A change to the search, the evaluation or the use of the clock |
+| `bench` | The number in `bench.txt`, unchanged | Usually a new number, put in `bench.txt` in the same commit |
+| A speedup must show | A gain by CPU cost whose whole range is above 1 (section 4.9) | — |
+| A cleanup must show | No loss by CPU cost: the range reaches 1 or more. Not needed if the compiled engine cannot have changed | — |
+| A gain in strength must show | — | `ACCEPTED` with `--elo0 0 --elo1 10`, the defaults |
+| A simplification or a bug fix must show | — | `ACCEPTED` with `--elo0 -10 --elo1 0`: nothing is lost |
+| A large change must also show | — | No loss in a second match with longer searches |
+| Log it in | Section 7, for a speedup | Section 7.1, accepted or not |
+
+- **When in doubt, it is functional.** The same `bench` number is necessary but does not prove that nothing changed. `bench` never uses the clock, so time management is functional even though the number stays. So is a rule for rare positions that none of the 24 contain.
+- **One idea per match.** Do not mix the classes in one commit: a speedup that hides in a functional change is never measured.
+- **Large** means that the effect may depend on depth: pruning, reductions, extensions, the table, or a new net. Nets have rules of their own in `docs/training.md`.
+- **Correctness comes first.** A fix for a crash, an illegal move or a broken rule goes in even if its match is undecided. Say so in the log.
+- **Undecided is not accepted.** If the match is stopped early, log it as undecided, and say why if the change is kept anyway.
+
+First build the old engine from the commit the branch started at, in a folder beside this one, and the new one here:
+
+```powershell
+git worktree add --detach ../bloodchess-base (git merge-base origin/main HEAD)
+powershell -ExecutionPolicy Bypass -File ../bloodchess-base/scripts/verify.ps1
+powershell -ExecutionPolicy Bypass -File scripts/verify.ps1
+```
+
+`verify.ps1` builds each `bloodchess.exe` with the same flags. On Windows, `blood build` alone often fails to link, because it does not find the MSVC libraries.
+
+Then compare them:
+
+```powershell
+# Both classes: is the node count the one in bench.txt?
+./bloodchess.exe bench
+
+# Non-functional: the speed
+python scripts/speed.py bloodchess.exe ../bloodchess-base/bloodchess.exe
+
+# Functional: the first match, on a busy machine or on an idle one
+python scripts/match.py bloodchess.exe ../bloodchess-base/bloodchess.exe --nodes 10000
+python scripts/match.py bloodchess.exe ../bloodchess-base/bloodchess.exe --tc 8+0.08
+
+# A large change: the second match, with longer searches and another seed
+python scripts/match.py bloodchess.exe ../bloodchess-base/bloodchess.exe --nodes 40000 --seed 2 --elo0 -10 --elo1 0
+python scripts/match.py bloodchess.exe ../bloodchess-base/bloodchess.exe --tc 40+0.4 --seed 2 --elo0 -10 --elo1 0
+```
+
+Each match needs only one of its two lines. A change to the clock needs `--tc`. If a node of the new engine costs more CPU time, fixed nodes are unfair to the old one: see `--old-nodes` in section 4.6. Remove the folder with `git worktree remove ../bloodchess-base`.
+
 ## 5. Development Environment & Toolchain
 
 Primary target is **native Windows 10/11 x86-64** (`x86_64-pc-windows-msvc`, experimental in Blood `0.x`):

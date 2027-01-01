@@ -282,8 +282,8 @@ def describe_net(net):
 
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("new")
-    p.add_argument("old", nargs="?", help="may be left out to compare nets")
+    p.add_argument("new", type=os.path.abspath)
+    p.add_argument("old", nargs="?", type=os.path.abspath, help="may be left out to compare nets")
     p.add_argument("--new-net", type=net_path, help="net file for NEW")
     p.add_argument("--old-net", type=net_path, help="net file for OLD")
     p.add_argument("--nodes", type=int, help="positions per move")
