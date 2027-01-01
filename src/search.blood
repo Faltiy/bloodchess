@@ -119,14 +119,6 @@ pub struct Searcher {
     /// Off only in tests: turns off the guesses that depend on that order or on the window, such as
     /// that late moves are bad.
     priv trust_order: bool
-    /// Off only in tests: leans the evaluation by `optimism`, which depends on the depths before.
-    priv use_optimism: bool
-    /// The running average of the root's scores in this search, `None` before the first one. Certain
-    /// results are left out.
-    priv average: Option<i32>
-    /// What the evaluation leans towards `root_side`, from `optimism_for`. The same during a whole depth.
-    priv optimism: i32
-    priv root_side: Color
     /// The net that judges positions. Off for the classical evaluation. See `use_net`.
     priv tracker: nnue.Tracker
     /// Evaluations of positions seen lately. They depend on the position, and on whether a net or the
@@ -237,10 +229,6 @@ pub fn Searcher.with_table(move table: tt.Table) -> Searcher {
         table_hits: 0
         reuse_scores: true
         trust_order: true
-        use_optimism: true
-        average: .None
-        optimism: 0
-        root_side: Color.White
         tracker: nnue.Tracker.off()
         evals: eval.Cache.new()
         ordering: ordering.Ordering.new()
@@ -335,9 +323,6 @@ needs { std.sys.Clock, Control } {
     s.verifying = false
     s.cutoffs = 0
     s.first_cutoffs = 0
-    s.average = .None
-    s.optimism = 0
-    s.root_side = b.side
     s.ordering.new_search()
     s.stack.clear()
     if s.tracker.is_on() { s.tracker.start(b) }
@@ -370,7 +355,6 @@ needs { std.sys.Clock, Control } {
         found.best = s.line[0]
         if s.stopped { break }
         found.depth = depth
-        s.expect(found.score)
         let time_ms = if limits.lines < 2 { s.report(shared, depth, found.score, tt.Bound.Exact, 0) } else { s.report_all(shared, depth) }
         // `is_late` moves the limit in `s.limits` when pondering ends.
         if !s.limits.ponder && time_ms >= s.limits.soft_ms || s.nodes >= limits.soft_nodes { break }
@@ -381,22 +365,6 @@ needs { std.sys.Clock, Control } {
     found.nodes = s.nodes
     found.ponder = answer_in(mut b, s.line)
     found
-}
-
-/// Sets the optimism of the next depth from the score of a finished one. With several lines that is the
-/// best one's, and all lines share it, or their scores could not be compared.
-priv fn Searcher.expect(mut s: Searcher, value: i32) {
-    if !s.use_optimism || score.is_proven(value) { return }
-    let average = if s.average is .Some(before) { (before + value) / 2 } else { value }
-    s.average = .Some(average)
-    s.optimism = optimism_for(s.params, average)
-}
-
-/// How many centipawns to lean towards a side with this average score. Less than `optimism_max`
-/// whatever the score, and the opposite for the opposite score.
-priv fn optimism_for(p: params.TuneParams, average: i32) -> i32 {
-    let size = std.num.max(average, -average)
-    params.live(p).optimism_max * average / (size + params.live(p).optimism_half)
 }
 
 /// The second move of `line`, if it is legal after the first.
@@ -557,33 +525,16 @@ priv fn net_evaluate(mut s: Searcher, b: board.Board, ply: u64) -> i32 {
     eval.adjust(raw)
 }
 
-/// What optimism adds to the value for the side to move. It falls with the pieces left, so the side
-/// that is ahead would rather keep them, and the other one trade them.
-priv fn Searcher.lean(s: Searcher, b: board.Board) -> i32 {
-    if s.tune().optimism_max == 0 { return 0 }
-    let base = s.tune().optimism_base
-    let share = base * eval.MAX_PHASE + (64 - base) * std.num.min(b.phase, eval.MAX_PHASE)
-    let ours = s.optimism * share / (64 * eval.MAX_PHASE)
-    if b.side == s.root_side { ours } else { -ours }
-}
-
 /// The static value of the position at `ply`. Never a mate score.
-///
-/// Optimism changes from depth to depth, so it is added here and never to what `evals` keeps.
 priv fn Searcher.evaluate(mut s: Searcher, b: board.Board, ply: u64) -> i32 {
-    let plain = if s.tracker.is_on() { net_evaluate(mut s, b, ply) } else { s.evals.evaluate(b) }
-    eval.adjust(plain + s.lean(b))
+    if s.tracker.is_on() { return net_evaluate(mut s, b, ply) }
+    s.evals.evaluate(b)
 }
 
 /// The same for a search that needs the exact value only between `alpha` and `beta`.
 priv fn Searcher.evaluate_within(mut s: Searcher, b: board.Board, ply: u64, alpha: i32, beta: i32) -> i32 {
-    let lean = s.lean(b)
-    let plain = if s.tracker.is_on() {
-        net_evaluate(mut s, b, ply)
-    } else {
-        s.evals.evaluate_within(b, alpha - lean, beta - lean)
-    }
-    eval.adjust(plain + lean)
+    if s.tracker.is_on() { return net_evaluate(mut s, b, ply) }
+    s.evals.evaluate_within(b, alpha, beta)
 }
 
 /// Counts a position and decides whether to stop. Once `stopped` is set, every score still
