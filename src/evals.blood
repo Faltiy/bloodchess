@@ -1,7 +1,7 @@
 // Copyright (C) 2026 Faltiy
 // SPDX-License-Identifier: GPL-3.0-only
 
-// A small table of classical evaluations. A search comes back to most positions at every new depth,
+// A small table of evaluations, classical or by a net. A search comes back to most positions at every new depth,
 // and this is small enough to stay in the processor's cache, unlike the transposition table.
 
 namespace eval
@@ -10,13 +10,26 @@ namespace eval
 priv const CACHED: u64 = 32_768
 
 /// A slot holds 32 bits of the position's hash, the score without mobility and the mobility score,
-/// 16 bits each. Empty slots are 0, which only a position with the hash bits 0 could match.
+/// 16 bits each. A net has one score, kept with a mobility of 0. Empty slots are 0, which only a position with the hash bits 0 could match.
 pub struct Cache { priv slots: Vec<u64> }
 
 pub fn Cache.new() -> Cache { Cache { slots: Vec.filled(CACHED, 0) } }
 
 /// In place of a mobility score that has not been needed yet.
 priv const UNKNOWN: i32 = -32_768
+
+/// Forgets everything. Needed when positions are judged in another way from now on.
+pub fn Cache.clear(mut c: Cache) {
+    for i in 0..c.slots.len() { c.slots[i] = 0 }
+}
+
+/// What a net said about the position, before `adjust`, or `None` if that is not kept.
+pub fn Cache.net_score(c: Cache, b: board.Board) -> Option<i32> {
+    let (raw, _) = find(c, b.hash)
+    if raw == UNKNOWN { .None } else { .Some(raw) }
+}
+
+pub fn Cache.save_net_score(mut c: Cache, b: board.Board, raw: i32) { save(mut c, b.hash, raw, 0) }
 
 /// The same as `evaluate`.
 pub fn Cache.evaluate(mut c: Cache, b: board.Board) -> i32 {
