@@ -61,7 +61,7 @@ pub struct Session {
     priv board: board.Board
     priv searcher: search.Searcher
     priv overhead_ms: u64
-    /// The net from `EvalFile`. Nothing reads it yet: BC-149 adds the evaluation.
+    /// The net from `EvalFile`. Only `eval` uses it until the search can keep it up to date (BC-150).
     priv net: Option<nnue.Net>
     /// The opening book from `BookFile`.
     priv book: Option<polyglot.Book>
@@ -110,7 +110,10 @@ needs { std.sys.Stdio, std.sys.Clock, std.sys.Fs } {
             if bench_reply(words) is .Some(text) { link.send(text) }
         }
         "d" => link.send(describe(s.board))
-        "eval" => link.send(eval.trace(s.board).to_text())
+        "eval" => {
+            link.send(eval.trace(s.board).to_text())
+            if s.net is .Some(net) { link.send("Net: ${net.evaluate(s.board)}\n") }
+        }
         _ => {}
     }
 }
@@ -198,7 +201,7 @@ priv fn use_net(mut s: Session, path: str) -> str needs { std.sys.Fs } {
         .Ok(net) => {
             let width = net.width
             s.net = .Some(net)
-            "EvalFile: $path is a good net of width $width, but this version cannot play with nets yet, so it uses the classical evaluation"
+            "EvalFile: $path is a good net of width $width, but only the eval command uses it so far. Playing with the classical evaluation"
         }
         .Err(why) => "EvalFile: cannot use $path: $why. Using the classical evaluation"
     }

@@ -117,7 +117,30 @@ setoption name EvalFile value C:\nets\net1.net
 
 The engine answers with an `info string`. If the file is missing, cut off, damaged or made for other settings, it says why and uses the classical evaluation, even if a good net was loaded before. `<empty>` removes the net.
 
-**Until #166, a good net is only loaded and checked.** The engine still plays with the classical evaluation, and says so. The checks do not look at how large the weights are, so #166 must make sure that no net can overflow.
+Files with weights larger than training can produce are refused too: 505 in the first layer and 127 in the second. With these limits no sum can overflow, at any width up to 1,024.
+
+**A loaded net does not play yet.** Only the `eval` command shows its score, as `Net: ` and centipawns for the side to move. Working a position out from nothing for every evaluation is too slow for the search, so that waits for #167.
+
+## Checking the math
+
+`src/nnue.blood` has the net's math twice: `evaluate` with SIMD, and `evaluate_plain` one number at a time with overflow checks. Both must give the same score, to the centipawn, as the integer code in bullet's example. `trainer/src/bin/reference.rs` holds that code and takes its inputs from bullet's own `Chess768`.
+
+- **In every test run:** 1,000 positions with a made-up net, against scores saved in `src/nnue_reference_tests.blood`. Half are from random games with either side to move, and half are their color-swapped twins.
+- **For every new net,** from the main folder:
+
+```powershell
+python scripts/net_check.py bloodchess.exe trainer/target/release/reference.exe --net trainer/checkpoints/net1-40/quantised.bin
+```
+
+On 2026-12-31 all 1,000 scores were equal for the made-up net and for one trained on 900 games.
+
+Speed for one middlegame position at width 128, from `blood bench` on the dev PC with other programs running:
+
+| | Time |
+|---|---|
+| Classical evaluation | 0.14 µs |
+| Net with SIMD, from nothing | 0.64 µs |
+| Net one number at a time | 20 µs |
 
 ## Making a dataset
 
