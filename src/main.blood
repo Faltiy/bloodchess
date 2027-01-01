@@ -12,7 +12,7 @@ pub const ENGINE_VERSION: str = "0.0.1"
 /// `--version` prints the name and version and exits. `bench [depth]` prints the node count that
 /// identifies this version's search, `datagen` plays training games, `check-data FILE` checks a
 /// file of them, `eval-report FILE` shows where the evaluation is most wrong, `tune FILE` fits the
-/// evaluation to one, `pack-net` makes a net file from the trainer's output, `scale-net` puts a
+/// evaluation to one, `fit-wdl FILE` fits the odds that `UCI_ShowWDL` shows, `pack-net` makes a net file from the trainer's output, `scale-net` puts a
 /// net's scores on the scale of another, `tactics` counts solved test positions, and `hidden`
 /// prints the nodes needed to find mates that pruning can hide.
 /// `spsa` tunes the numbers of the search by playing games.
@@ -24,6 +24,7 @@ needs { std.sys.Stdio, std.sys.Clock, std.sys.Process, std.sys.Fs, std.tasks.Tas
             "check-data" => { return dataset.command(args.view_of()[1..args.len()]) }
             "datagen" => { return datagen.command(args.view_of()[1..args.len()]) }
             "eval-report" => { return eval_report.command(args.view_of()[1..args.len()]) }
+            "fit-wdl" => { return wdl_fit.command(args.view_of()[1..args.len()]) }
             "pack-net" => { return nnue.command(args.view_of()[1..args.len()]) }
             "scale-net" => { return net_scale.command(args.view_of()[1..args.len()]) }
             "spsa" => { return spsa.command(args.view_of()[1..args.len()]) }

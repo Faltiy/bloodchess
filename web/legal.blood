@@ -1,0 +1,40 @@
+// Copyright (C) 2026 Faltiy
+// SPDX-License-Identifier: GPL-3.0-only
+
+// `legal startpos|fen <fen> [moves ...]` lists the legal moves and says whether the game is over, so
+// that the page needs no chess rules of its own.
+namespace legal
+
+/// `legal <outcome> <side to move> <check or -> <board as in a FEN> [moves ...]`, or `illegal <why>`.
+pub fn answer(words: Vec<str>) -> str {
+    let at = words.len()
+    for i in 1..words.len() {
+        if words[i] == "moves" {
+            at = i
+            break
+        }
+    }
+    let b = board.Board.startpos()
+    if words.len() > 1 && words[1] == "fen" {
+        match try board.Board.from_fen(std.text.join(words.slice(2, at), " ")) {
+            .Ok(parsed) => { b = parsed }
+            .Err(e) => { return "illegal bad FEN: $e" }
+        }
+    }
+    for i in at + 1..words.len() {
+        match try movegen.parse_uci(b, words[i]) {
+            .Ok(m) => {
+                b.make_move(m)
+                b.compact_history()
+            }
+            .Err(e) => { return "illegal ${words[i]}: $e" }
+        }
+    }
+    let list = MoveList.new()
+    movegen.legal(b, mut list)
+    let side = if b.side == Color.White { "w" } else { "b" }
+    let check = if b.in_check(b.side) { "check" } else { "-" }
+    let out = "legal ${std.text.show(rules.outcome(mut b)).replace("Outcome.", "")} $side $check ${b.to_fen().split(" ")[0]}"
+    for i in 0..list.len() { out.push(" ${list.at(i).to_uci()}") }
+    out
+}
