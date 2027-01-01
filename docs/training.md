@@ -49,13 +49,35 @@ A Blood prototype of the SIMD output layer (`std.simd.i16x16`) matched plain cod
 ```
 
 - **Stopping and continuing:** stop it at any time. The same command goes on after the last complete game, and the finished file is the same as from a run without a break. `--games` counts the whole file.
-- **Several processes:** give each its own file and seed. All seeds and numbers of games must be written down for the manifest (#101).
+- **Several processes:** use the script below. All seeds and numbers of games must be written down for the manifest (#101).
 - **A rebuilt engine** with a different search or evaluation cannot continue an old file, and says so. Start a new one.
 - **Openings:** 8 to 12 random moves. An opening is dropped if the first search scores it beyond 300 centipawns.
 - **End of a game:** by the rules, or early when the result is clear. That means a score of at least 1,500 for the same side 6 moves in a row, or, from move 40, scores within 10 of zero 12 moves in a row. Moves of both sides count.
 - **All positions are stored**, including noisy ones. The format needs every move, and the trainer's filter skips captures and checks.
 
 `--nodes` changes the 5,000 nodes per move.
+
+### Several processes at once
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts/datagen.ps1 D:\data\set1 -GamesPerFile 10000 -Processes 5 -Seed 1
+```
+
+This runs five engines below normal priority, so the PC stays usable. They write `seed-1.vf` to `seed-5.vf`, 10,000 games each. Every 30 seconds it prints the games, positions per second and disk use. The engines report every 100 games, so the numbers move in steps.
+
+- **Stopping and continuing:** press Ctrl+C at any time. The same command goes on, as above. More games or more processes may be asked for later; with fewer processes, the other files are left as they are.
+- **The engine is copied into the folder** on the first run, and later runs use that copy. So rebuilding the engine does not stop a dataset from being continued. A new engine needs a new folder.
+- **If only the script is killed**, for example in Task Manager, the engines go on. The script then refuses to start again on their files until they are done or ended.
+
+Speed on the dev PC, measured on 2026-12-31 with the engine at `5208434`, 5,000 nodes per move and 100 games per process. One run each, with no other matches running:
+
+| Processes | Positions per second | Compared with one |
+|---|---|---|
+| 1 | 290 | 1.0 |
+| 5 | 1,102 | 3.8 |
+| 10 | 1,727 | 6.0 |
+
+These count all positions, before filtering, over the whole run including its start and end. Ten processes are the fastest, but they use nearly the whole CPU (6 cores, 12 threads), so the default is five.
 
 ## Checking a dataset
 
@@ -79,7 +101,7 @@ Datasets stay outside git: `*.vf` and `*.report.txt` are ignored.
 
 Dev PC: Ryzen 5 5600X (6 cores), RTX 3060 12 GB, 32 GB RAM, about 960 GB free disk.
 
-- **Data:** 5,000 nodes took a median of 2.7 ms with 3 processes. Five processes would then make about 1,800 positions per second. If half survive filtering, 50 million take roughly 15 hours. This is an estimate until #162 measures it, and stronger pruning or slower evaluation will change it.
+- **Data:** five processes make about 1,100 positions per second at 5,000 nodes per move (measured below). If half survive filtering, 50 million take roughly 25 hours, or 16 with ten processes. Stronger pruning or slower evaluation will change it.
 - **Disk:** about 4 bytes per move, so 100 million moves is about 0.4 GB.
 - **Training:** unknown until #164 measures it.
 - **Still to install:** Rust and the NVIDIA CUDA Toolkit.
