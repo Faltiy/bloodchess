@@ -105,6 +105,7 @@ Commit `7dac46b` of `main`. The project is still changing, and this is not a rel
 | `src/fen.blood` | FEN reading with typed errors, and writing | `fails { FenError }` |
 | `src/movegen.blood` | Pseudo-legal & legal move generation, also in two halves (captures and queen promotions, and the rest), tests for remembered moves, UCI move parsing, `perft` | Fixed stack buffers (zero heap alloc) |
 | `src/rules.blood` | Mate, stalemate and the draw rules | Exhaustive `match` |
+| `src/cycles.blood` | Whether one move repeats a position, without trying any move: a cuckoo hash table of all 3,668 moves that can be taken back | Compile-time `const` table |
 | `src/score.blood` | Score limits, mate distances, UCI score text | Overflow checks stay on |
 | `src/tt.blood` | Transposition table: 16 bytes per slot, one result in each, any size from 1 to 1024 MB. Threads can share it without locks (section 4.29) | `std.u64.mul_hi` indexing (no `%`), `std.sync.Atomic<u64>` |
 | `src/eval.blood` | Material, piece-square bonuses, mobility, passed and isolated pawns, rook files and king distance to passed pawns, tapered from middlegame to endgame, and the drive against a bare king | Pure `Copy` arithmetic |

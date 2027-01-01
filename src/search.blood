@@ -667,6 +667,8 @@ needs { std.sys.Clock, Control } {
     s.enter(ply)
     if s.stopped { return 0 }
     if ply > 0 && s.is_draw(mut b, ply) { return s.draw_at(ply) }
+    // Repeating a position is at least a draw, and here a draw is enough.
+    if ply > 0 && beta <= s.draw_at(ply) && cycles.can_repeat(b, ply) { return s.draw_at(ply) }
     if ply >= score.MAX_PLY - 1 { return s.evaluate(shared, b, ply) }
     // No line from here can end better than with mate on the next move, or worse than with being
     // mated now. If a mate already found beats that, nothing here matters.
@@ -1039,6 +1041,8 @@ needs { std.sys.Clock, Control } {
     if stats.ENABLED { s.stats.quiesce_nodes += 1 }
     if s.stopped { return 0 }
     if ply > 0 && s.is_draw(mut b, ply) { return s.draw_at(ply) }
+    // As above. But quiet moves are not searched here, so whether this is seen depends on the window: a guess.
+    if ply > 0 && s.trust_order && beta <= s.draw_at(ply) && cycles.can_repeat(b, ply) { return s.draw_at(ply) }
     if ply >= score.MAX_PLY - 1 { return s.evaluate(shared, b, ply) }
 
     // A result of any depth will do here.
