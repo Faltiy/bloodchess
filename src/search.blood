@@ -404,9 +404,12 @@ needs { std.sys.Clock, Control } {
     // Whether late quiet moves may be skipped, and what the best of them could hope for.
     let may_skip = false
     let hope = score.INF
+    // Whether moves that lose material may be skipped.
+    let may_drop = false
     if !is_pv && !checked && !s.verifying && !score.is_mate(beta) {
         let static_eval = s.evaluate(b, ply)
         may_skip = depth <= MAX_SKIP_DEPTH && s.trust_order
+        may_drop = may_skip
         hope = static_eval + HOPE_BASE + HOPE_MARGIN * depth.to_i32()
         // So far behind that only captures or checks could help. If there is no check to give and
         // the captures do not, nothing will.
@@ -450,6 +453,9 @@ needs { std.sys.Clock, Control } {
             m = s.next_move(b, ply, i)
         }
         if ply == 0 && !s.allows(m) { continue }
+        // Near the leaves, a move that gives material away has no time to show what it is for.
+        // Checks stay, for the same reason as above.
+        if may_drop && loses_too_much(mut b, m, depth, best) { continue }
         s.make(mut b, ply, m)
         let gives_check = b.in_check(b.side)
         let first = best == -score.INF
@@ -494,7 +500,7 @@ needs { std.sys.Clock, Control } {
                 if low >= beta {
                     s.cutoffs += 1
                     if first { s.first_cutoffs += 1 }
-                    if m.is_quiet() { s.ordering.learn(b, s.moves[ply], i, ply, depth, s.last_move(ply)) }
+                    s.ordering.learn(b, s.moves[ply], i, ply, depth, s.last_move(ply))
                     break
                 }
             }
@@ -524,6 +530,26 @@ priv fn has_quiet_check(mut s: Searcher, b: board.Board, ply: u64) -> bool {
         if m.is_quiet() && c.given_by(b, m) { return true }
     }
     false
+}
+
+priv fn gives_check(mut b: board.Board, m: Move) -> bool {
+    // Cheaper than playing the move, but only for quiet ones.
+    if m.is_quiet() { return checks.Checks.of(b).given_by(b, m) }
+    b.make_move(m)
+    let found = b.in_check(b.side)
+    b.unmake_move(m)
+    found
+}
+
+/// Whether `m` gives away more than `depth` can make up for. Never so for a check, or while `best`
+/// still says that the side to move is mated.
+priv fn loses_too_much(mut b: board.Board, m: Move, depth: u64, best: i32) -> bool {
+    best > -score.MATE_BOUND && !see.at_least(b, m, -max_loss(depth, m)) && !gives_check(mut b, m)
+}
+
+/// The centipawns that a move may lose without being skipped.
+priv fn max_loss(depth: u64, m: Move) -> i32 {
+    depth.to_i32() * if m.is_quiet() { QUIET_LOSS } else { CAPTURE_LOSS }
 }
 
 /// Takes the quiet moves that give no check, from position `from` on, off this ply's list.
@@ -575,6 +601,8 @@ priv const MAX_HOPELESS_DEPTH: u64 = 3
 priv const HOPELESS_MARGIN: i32 = 150
 
 // Futility pruning and late move pruning.
+priv const QUIET_LOSS: i32 = 60
+priv const CAPTURE_LOSS: i32 = 100
 priv const MAX_SKIP_DEPTH: u64 = 6
 priv const HOPE_BASE: i32 = 100
 priv const HOPE_MARGIN: i32 = 80

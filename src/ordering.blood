@@ -20,7 +20,14 @@ priv const UNDERPROMOTION: i32 = -(1 << 20)
 priv const MAX_HISTORY: i32 = 16_384
 priv const MAX_BONUS: i32 = 1_600
 
-/// What earlier cutoffs taught about quiet moves.
+/// How much one point of victim or attacker counts against the history of captures. A capture that
+/// did well passes one that did badly and takes the next better piece, and sometimes more.
+priv const EXCHANGE: i32 = 256
+
+/// Keeps the worst capture with the worst history in the group of captures. See `is_unproven`.
+priv const ROOM: i32 = 2 * MAX_HISTORY
+
+/// What earlier cutoffs taught about moves.
 pub struct Ordering {
     /// Two per ply, the latest first: quiet moves that refuted a sibling position.
     priv killers: Vec<Move>
@@ -28,6 +35,8 @@ pub struct Ordering {
     priv counters: Vec<Move>
     /// How well a color's moves from one square to another have done.
     priv history: Vec<i32>
+    /// How well taking a kind of piece on a square with a piece has done.
+    priv captures: Vec<i32>
 }
 
 pub fn Ordering.new() -> Ordering {
@@ -35,6 +44,7 @@ pub fn Ordering.new() -> Ordering {
         killers: Vec.filled(2 * score.MAX_PLY, MOVE_NONE)
         counters: Vec.filled(12 * 64, MOVE_NONE)
         history: Vec.filled(2 * 64 * 64, 0)
+        captures: Vec.filled(12 * 64 * 6, 0)
     }
 }
 
@@ -43,6 +53,7 @@ pub fn Ordering.clear(mut o: Ordering) {
     for i in 0..o.killers.len() { o.killers[i] = MOVE_NONE }
     for i in 0..o.counters.len() { o.counters[i] = MOVE_NONE }
     for i in 0..o.history.len() { o.history[i] = 0 }
+    for i in 0..o.captures.len() { o.captures[i] = 0 }
 }
 
 /// Call once per search. Killers belong to a ply, which now means another position. History
@@ -50,10 +61,20 @@ pub fn Ordering.clear(mut o: Ordering) {
 pub fn Ordering.new_search(mut o: Ordering) {
     for i in 0..o.killers.len() { o.killers[i] = MOVE_NONE }
     for i in 0..o.history.len() { o.history[i] = o.history[i] / 2 }
+    for i in 0..o.captures.len() { o.captures[i] = o.captures[i] / 2 }
 }
 
 priv fn history_slot(us: Color, m: Move) -> u64 {
     (us.index() * 64 + m.from().index()) * 64 + m.to().index()
+}
+
+priv fn victim_of(b: board.Board, m: Move) -> PieceType {
+    if m.is_en_passant() { PieceType.Pawn } else { b.piece_at(m.to()).kind() }
+}
+
+/// For captures only.
+priv fn capture_slot(b: board.Board, m: Move) -> u64 {
+    (b.piece_at(m.from()).index() * 64 + m.to().index()) * 6 + victim_of(b, m).index()
 }
 
 /// `last` is the move that led to this position, or `MOVE_NONE`.
@@ -81,13 +102,14 @@ priv fn Ordering.rate(o: Ordering, b: board.Board, m: Move, first: Move, second:
     if m == hint { return HINT }
     if m.is_promotion() && m.promotion_kind() != PieceType.Queen { return UNDERPROMOTION }
     if !m.is_quiet() {
-        // The most valuable victim first, taken by the least valuable attacker.
-        let rating = TACTICAL
+        // The most valuable victim first, taken by the least valuable attacker, unless that has
+        // done badly before.
+        let rating = TACTICAL + ROOM
         if m.is_capture() {
-            let victim = if m.is_en_passant() { PieceType.Pawn } else { b.piece_at(m.to()).kind() }
-            rating += 16 * victim.index().to_i32() - b.piece_at(m.from()).kind().index().to_i32()
+            let exchange = 16 * victim_of(b, m).index().to_i32() - b.piece_at(m.from()).kind().index().to_i32()
+            rating += EXCHANGE * exchange + o.captures[capture_slot(b, m)]
         }
-        if m.is_promotion() { rating += 16 * PieceType.Queen.index().to_i32() }
+        if m.is_promotion() { rating += EXCHANGE * 16 * PieceType.Queen.index().to_i32() }
         return rating
     }
     if m == first { return KILLER + 1 }
@@ -106,25 +128,31 @@ pub fn is_refutation(rating: i32) -> bool { rating >= COUNTER && rating < TACTIC
 /// The new rating for such a move once it is known to lose material.
 pub fn demoted(rating: i32) -> i32 { rating - TACTICAL + LOSING }
 
-/// Learns from the quiet move `tried[n]` causing a cutoff `depth` plies deep. The quiet moves
-/// before it were tried in vain, so they lose what it gains.
+/// Learns from the move `tried[n]` causing a cutoff `depth` plies deep. The captures before it,
+/// searched or skipped, were no use, so they lose what it gains, and so do the quiet moves if it is
+/// quiet itself.
 pub fn Ordering.learn(mut o: Ordering, b: board.Board, tried: MoveList, n: u64, ply: u64, depth: u64, last: Move) {
     let m = tried.at(n)
+    let bonus = std.num.min(16 * (depth * depth).to_i32(), MAX_BONUS)
+    if m.is_capture() { adjust(mut o.captures, capture_slot(b, m), bonus) }
+    for i in 0..n {
+        if tried.at(i).is_capture() { adjust(mut o.captures, capture_slot(b, tried.at(i)), -bonus) }
+    }
+    if !m.is_quiet() { return }
     if o.killers[2 * ply] != m {
         o.killers[2 * ply + 1] = o.killers[2 * ply]
         o.killers[2 * ply] = m
     }
     if counter_slot(b, last) is .Some(i) { o.counters[i] = m }
-    let bonus = std.num.min(16 * (depth * depth).to_i32(), MAX_BONUS)
-    adjust(mut o, history_slot(b.side, m), bonus)
+    adjust(mut o.history, history_slot(b.side, m), bonus)
     for i in 0..n {
-        if tried.at(i).is_quiet() { adjust(mut o, history_slot(b.side, tried.at(i)), -bonus) }
+        if tried.at(i).is_quiet() { adjust(mut o.history, history_slot(b.side, tried.at(i)), -bonus) }
     }
 }
 
 /// The closer a score is to its limit, the less it moves that way, so it cannot pass it.
-priv fn adjust(mut o: Ordering, slot: u64, bonus: i32) {
-    let h = o.history[slot]
+priv fn adjust(mut scores: Vec<i32>, slot: u64, bonus: i32) {
+    let h = scores[slot]
     let size = if bonus < 0 { -bonus } else { bonus }
-    o.history[slot] = h + bonus - h * size / MAX_HISTORY
+    scores[slot] = h + bonus - h * size / MAX_HISTORY
 }
