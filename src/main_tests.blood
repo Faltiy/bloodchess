@@ -23,7 +23,7 @@ test "engine is silent without input" {
 
 test "handshake" {
     provide { FakeGui } {
-        let want = "id name bloodchess $ENGINE_VERSION\nid author Faltiy\noption name Hash type spin default 16 min 1 max 1024\noption name Clear Hash type button\noption name Move Overhead type spin default 30 min 0 max 5000\nuciok\nreadyok\n"
+        let want = "id name bloodchess $ENGINE_VERSION\nid author Faltiy\noption name Hash type spin default 16 min 1 max 1024\noption name Clear Hash type button\noption name Move Overhead type spin default 30 min 0 max 5000\noption name EvalFile type string default <empty>\noption name BookFile type string default <empty>\nuciok\nreadyok\n"
         assert reply_to("uci\nisready\nquit\n")? == want
     }
 }
@@ -230,7 +230,7 @@ test "perft and eval" {
 }
 
 test "movetime stops by the clock" {
-    provide { std.sys.Stdio.Capture, std.sys.Clock.Test, std.sys.Process.Test, std.tasks.PoolTasks } {
+    provide { std.sys.Stdio.Capture, std.sys.Clock.Test, std.sys.Process.Test, std.sys.MemFs, std.tasks.PoolTasks } {
         std.sys.Clock.Test.set_step(std.time.millis(1))
         std.sys.Stdio.Capture.feed_text("go movetime 20\ngo wtime 1 btime 1\ngo wtime -50 btime 9\n")
         assert run() == 0
@@ -262,5 +262,37 @@ test "a game longer than a u16 can count does not stop the engine" {
         push_shuffle(mut line, 60_000)
         let reply = reply_to("$line\nd\n")?
         assert reply.contains("Fen: rnbqkbnr/1ppppppp/p7/8/8/P7/1PPPPPPP/RNBQKBNR w KQkq - 9999 9999\n")
+    }
+}
+
+test "a book answers go, except when a search is asked for" {
+    provide { FakeGui } {
+        // One entry for the start position: a2a3, which no search would choose.
+        let entry = std.bytes.Bytes.new()
+        entry.push_u64_be(0x463b_9618_1691_fc9c)
+        entry.push_u16_be(8 << 6 | 16)
+        entry.push_u16_be(1)
+        entry.push_u32_be(0)
+        std.sys.Fs.write("My Book.bin", entry.view_of().to_vec())?
+        let played = "info string book move a2a3\nbestmove a2a3\n"
+        let input = "setoption name BookFile value My Book.bin\ngo wtime 1000 btime 1000\nucinewgame\ngo depth 1\n"
+        assert reply_to(input)? == "info string BookFile: My Book.bin has 1 entries\n$played$played"
+    }
+    for go in [
+        "go infinite\nstop", "go ponder wtime 1000 btime 1000\nstop", "go mate 1", "go depth 1 searchmoves a2a3 a2a4",
+        // Out of the book, and after closing it.
+        "position startpos moves a2a3\ngo depth 1", "setoption name BookFile value <empty>\ngo depth 1",
+        "setoption name BookFile value missing.bin\ngo depth 1",
+    ] {
+        provide { FakeGui } {
+            let entry = std.bytes.Bytes.new()
+            entry.push_u64_be(0x463b_9618_1691_fc9c)
+            entry.push_u16_be(8 << 6 | 16)
+            entry.push_u16_be(1)
+            entry.push_u32_be(0)
+            std.sys.Fs.write("b.bin", entry.view_of().to_vec())?
+            let reply = reply_to("setoption name BookFile value b.bin\n$go\n")?
+            assert reply.contains("1 entries") && reply.contains("bestmove ") && !reply.contains("book move")
+        }
     }
 }

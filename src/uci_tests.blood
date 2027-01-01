@@ -321,3 +321,41 @@ test "each stop ends one search, even if several searches and stops are waiting"
         assert second && last == .Some("position startpos")
     }
 }
+
+test "the path of EvalFile is taken as it was written" {
+    for (line, want) in [
+        ("setoption name EvalFile value C:\\My Nets\\Net  1.net", Option.Some("C:\\My Nets\\Net  1.net")),
+        ("setoption  name\tevalfile   value \t value.net ", .Some("value.net")),
+        ("setoption name EvalFile value", .Some("")),
+        ("setoption name EvalFile", .Some("")),
+        ("setoption name EvalFile2 value x", .None),
+        ("setoption name Eval File value x", .None),
+        ("setoption name Hash value 1", .None),
+        ("setoption", .None),
+    ] {
+        assert file_option(line, split_words(line), "evalfile") == want
+    }
+    let line = "setoption name BookFile value D:\\My Books\\a.bin"
+    assert file_option(line, split_words(line), "bookfile") == .Some("D:\\My Books\\a.bin")
+    assert file_option(line, split_words(line), "evalfile") == .None
+}
+
+test "EvalFile loads a good net and drops it for anything else" {
+    provide { std.sys.MemFs } {
+        // Width 16, all weights zero.
+        let raw = Vec.filled(2 * (771 * 16 + 1), 0u8)
+        while raw.len() % 64 != 0 { raw.push("bullet".byte((raw.len() - 2 * (771 * 16 + 1)) % 6)) }
+        let file = nnue.pack(raw)?
+        std.sys.Fs.write("good.net", file.view_of().to_vec())?
+        std.sys.Fs.write("cut.net", file.view_range(0, 1000).to_vec())?
+        let s = Session.new()
+        for (path, loaded, said) in [
+            ("good.net", true, "width 16"), ("cut.net", false, "1000 bytes"), ("good.net", true, "width 16"),
+            ("missing.net", false, "cannot use missing.net"), ("good.net", true, "width 16"),
+            ("<empty>", false, "no net"), ("", false, "no net"),
+        ] {
+            let text = use_net(mut s, path)
+            assert text.contains(said) && text.contains("classical evaluation") && s.net.is_some() == loaded
+        }
+    }
+}

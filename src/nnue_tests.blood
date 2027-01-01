@@ -1,0 +1,149 @@
+namespace nnue
+
+/// What bullet would save: weights 0, 1, -2, 3, -4 and so on, then its padding.
+priv fn raw_net(width: u64) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    for i in 0..weight_bytes(width) / 2 {
+        let n = (i % 32_768).to_u16()
+        out.push_u16_le(if i % 2 == 0 { n.wrapping_neg() } else { n })
+    }
+    while out.len() % 64 != 0 { out.push_byte("bullet".byte((out.len() - weight_bytes(width)) % 6)) }
+    out
+}
+
+priv fn error_of(file: [u8]) -> Option<NetError> {
+    match try Net.parse(file) {
+        .Ok(_) => .None
+        .Err(e) => .Some(e)
+    }
+}
+
+priv fn pack_error(raw: [u8]) -> Option<NetError> {
+    match try pack(raw) {
+        .Ok(_) => .None
+        .Err(e) => .Some(e)
+    }
+}
+
+/// Puts the right checksum on a changed file, so the other checks are reached.
+priv fn reseal(mut file: std.bytes.Bytes) {
+    let sum = checksum(file.view_of())
+    file.put_u64_le(16, sum)
+}
+
+test "a packed net has the same weights" {
+    for width in [16u64, 128, 256, 1024] {
+        let net = Net.parse(pack(raw_net(width).view_of())?.view_of())?
+        assert net.width == width && net.weights.len() == 771 * width + 1
+        assert net.weights[0] == 0 && net.weights[1] == 1 && net.weights[2] == -2
+        assert net.weights[771 * width] == -((771 * width) % 32_768).to_i32().to_i16()
+    }
+    assert weight_bytes(128) == 2 * 98_689
+}
+
+test "every changed bit in the header and a cut at every length are refused" {
+    let good = pack(raw_net(16).view_of())?
+    assert error_of(good.view_of()).is_none()
+    for bit in 0..HEADER_BYTES * 8 {
+        let bad = std.bytes.Bytes.from_vec(good.view_of().to_vec())
+        bad.set(bit / 8, bad.byte(bit / 8) ^ (1u8 << (bit % 8).to_u8()))
+        assert error_of(bad.view_of()).is_some()
+    }
+    for len in 0..good.len() { assert error_of(good.view_range(0, len)).is_some() }
+}
+
+test "the error names the problem" {
+    let good = pack(raw_net(16).view_of())?
+    assert error_of([]) == .Some(NetError.TooShort)
+    assert error_of(good.view_range(0, 23)) == .Some(NetError.TooShort)
+    assert error_of(raw_net(16).view_of()) == .Some(NetError.NotANet)
+    let size = good.len()
+    assert error_of(good.view_range(0, size - 2)) == .Some(NetError.WrongSize { want: size, got: size - 2 })
+
+    for (at, value, want) in [
+        (4u64, 2u16, NetError.WrongVersion { version: 2 }),
+        (6, 0, NetError.BadWidth { width: 0 }),
+        (6, 24, NetError.BadWidth { width: 24 }),
+        (6, 65_520, NetError.BadWidth { width: 65_520 }),
+        (6, 32, NetError.WrongSize { want: HEADER_BYTES + weight_bytes(32), got: size }),
+        (8, 256, NetError.WrongScales),
+        (10, 255, NetError.WrongScales),
+        (12, 401, NetError.WrongScales),
+    ] {
+        let bad = std.bytes.Bytes.from_vec(good.view_of().to_vec())
+        bad.put_u16_le(at, value)
+        reseal(mut bad)
+        assert error_of(bad.view_of()) == .Some(want)
+    }
+
+    let long = std.bytes.Bytes.from_vec(good.view_of().to_vec())
+    long.push_byte(0)
+    assert error_of(long.view_of()) == .Some(NetError.WrongSize { want: size, got: size + 1 })
+    for at in [14u64, 16, HEADER_BYTES, size / 2, size - 1] {
+        let bad = std.bytes.Bytes.from_vec(good.view_of().to_vec())
+        bad.set(at, bad.byte(at) ^ 1)
+        assert error_of(bad.view_of()) == .Some(NetError.BadChecksum)
+    }
+}
+
+test "random damage is always noticed" (seed: u64, mut t: std.Tape) {
+    let file = pack(raw_net(16).view_of())?
+    for _ in 0..1 + t.pick(8) {
+        let at = t.pick(file.len())
+        file.set(at, file.byte(at) ^ (1 + t.pick(255)).to_u8())
+    }
+    if t.bool() { file.truncate(t.pick(file.len())) }
+    // Two changes to one byte can cancel out.
+    if file.view_of() != pack(raw_net(16).view_of())?.view_of() { assert error_of(file.view_of()).is_some() }
+}
+
+test "only bullet files of a known size are packed" {
+    let raw = raw_net(16)
+    for len in [0u64, 1, 64, raw.len() - 64, raw.len() - 1] {
+        assert pack_error(raw.view_range(0, len)) == .Some(NetError.UnknownSize { got: len })
+    }
+    // Wider than we support, and a width between two steps.
+    for width in [1040u64, 24] {
+        let odd = raw_net(width)
+        assert pack_error(odd.view_of()) == .Some(NetError.UnknownSize { got: odd.len() })
+    }
+    raw.set(raw.len() - 1, 0)
+    assert pack_error(raw.view_of()) == .Some(NetError.BadPadding)
+}
+
+test "pack-net writes a file that loads" {
+    provide { std.sys.Stdio.Capture, std.sys.MemFs } {
+        std.sys.Fs.write("quantised.bin", raw_net(128).view_of().to_vec())?
+        std.sys.Fs.write("text.bin", std.bytes.of_str("hello"))?
+        assert command(["quantised.bin", "a.net"]) == 0
+        assert std.sys.Stdio.Capture.stderr_text()? == ""
+        match load("a.net") {
+            .Ok(net) => { assert net.width == 128 }
+            .Err(_) => { assert false }
+        }
+        assert command(["missing.bin", "b.net"]) == 2 && command(["text.bin", "b.net"]) == 2
+        assert command(["quantised.bin"]) == 2 && !std.sys.Fs.exists("b.net")?
+        let said = std.sys.Stdio.Capture.stderr_text()?
+        assert said.contains("cannot read missing.bin") && said.contains("text.bin: 5 bytes is not the size")
+    }
+}
+
+priv fn problem_with(path: str) -> str needs { std.sys.Fs } {
+    match load(path) {
+        .Ok(_) => "none"
+        .Err(why) => why
+    }
+}
+
+test "missing, huge and wrong files are refused with a reason" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("folder")?
+        std.sys.Fs.write("huge", Vec.filled(2_000_000, 0u8))?
+        std.sys.Fs.write("raw", raw_net(16).view_of().to_vec())?
+        std.sys.Fs.write("empty", [])?
+        assert problem_with("missing").contains("cannot be read")
+        assert problem_with("folder") == "it is a folder"
+        assert problem_with("huge") == "it is too large to be a net"
+        assert problem_with("raw").contains("pack-net") && problem_with("empty") == "it is too short"
+    }
+}
