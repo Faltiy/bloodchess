@@ -31,7 +31,7 @@ pub struct TuneParams {
     pub iir_depth: i32 = 3
 
     /// Razoring, up to this depth: how far behind alpha, per ply and one ply more.
-    pub razor_depth: i32 = 2
+    pub razor_depth: i32 = 3
     pub razor_margin: i32 = 150
 
     /// Reverse futility pruning, up to this depth: how far ahead of beta, per ply.
