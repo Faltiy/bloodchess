@@ -51,6 +51,7 @@ pub fn banner() -> str {
     out.push("option name Ponder type check default false\n")
     out.push("option name MultiPV type spin default 1 min 1 max $MAX_LINES\n")
     out.push("option name UCI_ShowWDL type check default false\n")
+    out.push("option name ContemptElo type spin default 0 min ${-wdl.MAX_ELO} max ${wdl.MAX_ELO}\n")
     out.push("option name EvalFile type string default $NO_FILE\n")
     out.push("option name BookFile type string default $NO_FILE\n")
     out.push("option name SyzygyPath type string default $NO_FILE\n")
@@ -80,6 +81,8 @@ pub struct Session {
     priv lines: u64
     /// Whether to show the odds of each score, from `UCI_ShowWDL`.
     priv show_odds: bool
+    /// How much stronger than the opponent we are, from `ContemptElo`.
+    priv lead_elo: i32
     /// The opening book from `BookFile`.
     priv book: Option<polyglot.Book>
 }
@@ -92,6 +95,7 @@ pub fn Session.new() -> Session {
         overhead_ms: DEFAULT_OVERHEAD
         lines: 1
         show_odds: false
+        lead_elo: 0
         book: .None
     }
 }
@@ -224,6 +228,13 @@ priv fn set_option(mut s: Session, words: Vec<str>) {
             if number(value) is .Some(n) { s.overhead_ms = std.num.min(n, MAX_OVERHEAD) }
         }
         "multipv" => { if number(value) is .Some(n) { s.lines = std.num.clamp(n, 1, MAX_LINES) } }
+        "contemptelo" => {
+            if signed_number(value, wdl.MAX_ELO) is .Some(elo) && elo != s.lead_elo {
+                s.lead_elo = elo
+                // Its scores hold the old value of a draw.
+                s.searcher.table.clear()
+            }
+        }
         "uci_showwdl" => {
             match std.text.ascii_lower_str(value) {
                 "true" => { s.show_odds = true }
@@ -363,6 +374,16 @@ priv fn number(text: str) -> Option<u64> {
     .Some(if text.starts_with("-") { 0 } else { n })
 }
 
+/// A whole number moved into the range from `-most` to `most`.
+priv fn signed_number(text: str, most: i32) -> Option<i32> {
+    let negative = text.starts_with("-")
+    let digits = if negative { text[1..text.len()].clone() } else { text.clone() }
+    if digits.starts_with("-") { return .None }
+    let .Some(n) = number(digits) else { return .None }
+    let size = std.num.min(n, most.to_u64()).to_i32()
+    .Some(if negative { -size } else { size })
+}
+
 /// What a `go` command asks for.
 pub struct Go {
     pub limits: search.Limits
@@ -484,6 +505,8 @@ priv fn hundredths(x: u64, part: i32) -> u64 {
 priv fn Session.prepare(mut s: Session, words: Vec<str>, link: Link) -> Option<Go> needs { std.sys.Stdio, std.sys.Clock, std.sys.Fs } {
     let go = parse_go(s.searcher.tune(), words, s.board.side, s.overhead_ms)
     go.limits.lines = s.lines
+    // Only for playing: an analysis wants the plain truth.
+    if !go.infinite && go.limits.mate == 0 { go.limits.draw = wdl.draw_value(s.lead_elo, wdl.material(s.board)) }
     s.searcher.only.clear()
     for text in go.searchmoves {
         match try movegen.parse_uci(s.board, text) {

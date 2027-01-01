@@ -1,8 +1,9 @@
 // Copyright (C) 2026 Faltiy
 // SPDX-License-Identifier: GPL-3.0-only
 
-// How likely a score is to win, draw or lose, learned from the engine's own games. Only for what
-// the GUI is shown: the search never asks. Section 4.25 of docs/writeup.md says how it was fitted.
+// How likely a score is to win, draw or lose, learned from the engine's own games. Used for what
+// the GUI is shown, and for what a draw is worth against a stronger or weaker opponent. Section 4.25
+// of docs/writeup.md says how it was fitted.
 
 namespace wdl
 
@@ -84,4 +85,34 @@ pub fn Curve.odds(c: Curve, value: i32, pieces: i32) -> Odds {
 pub fn to_uci(value: i32, pieces: i32) -> str {
     let o = OWN_GAMES.odds(value, pieces)
     " wdl ${o.win} ${o.draw} ${o.loss}"
+}
+
+/// The largest difference in rating that `draw_value` looks at.
+pub const MAX_ELO: i32 = 1000
+/// The most that a draw may count for or against a side, so that it never gives up much more than a
+/// pawn to avoid one.
+pub const MAX_DRAW: i32 = 100
+
+/// How many points per game a side expects that is `elo` stronger than its opponent, minus what
+/// the opponent expects: from -1 to 1.
+priv fn expected_lead(elo: i32) -> f64 { 2.0 / (1.0 + std.f64.exp(-elo.to_f64() * std.f64.ln(10.0) / 400.0)) - 1.0 }
+
+/// What a draw is worth, in centipawns, to a side that is `elo` stronger than its opponent: below 0,
+/// or above 0 for a weaker side.
+///
+/// Against an equal opponent, some score `x` brings as many points as a level position brings against
+/// this one. So every position is worth `x` more than it seems, except a draw, which stays a draw.
+/// Taking `x` off the draw instead comes to the same and leaves the evaluation alone.
+///
+/// Few pieces give `x` no more weight: there the curve is so flat that it would become huge, just
+/// when little is left of the game in which the stronger side could show its strength.
+pub fn draw_value(elo: i32, pieces: i32) -> i32 {
+    let lead = expected_lead(std.num.clamp(std.num.max(elo, -elo), 0, MAX_ELO))
+    let x: i32 = 0
+    for _ in 0..MAX_DRAW {
+        let (win, _, loss) = OWN_GAMES.chances(x, std.num.max(pieces, KNOTS[1]))
+        if win - loss >= lead { break }
+        x += 1
+    }
+    if elo > 0 { -x } else { x }
 }

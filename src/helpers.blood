@@ -57,13 +57,13 @@ priv layer Helping(crew: Crew, index: u64): Control {
     fn report(_p: Progress, _line: [Move]) { () }
 }
 
-priv fn help(mut s: Searcher, shared: Shared, b: board.Board, crew: Crew, index: u64, use_tables: bool) {
+priv fn help(mut s: Searcher, shared: Shared, b: board.Board, crew: Crew, index: u64, limits: Limits) {
     // With few cores, a helper may get its turn only when everything is over.
     if crew.stop.value.load(.Relaxed) { return }
     let own = b.clone()
     // Only the main thread looks at the clock.
     provide { std.sys.Clock.Fixed, Helping(crew, index) } {
-        let _ = s.search(shared, mut own, Limits { use_tables })
+        let _ = s.search(shared, mut own, limits)
     }
 }
 
@@ -90,15 +90,17 @@ needs { std.sys.Clock, Control, std.tasks.Tasks }
 requires crew.counts.len() == helpers.len() {
     if helpers.is_empty() { return s.run(mut b, limits) }
     for i in 0..helpers.len() { helpers[i].only = s.only.clone() }
+    s.match_table(b, limits)
     let shared = s.lend()
-    let use_tables = limits.use_tables
+    // No limits of their own, but the same view of the position.
+    let endless = Limits { use_tables: limits.use_tables, draw: limits.draw }
     let start = b.clone()
     // A task may only borrow what several may use at once, so the helpers travel in a lock.
     let team = std.sync.Mutex.new(std.mem.replace(mut helpers, []))
     let found = scope {
         let work = fork {
             team.with { mut all =>
-                std.tasks.par_for_chunks_mut(mut all, 1) { index, mut one => help(mut one[0], shared, start, crew, index, use_tables) }
+                std.tasks.par_for_chunks_mut(mut all, 1) { index, mut one => help(mut one[0], shared, start, crew, index, endless) }
             }
         }
         let found = s.search(shared, mut b, limits)

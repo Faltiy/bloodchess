@@ -63,6 +63,9 @@ pub struct Limits {
     pub ponder: bool = false
     /// How many best moves to find, each with its line. More than one slows the search down.
     pub lines: u64 = 1
+    /// What a draw is worth to the side to move at the root, in centipawns. Below 0 it avoids draws, above
+    /// 0 it seeks them. Never close to a mate score. See `wdl.draw_value`.
+    pub draw: i32 = score.DRAW
     /// Ask the endgame tables, if there are any.
     pub use_tables: bool = true
 }
@@ -132,6 +135,9 @@ pub struct Searcher {
     priv nodes: u64
     priv seldepth: u64
     priv stopped: bool
+    /// Whether the scores in the table were found with draws counting against White (-1), against
+    /// Black (1) or for neither (0). `None` if it is new.
+    priv table_leaning: Option<i32>
     /// How many lines the 50-move rule has ended, here or in a stored result. See the end of `negamax`.
     priv clock_draws: u64
     /// The best line of the last finished depth, or of a better move found since.
@@ -195,6 +201,19 @@ pub struct Shared {
     pub tables: syzygy.Tables
 }
 
+/// Call this before a search with `limits`. Empties the table if its scores were found with draws
+/// counting against the other side: the same position would be worth something else now.
+pub fn Searcher.match_table(mut s: Searcher, b: board.Board, limits: Limits) {
+    let sign = std.num.clamp(limits.draw, -1, 1)
+    let leaning = if b.side == Color.White { sign } else { -sign }
+    if s.table_leaning is .Some(old) && old != leaning { s.table.clear() }
+    s.table_leaning = .Some(leaning)
+}
+
+/// What a draw is worth to the side to move at `ply`.
+@inline
+priv fn Searcher.draw_at(s: Searcher, ply: u64) -> i32 { if ply & 1 == 0 { s.limits.draw } else { -s.limits.draw } }
+
 /// Takes the tables out of `s` for a new search.
 pub fn Searcher.lend(mut s: Searcher) -> Shared {
     s.table.new_search()
@@ -238,6 +257,7 @@ pub fn Searcher.with_table(move table: tt.Table) -> Searcher {
         nodes: 0
         seldepth: 0
         stopped: false
+        table_leaning: .None
         clock_draws: 0
         line: Vec.with_capacity(score.MAX_PLY)
         choices: []
@@ -260,6 +280,7 @@ pub fn Searcher.with_table(move table: tt.Table) -> Searcher {
 /// Forgets what earlier searches found, for a new game.
 pub fn Searcher.clear(mut s: Searcher) {
     s.table.clear()
+    s.table_leaning = .None
     s.ordering.clear()
     s.stack.clear()
 }
@@ -299,6 +320,7 @@ pub fn Searcher.net_score(s: Searcher, b: board.Board) -> Option<i32> {
 /// while playing out a long game.
 pub fn Searcher.run(mut s: Searcher, mut b: board.Board, limits: Limits) -> Found
 needs { std.sys.Clock, Control } {
+    s.match_table(b, limits)
     // Out of `s` for now: the search changes `s` and only borrows the table, as other threads may.
     let shared = s.lend()
     let found = s.search(shared, mut b, limits)
@@ -590,7 +612,7 @@ needs { std.sys.Clock, Control } {
     s.stack.enter(ply, checked)
     s.enter(ply)
     if s.stopped { return 0 }
-    if ply > 0 && s.is_draw(mut b, ply) { return score.DRAW }
+    if ply > 0 && s.is_draw(mut b, ply) { return s.draw_at(ply) }
     if ply >= score.MAX_PLY - 1 { return s.evaluate(b, ply) }
     // No line from here can end better than with mate on the next move, or worse than with being
     // mated now. If a mate already found beats that, nothing here matters.
@@ -680,7 +702,7 @@ needs { std.sys.Clock, Control } {
         let m = picks.next(b, s.ordering, mut s.moves[ply], mut s.scores[ply], i)
         if stats.ENABLED { s.count_quiets(mut picks, is_futile) }
         if m.is_none() {
-            if i == 0 { return if checked { score.mated_at(ply) } else { score.DRAW } }
+            if i == 0 { return if checked { score.mated_at(ply) } else { s.draw_at(ply) } }
             break
         }
         // Near the leaves, quiet moves are not worth a look if the position is far too bad for
@@ -791,7 +813,8 @@ priv fn Searcher.ask_tables(mut s: Searcher, tables: syzygy.Tables, mut b: board
     if ply == 0 || b.halfmove_clock != 0 || b.occupied.popcount() > s.table_men { return score.INF }
     let .Some(wdl) = tables.probe_wdl(mut b) else { return score.INF }
     s.table_hits += 1
-    score.from_table(wdl, ply)
+    let value = score.from_table(wdl, ply)
+    if value == score.DRAW { s.draw_at(ply) } else { value }
 }
 
 /// For `stats`: what the table knows about a position.
@@ -957,7 +980,7 @@ needs { std.sys.Clock, Control } {
     s.enter(ply)
     if stats.ENABLED { s.stats.quiesce_nodes += 1 }
     if s.stopped { return 0 }
-    if ply > 0 && s.is_draw(mut b, ply) { return score.DRAW }
+    if ply > 0 && s.is_draw(mut b, ply) { return s.draw_at(ply) }
     if ply >= score.MAX_PLY - 1 { return s.evaluate(b, ply) }
 
     // A result of any depth will do here.

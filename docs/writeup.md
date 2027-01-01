@@ -137,7 +137,7 @@ Commit `7dac46b` of `main`. The project is still changing, and this is not a rel
 | `src/polyglot.blood`, `src/polyglot_keys.blood` | Polyglot opening books behind `BookFile`: the format's own position hash, lookup and choice of move | Binary search over the file's bytes, tested on an in-memory file system |
 | `src/syzygy.blood`, `src/syzygy_file.blood`, `src/syzygy_index.blood` | Syzygy endgame tables behind `SyzygyPath`: probing and the choice at the root, the file format, and the numbering of positions (section 4.30) | Every offset in a file is checked with typed errors; tests write their own small tables |
 | `src/uci.blood` | UCI commands, options, output and time per move | `needs { std.sys.Stdio, std.sys.Clock, std.sys.Fs, std.tasks.Tasks }` |
-| `src/wdl.blood` | Win, draw and loss chances from score and material, for `UCI_ShowWDL` (section 4.25) | None |
+| `src/wdl.blood` | Win, draw and loss chances from score and material, for `UCI_ShowWDL` and `ContemptElo` (section 4.25) | None |
 | `src/wdl_fit.blood` | The command `fit-wdl`, which fits those chances to our own games | `needs { std.sys.Stdio, std.sys.Fs }` |
 | `src/link.blood` | Reads stdin on a second task, so commands are heard during a search | `scope` / `fork`, `std.sync.Channel` |
 | `src/benches.blood` | Small benchmarks for `blood bench` | `std.perf.Bencher` |
@@ -717,6 +717,15 @@ The calibration error sorts the positions into ten groups by the given chance an
 - The chances are for the engine against itself at 5,000 nodes. At other speeds, against other opponents or with a net they will be off.
 - `datagen` ends clear games early, so a few results are judged and not played out.
 - Scores stay in plain centipawns: +1.00 does not mean a 50% chance to win.
+
+**Draws against a stronger or weaker opponent:** `ContemptElo` (default 0) is how many Elo we expect to be better than the opponent, below 0 if worse. It makes a draw count less than level for the better side, and more for the worse one.
+
+- Against an equal, some score `x` brings as many points as a level position brings against this opponent. So every position is worth `x` more than it seems, except a draw. The search takes `x` off the draw instead, which comes to the same and leaves the evaluation alone. `wdl.draw_value` gets `x` from the curves above: about 35 centipawns for 50 Elo and 70 for 100.
+- It is never more than 100 centipawns, which about 150 Elo reach. Below 30 points of material the curve for 30 is used: further down it is so flat that `x` would be several pawns.
+- It counts for repetitions, the 50-move rule, stalemate, too little material and drawn endgame tables. A static evaluation near 0 is not a draw and stays as it is.
+- The side to move at the root is taken to be us. Scores in the hash table hold for one side only, so the table is emptied when the other side is asked to move, or when the option changes. With the option at 0 neither happens.
+- `go infinite` and `go mate` ignore it, since an analysis wants the plain truth. In a game the shown score, and with it the odds of `UCI_ShowWDL`, includes it: a certain draw shows as `cp -70`.
+- At 0 the engine plays exactly as without the option. Section 7.1 has the matches with it on.
 
 ---
 
