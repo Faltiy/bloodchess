@@ -222,11 +222,12 @@ needs { std.sys.Clock, Control } {
     if found.best.is_none() { return found }
     s.line.push(found.best)
 
+    let checked = b.in_check(b.side)
     let last = std.num.min(limits.depth, score.MAX_PLY - 1)
     for depth in 1..=last {
         let window = window_around(found.score, depth)
         loop {
-            let value = negamax(mut s, mut b, depth, 0, window.low, window.high, true)
+            let value = negamax(mut s, mut b, depth, 0, window.low, window.high, true, checked)
             // An unfinished depth still counts if it got through at least one move. The previous
             // best goes first, so the result is that move or one found to be better. A search
             // that finds every move too bad has no line, and leaves the last one in place.
@@ -351,7 +352,7 @@ priv fn Searcher.enter(mut s: Searcher, ply: u64) needs { std.sys.Clock, Control
 /// Whether the position is a draw by rule or known to be one. Only for positions after the root, which is
 /// searched for a move even if the game could be called a draw.
 priv fn Searcher.is_draw(mut s: Searcher, mut b: board.Board, ply: u64) -> bool {
-    if rules.is_insufficient_material(b) || rules.is_wrong_bishop_draw(b) || rules.is_repetition(b, ply) { return true }
+    if rules.is_material_draw(b) || rules.is_repetition(b, ply) { return true }
     // Mate on the hundredth ply still counts, and the search below will find it.
     let expired = b.halfmove_clock >= 100 && (!b.in_check(b.side) || movegen.has_legal_move(b))
     if expired { s.clock_draws += 1 }
@@ -363,16 +364,18 @@ priv fn Searcher.is_draw(mut s: Searcher, mut b: board.Board, ply: u64) -> bool 
 ///
 /// `is_pv` says that the position may be on the best line, so its exact value matters. All
 /// others are searched with `beta == alpha + 1`, which only asks which side of it they are on.
-priv fn negamax(mut s: Searcher, mut b: board.Board, asked: u64, ply: u64, alpha: i32, beta: i32, is_pv: bool) -> i32
+///
+/// `checked` says whether the side to move is in check. The caller often needs to know that too, so
+/// it is tested only once.
+priv fn negamax(mut s: Searcher, mut b: board.Board, asked: u64, ply: u64, alpha: i32, beta: i32, is_pv: bool, checked: bool) -> i32
 needs { std.sys.Clock, Control } {
     // Near the leaves, a check is searched one ply deeper: there are few ways out of it, and stopping
     // there can hide what it leads to. Further from them the search sees that anyway. The depth still never grows from one ply to the next, and repetitions and
     // `MAX_PLY` end long series of checks.
-    let checked = b.in_check(b.side)
     let depth = if checked && ply > 0 && asked <= MAX_EXTENDED_DEPTH { asked + 1 } else { asked }
     if depth == 0 {
         s.leaf = ply
-        return quiesce(mut s, mut b, ply, alpha, beta)
+        return quiesce(mut s, mut b, ply, alpha, beta, .Some(checked))
     }
     s.pv_len[ply] = 0
     s.enter(ply)
@@ -410,7 +413,7 @@ needs { std.sys.Clock, Control } {
         if depth <= MAX_HOPELESS_DEPTH && s.trust_order && static_eval + HOPELESS_MARGIN * (depth.to_i32() + 1) < alpha
             && !has_quiet_check(mut s, b, ply) {
             s.leaf = ply
-            let value = quiesce(mut s, mut b, ply, alpha, beta)
+            let value = quiesce(mut s, mut b, ply, alpha, beta, .Some(checked))
             if s.stopped || value <= alpha { return value }
         }
         // So far ahead that a few more plies are unlikely to lose it all.
@@ -451,14 +454,15 @@ needs { std.sys.Clock, Control } {
         // Checks stay, for the same reason as above.
         if may_drop && loses_too_much(mut b, m, depth, best) { continue }
         s.make(mut b, ply, m)
+        let gives_check = b.in_check(b.side)
         let first = best == -score.INF
         // With good ordering the first move is usually the best one, and to show that the others
         // are no better is quicker than to find out how good they are. Quiet moves far down the
         // list are not even searched to the full depth, unless that makes them look good.
         let value = if first {
-            -negamax(mut s, mut b, depth - 1, ply + 1, -beta, -low, is_pv)
+            -negamax(mut s, mut b, depth - 1, ply + 1, -beta, -low, is_pv, gives_check)
         } else {
-            let less = if checked || !s.trust_order || !m.is_quiet() || b.in_check(b.side) { 0 } else {
+            let less = if checked || !s.trust_order || !m.is_quiet() || gives_check { 0 } else {
                 let usual = reduction(depth, i, s.scores[ply].at(i), is_pv)
                 // Where a capture is best, quiet moves seldom are.
                 let extra = if depth > 3 && !hint.is_none() && !hint.is_quiet() { 1 } else { 0 }
@@ -466,9 +470,9 @@ needs { std.sys.Clock, Control } {
                 let most = if ply == 0 { (depth - 1) / 2 } else { depth.saturating_sub(2) }
                 std.num.min(usual + extra, most)
             }
-            let v = -negamax(mut s, mut b, depth - 1 - less, ply + 1, -low - 1, -low, false)
+            let v = -negamax(mut s, mut b, depth - 1 - less, ply + 1, -low - 1, -low, false, gives_check)
             if less > 0 && v > low && !s.stopped {
-                v = -negamax(mut s, mut b, depth - 1, ply + 1, -low - 1, -low, false)
+                v = -negamax(mut s, mut b, depth - 1, ply + 1, -low - 1, -low, false, gives_check)
             }
             v
         }
@@ -478,7 +482,7 @@ needs { std.sys.Clock, Control } {
                 s.rising = m
                 s.rising_score = value
             }
-            value = -negamax(mut s, mut b, depth - 1, ply + 1, -beta, -low, true)
+            value = -negamax(mut s, mut b, depth - 1, ply + 1, -beta, -low, true, gives_check)
             if ply == 0 && !s.stopped { s.rising = MOVE_NONE }
         }
         b.unmake_move(m)
@@ -626,14 +630,15 @@ needs { std.sys.Clock, Control } {
     s.played[ply] = MOVE_NONE
     if s.tracker.is_on() { s.tracker.passing(ply + 1) }
     b.make_null_move()
-    let value = -negamax(mut s, mut b, left, ply + 1, -beta, -beta + 1, false)
+    // Neither side is in check: this one may not pass in check, and the other has just moved.
+    let value = -negamax(mut s, mut b, left, ply + 1, -beta, -beta + 1, false, false)
     b.unmake_null_move()
     if s.stopped || value < beta { return value }
     // A mate found after passing is not proven with a real move.
     if score.is_mate(value) { value = beta }
     if depth < VERIFIED_DEPTH { return value }
     s.verifying = true
-    let confirmed = negamax(mut s, mut b, left, ply, beta - 1, beta, false)
+    let confirmed = negamax(mut s, mut b, left, ply, beta - 1, beta, false, false)
     s.verifying = false
     if confirmed >= beta { value } else { confirmed }
 }
@@ -665,7 +670,10 @@ priv const DELTA_MARGIN: i32 = 120
 /// Follows captures and queen promotions until the position is quiet. The side to move may
 /// also stop here and take the static value, unless it is in check: then it must find a way out,
 /// and having none is mate. Once one way out holds, only captures are tried as others.
-priv fn quiesce(mut s: Searcher, mut b: board.Board, ply: u64, alpha: i32, beta: i32) -> i32
+///
+/// `known_check` says whether it is in check, if the caller knows. If not, that is tested only when
+/// the table has no answer.
+priv fn quiesce(mut s: Searcher, mut b: board.Board, ply: u64, alpha: i32, beta: i32, known_check: Option<bool>) -> i32
 needs { std.sys.Clock, Control } {
     s.pv_len[ply] = 0
     s.enter(ply)
@@ -681,7 +689,7 @@ needs { std.sys.Clock, Control } {
     }
 
     let us = b.side
-    let checked = b.in_check(us)
+    let checked = if known_check is .Some(known) { known } else { b.in_check(us) }
     let best = -score.INF
     let best_move = MOVE_NONE
     let low = alpha
@@ -722,7 +730,7 @@ needs { std.sys.Clock, Control } {
             b.unmake_move(m)
             continue
         }
-        let value = -quiesce(mut s, mut b, ply + 1, -beta, -low)
+        let value = -quiesce(mut s, mut b, ply + 1, -beta, -low, .None)
         b.unmake_move(m)
         if s.stopped { return 0 }
         if value > best {
