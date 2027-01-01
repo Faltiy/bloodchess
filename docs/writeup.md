@@ -43,7 +43,7 @@ Why Blood makes an interesting host for a chess engine:
 ### Non-Goals (for v1)
 - NNUE / machine-learned evaluation. The engine can already run a net given with `EvalFile`, but none comes with it. It follows once the classical search is strong enough to teach it: see [`training.md`](training.md).
 - Multi-threaded Lazy SMP search (keep v1 single-threaded and rock-solid; Blood's structured concurrency / `CachePadded<T>` makes SMP a clean v2 stretch goal).
-- Endgame tablebases (Syzygy), or an opening book that comes with the engine. It can read one you supply: see `BookFile` in section 4.7.
+- An opening book or endgame tables that come with the engine. It can read those you supply: see `BookFile` in section 4.7 and `SyzygyPath` in section 4.30.
 - Custom GUI (use standard UCI clients first; native `pkg/ui` or WebAssembly UI is an optional stretch goal).
 
 ---
@@ -132,6 +132,7 @@ Commit `7dac46b` of `main`. The project is still changing, and this is not a rel
 | `src/sparse.blood` | An experiment the engine does not use: skipping zeros in the output layer of a net (section 4.17) | `std.simd` against plain code, equal bit for bit |
 | `src/tracker.blood` | Follows the net's first layer from move to move during a search | One row per ply, allocated once; tested against a full rebuild |
 | `src/polyglot.blood`, `src/polyglot_keys.blood` | Polyglot opening books behind `BookFile`: the format's own position hash, lookup and choice of move | Binary search over the file's bytes, tested on an in-memory file system |
+| `src/syzygy.blood`, `src/syzygy_file.blood`, `src/syzygy_index.blood` | Syzygy endgame tables behind `SyzygyPath`: probing and the choice at the root, the file format, and the numbering of positions (section 4.30) | Every offset in a file is checked with typed errors; tests write their own small tables |
 | `src/uci.blood` | UCI commands, options, output and time per move | `needs { std.sys.Stdio, std.sys.Clock, std.sys.Fs }` |
 | `src/wdl.blood` | Win, draw and loss chances from score and material, for `UCI_ShowWDL` (section 4.25) | None |
 | `src/wdl_fit.blood` | The command `fit-wdl`, which fits those chances to our own games | `needs { std.sys.Stdio, std.sys.Fs }` |
@@ -256,6 +257,7 @@ python scripts/match.py new.exe old.exe --nodes 100000 --save games.jsonl   # ca
 - **Stopping mid-search:** the answer is always a legal move. It is the last whole depth's move, unless the unfinished depth has already shown another one to be better. From depth 3 on, a depth first looks only within 25 centipawns of the last score; if every move falls below that, nothing from that pass is played, because it says only that all moves are worse than hoped. Stopped before any move was judged, the engine plays the first legal one. `0000` is sent only if no legal move exists, or `searchmoves` allows none.
 - **Net files:** `EvalFile` keeps the capitals and spaces of a path. Any file that is not a good net gives an `info string` with the reason and the classical evaluation, see `docs/training.md`.
 - **Opening books:** `BookFile` takes the path of a Polyglot `.bin` book; none is included, and without one nothing changes. While the position is in the book, `go` answers at once with one of its moves, chosen at random in proportion to their weights, and says so in an `info string`. A move of weight 0 is never played, and neither is an illegal one. `go infinite`, `go ponder`, `go mate` and `searchmoves` always search, and `bench` never uses a book. The random choice comes from the clock, so leave the book off when comparing two builds. A file that is not a book gives an `info string` with the reason. Books are keyed by Polyglot's hash, not ours: besides the other numbers, it counts an en passant square even if the capture would be illegal.
+- **Endgame tables:** `SyzygyPath` takes one or more folders with Syzygy files, separated by `;`. See section 4.30.
 - **Bounds and lines:** when a depth must be searched again because its score fell outside the window, an `info` line says so with `lowerbound` or `upperbound`. A program that reads scores should skip those, as `scripts/match.py` does. After a drop the line shown is still the last depth's. Lines come only from the search's own line table, never from the hash table, whose entries can be overwritten or lead round in circles. The fuzz test replays every line shown to see that it is legal.
 - **Forced mates:** once a depth goes past the end of a forced mate, no further depth is started, so the clock is not spent on a decided position. This holds for `go depth` too. `go mate n` stops at the first mate in `n` moves or fewer. `go infinite` keeps searching. `go ponder` stops searching, but holds its answer back (section 4.22).
 - **Between moves of a game:** each `go` clears the killers, halves the history scores and keeps the countermoves and the hash table. `ucinewgame` clears them all, so the same game gives the same moves again.
@@ -550,7 +552,7 @@ blood run scripts/build_tune.blood -- tune.exe
 - **Messages:** the engine runs in a Web Worker. Each message to it is one UCI line, and each message back is one line of the answer. One command is not UCI: `legal startpos|fen <fen> [moves ...]` lists the legal moves and says whether the game is over. The page knows no rules itself, and plays only moves from this list, the engine's too.
 - **Target:** `wasm32-unknown-unknown`. `wasm32-wasip1` does not link the whole engine: `wasm-ld` misses `__wasi_clock_time_get` and `close`, because Blood supports only `std.sys.Stdio` there. Without WASI, two layers in `web.blood` get the time and the output from the page.
 - **`stop`:** Blood has no threads on WebAssembly, so the worker hears nothing during a search. "Move now" ends the worker, plays the first move of its last line and starts a new worker, which forgets the hash table. `go` without a limit and `go ponder` are refused, since nothing could end them.
-- **Files:** there are none, so `EvalFile` and `BookFile` only report an error.
+- **Files:** there are none, so `EvalFile`, `BookFile` and `SyzygyPath` only report an error.
 - **Memory:** 42 MiB with the default 16 MB hash table, after `bench` and a search of one second (Node.js 22).
 - **JavaScript:** browsers can only start WebAssembly from it, so `web/board.html` is the one page that `scripts/check_repo.blood` allows.
 - **Tested** in Edge 159 on Windows 11, without a window, opened from disk with the network off: whole games of the engine against itself, and of random legal moves by mouse against the engine. They ended in mate or, once, by repetition. Stockfish 19 agreed with every move and every ending. Castling, en passant, promotion, "Move now" and "Take back" were tried by mouse too. Other browsers and phones were not tested.
@@ -784,6 +786,29 @@ A look back at Blood 0.0.27 after the engine was built, as of 2027-01-01. It use
 **Advice to the next project:** pin the version, keep a second platform in CI from the first day, trust the guides and `std.sig` of the installed version over memory, and read the assembly before guessing what is slow.
 
 **Not covered:** no other Blood version was tried (section 5.2), macOS was not tested, and no engine in another language was written to compare with.
+
+### 4.30 Endgame Tables
+
+`SyzygyPath` names one or more folders with Syzygy files, separated by `;` on every system. None are included, and without them nothing changes. WDL files (`.rtbw`) say who wins; DTZ files (`.rtbz`) say how many plies it takes to the next capture or pawn move. The code is our own and all Blood; the way the format works was learned from Stockfish (`THIRD_PARTY_NOTICES.md`).
+
+- **Loading:** all WDL files are read and checked when the option is set, so a search never waits for a disk. At most 5 men and 1 GB. A DTZ file is read when its material is at the root. A file that is missing, cut off or damaged is named in an `info string` and left out; the others still work.
+- **In the search:** a position is looked up only right after a capture or pawn move. The transposition table does not know the halfmove clock, and with a higher clock a win could be spoiled, so the answer is not stored there. Positions with castling rights are not looked up. Captures, en passant among them, are tried before the table is asked, because the tables leave both out.
+- **Scores:** a win `n` plies away scores `TABLE_WIN - n` (27,500), below every mate and above every evaluation. It is printed as `cp`, since the distance to mate is not known. Wins and losses that the 50-move rule spoils score 0. In the transposition table these scores count plies like mate scores.
+- **At the root:** with DTZ, only the moves that win fastest, or lose slowest, are left, and the search chooses among them without looking anything up, so that it finds mates as usual. The halfmove clock counts. With WDL only, the moves that keep the result are left. With `MultiPV` above 1 or `go mate` all moves stay.
+- **`d`** prints the WDL and DTZ values of the position.
+
+**Checked** on 2027-01-01 with the real files of all 35 materials with 3 and 4 men:
+
+| Check | Result |
+|---|---|
+| WDL and DTZ of 63,000 random positions, 810 of them with en passant, against python-chess 1.0.0 | No difference |
+| 1,200 endings played out at 1,000 nodes a move, the wins with a random halfmove clock that still allows the win | All 550 wins ended in mate, none of the 650 draws was lost |
+| 2,358 files cut off, lengthened or with changed bytes | No crash or hang; the slowest run took 0.11 s |
+| Speed without `SyzygyPath` (section 4.9), on a busy computer | 0.986x by CPU cost (0.969 to 1.005); `bench` unchanged |
+
+**Not checked:** files with 5 men, which are supported but were not downloaded, and the gain in strength.
+
+---
 
 ## 5. Development Environment & Toolchain
 

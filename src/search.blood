@@ -563,7 +563,10 @@ needs { std.sys.Clock, Control } {
         if -score.mated_at(ply + 1) <= alpha { return -score.mated_at(ply + 1) }
     }
 
-    if s.table_men > 0 && ply > 0 && s.ask_tables(mut b) is .Some(wdl) { return score.from_table(wdl, ply) }
+    if s.table_men > 0 {
+        let known = s.ask_tables(mut b, ply)
+        if known != score.INF { return known }
+    }
 
     let at_root = node == Node.Root
     let has_window = is_pv(node)
@@ -744,15 +747,15 @@ needs { std.sys.Clock, Control } {
     best
 }
 
-/// What the endgame tables say, for the side to move. Only right after a capture or pawn move: with
-/// a higher clock, the 50-move rule could still spoil a win. For the same reason the answer does not go
-/// into the transposition table, which leaves the clock out.
+/// The score from the endgame tables, or `score.INF` if they do not know. Only right after a capture
+/// or pawn move: with a higher clock, the 50-move rule could still spoil a win. For the same reason the
+/// score does not go into the transposition table, which leaves the clock out.
 @inline(never)
-priv fn Searcher.ask_tables(mut s: Searcher, mut b: board.Board) -> Option<i32> {
-    if b.halfmove_clock != 0 || b.occupied.popcount() > s.table_men { return .None }
-    let found = s.tables.probe_wdl(mut b)
-    if found.is_some() { s.table_hits += 1 }
-    found
+priv fn Searcher.ask_tables(mut s: Searcher, mut b: board.Board, ply: u64) -> i32 {
+    if ply == 0 || b.halfmove_clock != 0 || b.occupied.popcount() > s.table_men { return score.INF }
+    let .Some(wdl) = s.tables.probe_wdl(mut b) else { return score.INF }
+    s.table_hits += 1
+    score.from_table(wdl, ply)
 }
 
 /// For `stats`: what the table knows about a position.

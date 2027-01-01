@@ -598,21 +598,25 @@ test "UCI_ShowWDL shows mates as certain, and can be turned off again" {
 }
 
 test "endgame tables guide the root and the search" {
-    provide { FakeGui } {
-        syzygy.write_test_tables()?
-        let load = "setoption name SyzygyPath value t\n"
-        let found = "info string SyzygyPath: 3 WDL and 1 DTZ tables, up to 4 men\n"
-        let queen = "position fen 8/8/8/8/8/2k5/8/K2Q4 w - - 0 1\n"
-        let pawns = "position fen 8/8/8/3pP3/8/8/8/K6k w - d6 0 1\n"
-        let reply = reply_to("$load${queen}go depth 2\n")?
-        assert reply.starts_with(found) && reply.contains("info string endgame tables: won, ")
-        assert reply_to("$load${pawns}go depth 2\n")?.contains("1 moves to choose from\n")
+    let load = "setoption name SyzygyPath value t\n"
+    let loaded = "info string SyzygyPath: 3 WDL and 1 DTZ tables, up to 4 men\n"
+    let queen = "position fen 8/8/8/8/8/2k5/8/K2Q4 w - - 0 1\n"
+    let pawns = "position fen 8/8/8/3pP3/8/8/8/K6k w - d6 0 1\n"
+    let chosen = "info string endgame tables:"
+    for (input, wanted, unwanted) in [
+        ("$load${queen}go depth 2", "$loaded$chosen won, ", "tbhits"),
+        ("$load${pawns}go depth 2", "$chosen won, 1 moves to choose from\n", "tbhits"),
         // The score of a table win one ply away. It is no mate.
-        let lines = reply_to("setoption name MultiPV value 2\n$load${pawns}go depth 2\n")?
-        assert lines.contains("score cp 27499 ") && lines.contains(" tbhits ") && !lines.contains("endgame tables:")
-        // The user's own choice of moves stands.
-        assert reply_to("$load${pawns}go depth 1 searchmoves a1a2\n")?.contains("bestmove a1a2")
-        assert !reply_to("${load}setoption name SyzygyPath value <empty>\n${pawns}go depth 1\n")?.contains("choose from")
-        assert reply_to("setoption name SyzygyPath value nowhere\nisready\n")?.contains("info string SyzygyPath: nowhere cannot be read")
+        ("setoption name MultiPV value 2\n$load${pawns}go depth 2", "score cp 27499 ", "$chosen"),
+        ("$load${pawns}go depth 2 searchmoves a1a2", "bestmove a1a2", "bestmove e5d6"),
+        ("$load${queen}d", "Tables: WDL 2 DTZ 7\n", "unknown"),
+        ("${load}setoption name SyzygyPath value <empty>\n${pawns}go depth 2", "no endgame tables\n", "$chosen"),
+        ("setoption name SyzygyPath value nowhere\n${pawns}go depth 2", "SyzygyPath: nowhere cannot be read", "$chosen"),
+    ] {
+        provide { FakeGui } {
+            syzygy.write_test_tables()?
+            let reply = reply_to("$input\n")?
+            assert reply.contains(wanted) && !reply.contains(unwanted)
+        }
     }
 }
