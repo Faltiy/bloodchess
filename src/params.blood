@@ -64,6 +64,13 @@ pub struct TuneParams {
     pub lmr_moves: i32 = 3
     /// In hundredths of a ply, and the factor of ln(depth) * ln(moves) in hundredths.
     pub lmr_base: i32 = 150
+    pub lmr_old: i32 = 0
+    pub delta_free: i32 = 0
+    pub delta_checks: i32 = 0
+    pub extend_pv: i32 = 0
+    pub extend_only: i32 = 0
+    pub root_full: i32 = 0
+    pub all_evasions: i32 = 0
     pub lmr_scale: i32 = 100
     /// This much history is worth one ply.
     pub lmr_history: i32 = 8_192
@@ -173,7 +180,20 @@ pub fn knobs() -> Vec<Knob> {
         Knob { name: "LmrBase", min: 0, max: 300, step: 15, get: { p => p.lmr_base }, with: { p, v => TuneParams { lmr_base: v, ..p } } }
         Knob { name: "LmrScale", min: 30, max: 200, step: 10, get: { p => p.lmr_scale }, with: { p, v => TuneParams { lmr_scale: v, ..p } } }
         Knob { name: "LmrHistory", min: 2000, max: 32000, step: 1000, get: { p => p.lmr_history }, with: { p, v => TuneParams { lmr_history: v, ..p } } }
-        Knob { name: "DeltaMargin", min: 0, max: 400, step: 20, get: { p => p.delta_margin }, with: { p, v => TuneParams { delta_margin: v, ..p } } }
+        Knob { name: "AspirationDepth", min: 0, max: 1000, step: 1, get: { p => p.aspiration_depth }, with: { p, v => TuneParams { aspiration_depth: v, ..p } } }
+        Knob { name: "ExtendDepth", min: 0, max: 1000, step: 1, get: { p => p.extend_depth }, with: { p, v => TuneParams { extend_depth: v, ..p } } }
+        Knob { name: "IirDepth", min: 0, max: 1000, step: 1, get: { p => p.iir_depth }, with: { p, v => TuneParams { iir_depth: v, ..p } } }
+        Knob { name: "RazorDepth", min: 0, max: 1000, step: 1, get: { p => p.razor_depth }, with: { p, v => TuneParams { razor_depth: v, ..p } } }
+        Knob { name: "LmrCaptureDepth", min: 0, max: 1000, step: 1, get: { p => p.lmr_capture_depth }, with: { p, v => TuneParams { lmr_capture_depth: v, ..p } } }
+        Knob { name: "FreeCaptures", min: 0, max: 1000, step: 1, get: { p => p.free_captures }, with: { p, v => TuneParams { free_captures: v, ..p } } }
+        Knob { name: "ExtendPv", min: 0, max: 1, step: 1, get: { p => p.extend_pv }, with: { p, v => TuneParams { extend_pv: v, ..p } } }
+        Knob { name: "ExtendOnly", min: 0, max: 1, step: 1, get: { p => p.extend_only }, with: { p, v => TuneParams { extend_only: v, ..p } } }
+        Knob { name: "DeltaChecks", min: 0, max: 1, step: 1, get: { p => p.delta_checks }, with: { p, v => TuneParams { delta_checks: v, ..p } } }
+        Knob { name: "DeltaFree", min: 0, max: 3, step: 1, get: { p => p.delta_free }, with: { p, v => TuneParams { delta_free: v, ..p } } }
+        Knob { name: "LmrOld", min: 0, max: 1, step: 1, get: { p => p.lmr_old }, with: { p, v => TuneParams { lmr_old: v, ..p } } }
+        Knob { name: "RootFull", min: 0, max: 1, step: 1, get: { p => p.root_full }, with: { p, v => TuneParams { root_full: v, ..p } } }
+        Knob { name: "AllEvasions", min: 0, max: 1, step: 1, get: { p => p.all_evasions }, with: { p, v => TuneParams { all_evasions: v, ..p } } }
+        Knob { name: "DeltaMargin", min: 0, max: 100000, step: 20, get: { p => p.delta_margin }, with: { p, v => TuneParams { delta_margin: v, ..p } } }
         Knob { name: "BonusScale", min: 1, max: 64, step: 3, get: { p => p.bonus_scale }, with: { p, v => TuneParams { bonus_scale: v, ..p } } }
         Knob { name: "BonusMax", min: 200, max: 8000, step: 250, get: { p => p.bonus_max }, with: { p, v => TuneParams { bonus_max: v, ..p } } }
         Knob { name: "MalusScale", min: 1, max: 64, step: 3, get: { p => p.malus_scale }, with: { p, v => TuneParams { malus_scale: v, ..p } } }

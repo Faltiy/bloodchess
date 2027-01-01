@@ -141,6 +141,7 @@ pub struct Searcher {
     priv verifying: bool
     /// The ply at which the current quiescence search began.
     priv leaf: u64
+    priv razored: bool
     /// Cutoffs in `negamax`, and how many of them the first legal move caused.
     priv cutoffs: u64
     priv first_cutoffs: u64
@@ -209,6 +210,7 @@ pub fn Searcher.new(hash_mb: u64) -> Searcher {
         rising_score: score.DRAW
         verifying: false
         leaf: 0
+        razored: false
         cutoffs: 0
         first_cutoffs: 0
         stack: stack.SearchStack.new()
@@ -531,10 +533,11 @@ needs { std.sys.Clock, Control } {
     // Near the leaves, a check is searched one ply deeper: there are few ways out of it, and stopping
     // there can hide what it leads to. Further from them the search sees that anyway. The depth still never grows from one ply to the next, and repetitions and
     // `MAX_PLY` end long series of checks.
-    let depth = if checked && ply > 0 && asked <= s.tune().extend_depth.to_u64() { asked + 1 } else { asked }
+    let depth = if checked && ply > 0 && (asked <= s.tune().extend_depth.to_u64() || s.tune().extend_pv == 1 && is_pv(node) || s.tune().extend_only == 1 && one_way_out(mut s, b, ply)) { asked + 1 } else { asked }
     if stats.ENABLED && depth > asked { s.stats.check_extensions += 1 }
     if depth == 0 {
         s.leaf = ply
+        s.razored = false
         return quiesce(mut s, mut b, ply, alpha, beta, .Some(checked))
     }
     s.stack.enter(ply, checked)
@@ -589,6 +592,7 @@ needs { std.sys.Clock, Control } {
         if depth <= s.tune().razor_depth.to_u64() && s.trust_order && static_eval + s.tune().razor_margin * (depth.to_i32() + 1) < alpha
             && !has_quiet_check(mut s, b, ply) {
             s.leaf = ply
+            s.razored = true
             let value = quiesce(mut s, mut b, ply, alpha, beta, .Some(checked))
             if s.stopped || value <= alpha {
                 if stats.ENABLED { s.stats.razor_cutoffs += 1 }
@@ -665,7 +669,7 @@ needs { std.sys.Clock, Control } {
                 // Where a capture is best, quiet moves seldom are.
                 let extra = if depth > s.tune().lmr_capture_depth.to_u64() && !hint.is_none() && !hint.is_quiet() { 1 } else { 0 }
                 // A root move keeps half its depth, or a quiet sacrifice that mates could stay hidden.
-                let most = if at_root { (depth - 1) / 2 } else { depth.saturating_sub(2) }
+                let most = if at_root && s.tune().root_full == 0 { (depth - 1) / 2 } else { depth.saturating_sub(2) }
                 std.num.min(usual + extra, most)
             }
             // A reduced move is expected to fail, whatever this position is.
@@ -761,6 +765,12 @@ priv fn has_quiet_check(mut s: Searcher, b: board.Board, ply: u64) -> bool {
     false
 }
 
+priv fn one_way_out(mut s: Searcher, b: board.Board, ply: u64) -> bool {
+    s.moves[ply].clear()
+    movegen.legal(b, mut s.moves[ply])
+    s.moves[ply].len() == 1
+}
+
 priv fn gives_check(mut b: board.Board, m: Move) -> bool {
     // Cheaper than playing the move, but only for quiet ones.
     if m.is_quiet() { return checks.Checks.of(b).given_by(b, m) }
@@ -802,6 +812,7 @@ priv fn reduction_table() -> [[u8; 64]; 64] {
 
 priv fn usual_reduction(p: params.TuneParams, depth: u64, tried: u64) -> u8 {
     let product = std.f64.ln(depth.to_f64()) * std.f64.ln(tried.to_f64())
+    if p.lmr_old == 1 { return (0.75 + product / 2.25).to_u8() }
     (p.lmr_base.to_f64() / 100.0 + p.lmr_scale.to_f64() / 100.0 * product).to_u8()
 }
 
@@ -929,14 +940,16 @@ needs { std.sys.Clock, Control } {
             picker.best_left(mut s.moves[ply], mut s.scores[ply], i)
         }
         if checked {
-            if s.trust_order && best > -score.MATE_BOUND && m.is_quiet() { continue }
+            if s.trust_order && best > -score.MATE_BOUND && m.is_quiet() && s.tune().all_evasions == 0 { continue }
         } else {
             if ply >= s.leaf + s.tune().free_captures.to_u64() && m.to() != s.last_move(ply).to() { continue }
             // Even winning the piece for nothing would not be enough.
-            if s.trust_order && !m.is_promotion() {
+            let free = s.tune().delta_free
+            let spared = free == 1 && ply == s.leaf || free == 2 && s.razored || free == 3 && s.razored && ply == s.leaf
+            if s.trust_order && !m.is_promotion() && !spared {
                 let taken = if m.is_en_passant() { PieceType.Pawn } else { b.piece_at(m.to()).kind() }
                 let most = static_eval + eval.VALUES[taken.index()] + s.tune().delta_margin
-                if most <= low {
+                if most <= low && !(s.tune().delta_checks == 1 && see.at_least(b, m, 0) && gives_check(mut b, m)) {
                     if most > best { best = most }
                     continue
                 }
