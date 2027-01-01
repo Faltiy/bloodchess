@@ -1,11 +1,11 @@
 # bloodchess — Project Writeup
 
-> **Status:** Milestone 2 — playable over UCI  
+> **Status:** Milestone 3 — playable over UCI, working on strength  
 > **Repository:** `Faltiy/bloodchess` (public)  
 > **Target Language:** [Blood](https://github.com/anomalyco/blood) (`v0.0.27`, pre-alpha)  
 > **Primary Target:** Native Windows `x86_64-pc-windows-msvc` (with WSL2 Linux as fallback)  
 > **License:** GPL-3.0-only  
-> **Last Updated:** 2026-12-30
+> **Last Updated:** 2026-12-31
 
 ---
 
@@ -370,10 +370,10 @@ If a step fails and you cannot find or fix the cause, close the pull request, wr
 
 ## 6. Phased Roadmap
 
-See [`docs/issues.md`](issues.md) for the full 154-issue engineering backlog (`BC-001`–`BC-154`), including the overlap/consolidation audit matrix, Stockfish/Torch and top-engine specialty additions, missed-gap hardening items, dependencies, Blood `v0.0.27` pitfalls, acceptance criteria, and classic bug watchlist.
+See [`docs/issues.md`](issues.md) for the full engineering backlog, including the overlap/consolidation audit matrix, Stockfish/Torch and top-engine specialty additions, missed-gap hardening items, dependencies, Blood `v0.0.27` pitfalls, acceptance criteria, and classic bug watchlist.
 
-- [ ] **Milestone 0 — Setup & Skeleton**
-  - Rename `Faltiy/Chess_Engine` → `Faltiy/bloodchess` (private, MIT) — done.
+- [x] **Milestone 0 — Setup & Skeleton**
+  - Rename `Faltiy/Chess_Engine` → `Faltiy/bloodchess`.
   - Install Blood `v0.0.27` + LLVM/Clang/lld-link + MSVC Build Tools / Windows SDK.
   - Verify `blood --version`, `blood test`, `blood check`, `blood build`.
 - [x] **Milestone 1 — Board, FEN & Move Generator**
@@ -382,16 +382,17 @@ See [`docs/issues.md`](issues.md) for the full 154-issue engineering backlog (`B
   - Verify Zobrist consistency and zero heap allocations via `@budget`.
   - Record baseline `perft` NPS.
 - [ ] **Milestone 2 — Basic Playable Engine & UCI**
-  - `uci.blood` + `eval.blood` (material + PST) + basic Alpha-Beta + Quiescence search.
-  - Mocked UCI tests via Blood effects.
-  - Play first complete games inside a UCI GUI (e.g., CuteChess).
+  - [x] `uci.blood` + `eval.blood` (material + PST) + basic Alpha-Beta + Quiescence search.
+  - [x] Mocked UCI tests via Blood effects.
+  - [ ] Play first complete games inside a UCI GUI (e.g., CuteChess). Open: #39.
 - [ ] **Milestone 3 — Search & Strength Upgrades**
-  - Transposition Table (Zobrist-keyed, `mul_hi` indexing).
-  - Move ordering (TT move, MVV-LVA, killers, history heuristic).
-  - Iterative deepening, aspiration windows, PVS, Null Move Pruning, LMR, check extensions.
-  - Proper time management + `stop` handling.
-  - Tapered PeSTO-style evaluation.
-  - Measure changes via SPRT self-play / gauntlet against previous version.
+  - [x] Transposition Table (Zobrist-keyed, `mul_hi` indexing).
+  - [x] Move ordering (TT move, MVV-LVA, killers, history heuristic).
+  - [x] Iterative deepening, aspiration windows, PVS, Null Move Pruning, LMR, check extensions.
+  - [x] Time management + `stop` handling.
+  - [x] Tapered PeSTO-style evaluation.
+  - [x] Measure changes via SPRT self-play against the previous version.
+  - [ ] The other issues of this milestone that are still open on GitHub.
 - [ ] **Milestone 4 — Polish & Stretch Goals**
   - Document final architecture, Blood DX lessons, pre-alpha friction, and NPS benchmarks.
   - Stretch ideas: Lazy SMP (Blood structured concurrency), WASM build playable in browser, or native `pkg/ui` board viewer.
