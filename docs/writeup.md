@@ -95,6 +95,7 @@ flowchart LR
 | `src/datagen.blood` | The `datagen` command: the engine plays itself and writes training games | A game depends only on seed, number, node limit, net and engine, so a killed run can continue |
 | `src/dataset.blood` | The `check-data` command: accepts or rejects a file of training games and reports what is in it | `needs { std.sys.Fs }`, tested on an in-memory file system |
 | `src/nnue.blood` | Neural nets: the `pack-net` command, the checks behind `EvalFile`, and the score of a position | `std.simd.i16x16`; tested to match the trainer's own code exactly |
+| `src/sparse.blood` | An experiment the engine does not use: skipping zeros in the output layer of a net (section 4.17) | `std.simd` against plain code, equal bit for bit |
 | `src/tracker.blood` | Follows the net's first layer from move to move during a search | One row per ply, allocated once; tested against a full rebuild |
 | `src/polyglot.blood`, `src/polyglot_keys.blood` | Polyglot opening books behind `BookFile`: the format's own position hash, lookup and choice of move | Binary search over the file's bytes, tested on an in-memory file system |
 | `src/uci.blood` | UCI commands, options, output and time per move | `needs { std.sys.Stdio, std.sys.Clock, std.sys.Fs }` |
@@ -424,6 +425,31 @@ Three changes were tried against the same engine (commit `5c60359`), all with th
 | 16-bit scores in `UndoInfo` | 1.000x | 0.975 to 1.015 |
 
 None shows a gain beyond the noise, so the layout stays as it is. An effect of 1 or 2% could hide in these ranges. `bench` uses a 16 MB table; a prefetch may matter more with a larger one, which was not tried.
+
+### 4.17 Skipping Zeros in the Output Layer
+
+The output layer of a net multiplies `clamp(x, 0, 255)²` by a weight for each input `x` and adds it all up (`Net.output` in `src/nnue.blood`). Many inputs are 0. `src/sparse.blood` tests whether skipping them helps. The engine does not use it.
+
+Four functions give the same number, bit for bit: the tests compare them on random inputs, at the limits, and with `Net.output`. Time for one position with a net of width 128 (256 inputs), relative to `dense`:
+
+| Function | Active inputs | Time | Range |
+| --- | --- | ---: | --- |
+| `plain`: one at a time, no SIMD | 50% | 30.5x | 30.1 to 31.2 |
+| `dense`: 16 at a time, as the engine does | any | 1 (17.5 ns) | |
+| `skip_registers`: skips 16 zeros at once | 50% | 1.22x | 1.06 to 1.36 |
+| | 10% | 1.10x | 0.95 to 1.34 |
+| | 10%, side by side | 0.91x | 0.68 to 1.17 |
+| `skip_chunks`: skips 4 zeros at once, then one at a time | 50% | 27.9x | 25.9 to 31.9 |
+| | 10% | 10.9x | 9.5 to 11.2 |
+| | 10%, side by side | 3.67x | 3.27 to 3.72 |
+
+Below 1 is faster. These are the medians of 15 runs of `blood bench -k bench_output --samples 15 --min-ms 5`, each compared with `dense` in the same run, by the best sample of a run. The PC (Ryzen 5 3500, WSL) was busy.
+
+- **SIMD is 30.5 times as fast as `plain`.** Part of that is the overflow checks, which `plain` keeps and which stop the compiler from using SIMD there by itself.
+- **Skipping does not pay.** There is one output, so a skipped register saves only a few instructions, and the test costs about as much. Even the best case is not faster beyond the noise. So the engine keeps its kernel. Skipping could pay in a layer where each input feeds many outputs, which our nets do not have.
+- **Not measured:** how many inputs of a trained net are 0, and how they are spread.
+- **Assembly:** `blood profile main --release --fn sparse.dense --asm`, in a small program that calls it, shows AVX2: `vpmullw`, `vpmulhw` and `vpmaddwd` on `ymm` registers. With `BLOOD_CPU=generic` it uses only `xmm`. `plain` uses neither.
+- **Without AVX2:** all four agree with `BLOOD_CPU=generic`, and on one input in a `wasm32-wasip1` build.
 
 ---
 
