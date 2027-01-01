@@ -177,6 +177,9 @@ priv const USUAL_MOVES: [i32; 6] = params.DEFAULT.eval.usual_moves
 priv const MG_MOBILITY: [i32; 6] = params.DEFAULT.eval.mg_mobility
 priv const EG_MOBILITY: [i32; 6] = params.DEFAULT.eval.eg_mobility
 
+/// A score loses one part in this many with each step of the 50-move clock.
+priv const FIFTY_SCALE: i32 = params.DEFAULT.eval.fifty_scale
+
 /// The most that mobility may count for. `evaluate_within` relies on this limit.
 priv const MAX_MOBILITY: i32 = params.DEFAULT.eval.max_mobility
 
@@ -429,14 +432,20 @@ pub fn bare_king_score(b: board.Board) -> Option<i32> {
 /// may ever be kept in the transposition table: the rest differs when the position comes back.
 ///
 /// A higher raw score must never give a lower result, because `evaluate_within` adjusts bounds.
-/// If the 50-move clock is ever used here, stop it at 100: FENs may claim far more.
-pub fn adjust(raw: i32) -> i32 { std.num.clamp(raw, -score.PROVEN_BOUND, score.PROVEN_BOUND) }
+///
+/// `clock` is the board's 50-move clock. A lead is worth less the closer that rule is, because the
+/// clock only gets so far if there is no progress. This makes the search prefer a capture or pawn
+/// move while there is still time. It stops at 100: FENs may claim far more.
+pub fn adjust(raw: i32, clock: u16) -> i32 {
+    let left = FIFTY_SCALE - std.num.min(clock, 100).to_i32()
+    std.num.clamp(raw, -score.PROVEN_BOUND, score.PROVEN_BOUND) * left / FIFTY_SCALE
+}
 
 /// Centipawns from the side to move's point of view: positive means it stands better. Never a
 /// mate score.
 pub fn evaluate(b: board.Board) -> i32 {
     let (pieces, phase) = piece_score(b)
-    adjust(pieces + mobility_score(b, phase))
+    adjust(pieces + mobility_score(b, phase), b.halfmove_clock)
 }
 
 /// `evaluate` for a search that only needs the exact score between `alpha` and `beta`. If
@@ -444,9 +453,9 @@ pub fn evaluate(b: board.Board) -> i32 {
 /// at least `beta` and no more than the exact score, or at most `alpha` and no less than it.
 pub fn evaluate_within(b: board.Board, alpha: i32, beta: i32) -> i32 {
     let (pieces, phase) = piece_score(b)
-    let least = adjust(pieces - MAX_MOBILITY)
+    let least = adjust(pieces - MAX_MOBILITY, b.halfmove_clock)
     if least >= beta { return least }
-    let most = adjust(pieces + MAX_MOBILITY)
+    let most = adjust(pieces + MAX_MOBILITY, b.halfmove_clock)
     if most <= alpha { return most }
-    adjust(pieces + mobility_score(b, phase))
+    adjust(pieces + mobility_score(b, phase), b.halfmove_clock)
 }

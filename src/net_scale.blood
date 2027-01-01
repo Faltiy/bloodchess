@@ -27,7 +27,7 @@ pub fn average(j: Judge, fens: [str]) -> f64 fails { board.FenError } requires f
         let b = board.Board.from_fen(fen)?
         let value = match j {
             .Classical => eval.evaluate(b)
-            .OfNet(net) => eval.adjust(net.evaluate(b))
+            .OfNet(net) => eval.adjust(net.evaluate(b), b.halfmove_clock)
         }
         sum += value.abs().to_i64()
     }

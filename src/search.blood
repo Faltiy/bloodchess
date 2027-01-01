@@ -519,10 +519,10 @@ priv fn Searcher.make(mut s: Searcher, mut b: board.Board, ply: u64, m: Move) {
 /// What the net thinks of the position at `ply`. Often it has been asked before.
 priv fn net_evaluate(mut s: Searcher, b: board.Board, ply: u64) -> i32 {
     // A test compares the two ways.
-    if !s.tracker.rebuild && s.evals.net_score(b) is .Some(raw) { return eval.adjust(raw) }
+    if !s.tracker.rebuild && s.evals.net_score(b) is .Some(raw) { return eval.adjust(raw, b.halfmove_clock) }
     let raw = eval.bare_king_score(b) ?? eval.unless_blocked(b, s.tracker.evaluate(b, ply))
     s.evals.save_net_score(b, raw)
-    eval.adjust(raw)
+    eval.adjust(raw, b.halfmove_clock)
 }
 
 /// The static value of the position at `ply`. Never a mate score.

@@ -120,6 +120,8 @@ pub struct EvalParams {
     pub mg_mobility: [i32; 6] = [0, 4, 5, 2, 1, 0]
     pub eg_mobility: [i32; 6] = [0, 4, 5, 4, 2, 0]
     pub max_mobility: i32 = 100
+    /// At the end of the 50-move clock, 100, a score is down to one half.
+    pub fifty_scale: i32 = 200
     // Indexed by how many ranks the pawn is from its own back rank.
     pub mg_passed: [i32; 8] = [0, 0, 5, 10, 20, 35, 50, 0]
     pub eg_passed: [i32; 8] = [0, 10, 15, 25, 45, 70, 100, 0]

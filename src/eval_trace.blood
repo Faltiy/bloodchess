@@ -120,7 +120,7 @@ pub fn trace(b: board.Board) -> Trace {
         tempo
         drive
         blocked
-        result: adjust(if b.side == Color.White { white } else { -white })
+        result: adjust(if b.side == Color.White { white } else { -white }, b.halfmove_clock)
     }
 }
 

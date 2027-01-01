@@ -63,7 +63,8 @@ pub fn term_range(i: u64, start: f64, is_mg: bool) -> (f64, f64) requires i < TE
     (if i >= SQUARES_AT && i < PASSED_AT { least } else { std.f64.max(least, 0.0) }, start + most)
 }
 
-/// One weight in one position: how often White has it more than Black, already mixed by phase, so
+/// One weight in one position: how often White has it more than Black, already mixed by phase and
+/// shrunk by the 50-move clock, so
 /// that the score is the sum of `mg` and `eg` times their weights.
 @derive(Copy)
 pub struct Term {
@@ -77,6 +78,7 @@ pub struct Term {
 /// In a blocked position that is all of it.
 pub fn push_terms(b: board.Board, mut out: Vec<Term>) -> f64 {
     if is_blocked(b) { return (if b.side == Color.White { evaluate(b) } else { -evaluate(b) }).to_f64() }
+    let first = out.len()
     let phase = std.num.min(b.phase, MAX_PHASE)
     let fixed: f64 = ((if b.side == Color.White { TEMPO } else { -TEMPO }) + mating_drive(b)).to_f64()
     let counts: [f64; 23] = [0.0; 23]
@@ -118,7 +120,13 @@ pub fn push_terms(b: board.Board, mut out: Vec<Term>) -> f64 {
         for k in 1..5 { counts[MOBILITY_AT - PASSED_AT + k - 1] = (extra_moves(b, Color.White, k) - extra_moves(b, Color.Black, k)).to_f64() }
     }
     for i in 0..(TERMS - PASSED_AT) { push_term(mut out, PASSED_AT + i, counts[i], phase) }
-    fixed
+    // As in `adjust`.
+    let left = 1.0 - std.num.min(b.halfmove_clock, 100).to_f64() / FIFTY_SCALE.to_f64()
+    for i in first..out.len() {
+        out[i].mg = (out[i].mg.to_f64() * left).to_f32()
+        out[i].eg = (out[i].eg.to_f64() * left).to_f32()
+    }
+    fixed * left
 }
 
 priv fn push_term(mut out: Vec<Term>, index: u64, count: f64, phase: i32) {
