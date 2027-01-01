@@ -9,10 +9,10 @@
 
 namespace ordering
 
-priv const HINT: i32 = 1 << 30
+pub const HINT: i32 = 1 << 30
 priv const TACTICAL: i32 = 1 << 24
-priv const KILLER: i32 = 1 << 20
-priv const COUNTER: i32 = 1 << 19
+pub const KILLER: i32 = 1 << 20
+pub const COUNTER: i32 = 1 << 19
 priv const LOSING: i32 = -(1 << 19)
 priv const UNDERPROMOTION: i32 = -(1 << 20)
 
@@ -94,8 +94,9 @@ pub fn Ordering.rate_all(o: Ordering, b: board.Board, moves: MoveList, killers: 
     for i in 0..moves.len() { out.set(i, o.rate(b, moves.at(i), first, second, hint, counter)) }
 }
 
+/// Rates one move, as `rate_all` does.
 @inline
-priv fn Ordering.rate(o: Ordering, b: board.Board, m: Move, first: Move, second: Move, hint: Move, counter: Move) -> i32 {
+pub fn Ordering.rate(o: Ordering, b: board.Board, m: Move, first: Move, second: Move, hint: Move, counter: Move) -> i32 {
     if m == hint { return HINT }
     if m.is_promotion() && m.promotion_kind() != PieceType.Queen { return UNDERPROMOTION }
     if !m.is_quiet() {
