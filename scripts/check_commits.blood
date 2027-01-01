@@ -1,0 +1,63 @@
+// Copyright (C) 2026 Faltiy
+// SPDX-License-Identifier: GPL-3.0-only
+
+// Keeps Claude out of the list of contributors, which GitHub builds from commits. Run it with:
+//
+//     git log --no-notes --format=fuller origin/main..HEAD | blood run scripts/check_commits.blood
+//
+// It fails if a commit names Claude or Anthropic as author, committer or co-author, and if there
+// are no commits to check. People may be co-authors, and a message may mention Claude.
+// Self-contained, because a script cannot use the package. CI tests it on made-up commits, because
+// `blood test` does not reach scripts.
+namespace check_commits
+
+/// The part of a line that names an author, committer or co-author, in lower case, or `None`.
+/// Git indents every line of a message, so a message cannot pass for a header.
+priv fn credited(line: str) -> Option<str> {
+    let lower = line.ascii_lower_str()
+    if lower.starts_with("author:") || lower.starts_with("commit:") { return .Some(lower) }
+    let pair = lower.split_once("co-authored-by:") catch { std.NotFound { .. } => return .None }
+    .Some(pair.after)
+}
+
+priv fn is_claude(who: str) -> bool { who.contains("claude") || who.contains("anthropic") }
+
+/// Everything wrong with the commits in `log`, the output of `git log --format=fuller`.
+priv fn problems(log: str) -> Vec<str> {
+    let found: Vec<str> = []
+    let commit = ""
+    for line in log.lines() {
+        if line.starts_with("commit ") {
+            commit = line.clone()
+            continue
+        }
+        if credited(line) is .Some(who) {
+            if is_claude(who) { found.push("$commit: ${line.trim()}") }
+        }
+    }
+    if commit.is_empty() { found.push("no commits to check") }
+    found
+}
+
+priv fn stdin_text() -> str needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
+    let buf = std.bytes.Bytes.new()
+    while std.sys.Stdio.read_in(mut buf)? > 0 {}
+    buf.to_str()?
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let log = stdin_text() catch {
+            std.sys.IoError { .. } | std.Malformed { .. } => {
+                std.sys.Stdio.eprintln("check_commits: cannot read the commits")
+                return 1
+            }
+        }
+        let found = problems(log)
+        for why in found { std.sys.Stdio.eprintln(why) }
+        if found.is_empty() { 0 } else {
+            std.sys.Stdio.eprintln("Do not credit Claude in commits: see \"Commits\" in AGENTS.md")
+            1
+        }
+    }
+}
