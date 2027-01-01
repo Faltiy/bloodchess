@@ -1,0 +1,166 @@
+// Copyright (C) 2026 Faltiy
+// SPDX-License-Identifier: GPL-3.0-only
+
+namespace tuner
+
+/// A game of four king moves from `fen`.
+priv fn add(mut out: std.bytes.Bytes, fen: str, won: viriformat.Outcome) fails { board.FenError, movegen.MoveError } {
+    let b = board.Board.from_fen(fen)?
+    let r = viriformat.Recorder.new(b)
+    for text in ["e1f1", "e8f8", "f1e1", "f8e8"] {
+        let m = movegen.parse_uci(b, text)?
+        r.add(b.side, m, 0)
+        b.make_move(m)
+    }
+    viriformat.Recorder.finish(move r, won, mut out)
+}
+
+/// 120 games from different positions. The side with the knight wins two of three, and the rest
+/// are drawn. The 50-move clock and the move number make no difference to the hash, so a pawn
+/// moves around instead.
+priv fn games() -> std.bytes.Bytes fails { board.FenError, movegen.MoveError } {
+    let out = std.bytes.Bytes.new()
+    for i in 0..120 {
+        let rows: Vec<str> = []
+        for r in 0..4 {
+            let file = i % 8
+            let row = if r != i / 8 % 4 {
+                "8"
+            } else if file == 0 {
+                "P7"
+            } else if file == 7 {
+                "7P"
+            } else {
+                "${file}P${7 - file}"
+            }
+            rows.push(row.clone())
+        }
+        let middle = "${rows[0]}/${rows[1]}/${rows[2]}/${rows[3]}"
+        let won = i % 3 != 0
+        if i / 32 % 2 == 0 {
+            add(mut out, "4k3/8/$middle/8/1N2K3 w - - 0 20", if won { .WhiteWins } else { .Draw })?
+        } else {
+            add(mut out, "1n2k3/8/$middle/8/4K3 w - - 0 20", if won { .BlackWins } else { .Draw })?
+        }
+    }
+    out
+}
+
+test "the weighted sum is the evaluation" (seed: u64) {
+    let w = eval.term_weights()
+    assert w.len() == eval.TERMS
+    let rng = std.rand.seeded(seed)
+    let b = board.Board.startpos()
+    for _ in 0..120 {
+        let moves = MoveList.new()
+        movegen.legal(b, mut moves)
+        if moves.is_empty() { break }
+        b.make_move(moves.at(rng.below(moves.len())))
+        b.compact_history()
+        let terms: Vec<eval.Term> = []
+        let sum = eval.push_terms(b, mut terms)
+        for t in terms {
+            let (mg, eg) = w[t.index.to_u64()]
+            sum += mg * t.mg.to_f64() + eg * t.eg.to_f64()
+        }
+        let want = eval.evaluate(b).to_f64()
+        // The engine rounds each passed pawn twice and both mixed scores.
+        assert (sum - (if b.side == Color.White { want } else { -want })).abs() < 8.0
+    }
+}
+
+test "a game is on one side of the split, whatever the order of the file" {
+    let data = games()?
+    let (fitted, held) = split(data)?
+    assert fitted.games + held.games == 120 && held.games >= 8 && held.games <= 45
+    assert fitted.len() == fitted.games * 4 && held.len() == held.games * 4
+    // Twice the same games: each copy must follow the first.
+    let twice = data.clone()
+    twice.push_bytes(data)
+    let (more, other) = split(twice)?
+    assert more.games == 2 * fitted.games && other.games == 2 * held.games
+}
+
+test "K is found again when the results follow it" {
+    let p = Part.new()
+    for i in 0..41 {
+        let value = (i.to_f64() - 20.0) * 30.0
+        p.examples.push(Example { first: 0, end: 0, fixed: value, result: expected(value, 2.5) })
+    }
+    let none: Vec<(f64, f64)> = []
+    assert (solve_k(p, none) - 2.5).abs() < 0.001
+    assert p.error(none, 2.5) < 0.000_000_1
+}
+
+test "slopes agree with small steps" {
+    let (fitted, _) = split(games()?)?
+    let w = eval.term_weights()
+    let (error, slope) = slopes(fitted, w, 1.2)
+    assert (error - fitted.error(w, 1.2)).abs() < 0.000_000_001
+    for i in [0u64, 1, 62, 394] {
+        let (mg, eg) = w[i]
+        w[i] = (mg, eg + 0.01)
+        let up = fitted.error(w, 1.2)
+        w[i] = (mg, eg - 0.01)
+        let down = fitted.error(w, 1.2)
+        w[i] = (mg, eg)
+        let (_, got) = slope[i]
+        assert ((up - down) / 0.02 - got).abs() < 0.000_000_1
+    }
+}
+
+test "weights stay near the engine's: pulled back, and never out of range" {
+    let m = Memory { mean: 0.0, square: 0.0 }
+    let value = 20.0
+    for epoch in 1..500 { value = moved(mut m, value, 20.0, -1.0, epoch, (5.0, 35.0)) }
+    assert value == 35.0
+    // With no slope of its own, a weight goes back to where it started.
+    let back = Memory { mean: 0.0, square: 0.0 }
+    for epoch in 1..3_000 { value = moved(mut back, value, 20.0, 0.0, epoch, (5.0, 35.0)) }
+    assert (value - 20.0).abs() < 1.0
+    for i in 0..eval.TERMS {
+        let (mg, eg) = eval.term_weights()[i]
+        let (least, most) = eval.term_range(i, eg, false)
+        assert least <= eg && eg < most && least >= eg - 60.0
+        let (low, high) = eval.term_range(i, mg, true)
+        assert low <= mg && mg <= high
+    }
+}
+
+test "both errors are logged for every epoch, and a better fit is found" {
+    provide { std.sys.Stdio.Capture } {
+        let (fitted, held) = split(games()?)?
+        let start = eval.term_weights()
+        let f = fit(fitted, held, start, solve_k(held, start), 5)?
+        let lines: Vec<str> = []
+        for line in std.sys.Stdio.Capture.stdout_text()?.lines() { lines.push(line.clone()) }
+        assert lines.len() == 7 && lines[0].contains("Training  Validation") && lines[6].starts_with("    5   0.")
+        assert f.best_epoch > 0 && f.best_error < f.first_error && !f.diverged
+    }
+}
+
+test "a validation error that only rises stops the run with a warning" {
+    provide { std.sys.Stdio.Capture } {
+        // The held-back games end the other way round.
+        let (fitted, held) = split(games()?)?
+        for i in 0..held.examples.len() { held.examples[i].result = 1.0 - held.examples[i].result }
+        let start = eval.term_weights()
+        let f = fit(fitted, held, start, 1.2, 200)?
+        assert f.diverged && f.best_epoch == 0 && f.weights == start
+        let text = std.sys.Stdio.Capture.stdout_text()?
+        assert text.contains("validation no better") && text.contains("\n   10  ") && !text.contains("\n   11  ")
+    }
+}
+
+test "the command writes the weights beside the file" {
+    provide { std.sys.Stdio.Capture, std.sys.MemFs } {
+        std.sys.Fs.write("a.vf", games()?.view_of().to_vec())?
+        assert command(["a.vf", "--epochs", "3"]) == 0
+        assert std.sys.Fs.read_text("a.vf.weights.txt")?.contains("value of a knight")
+        let text = std.sys.Stdio.Capture.stdout_text()?
+        assert text.contains("Validation: ") && text.contains("K: ") && text.contains("They need a match")
+        std.sys.Fs.write("cut.vf", games()?.view_range(0, 50).to_vec())?
+        assert command(["cut.vf"]) == 2 && command(["none.vf"]) == 2
+        assert command(["a.vf", "--epochs"]) == 2 && command(["a.vf", "--epochs", "0"]) == 2
+    }
+}

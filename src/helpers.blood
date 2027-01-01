@@ -1,0 +1,112 @@
+// Copyright (C) 2026 Faltiy
+// SPDX-License-Identifier: GPL-3.0-only
+
+// Searching with several threads ("Lazy SMP"). Helpers search the same position as the main
+// thread, each with its own board, history and evaluations. They share nothing but the
+// transposition table, where the main thread finds what they stored. It alone decides the move
+// and the time, and ends the helpers when it is done. Section 4.29 of docs/writeup.md.
+
+namespace search
+
+/// WebAssembly has no threads: a helper would run before the main search there, without an end.
+pub fn max_threads() -> u64 { if std.os.target() is .Wasm { 1 } else { 64 } }
+
+/// What the threads of one search tell each other.
+pub struct Crew {
+    priv stop: std.sync.CachePadded<std.sync.Atomic<bool>>
+    /// The positions the main thread has searched, only for `is_past`.
+    priv main: std.sync.CachePadded<std.sync.Atomic<u64>>
+    /// The positions each helper has searched. Padded, because each is written by another thread.
+    priv counts: Vec<std.sync.CachePadded<std.sync.Atomic<u64>>>
+}
+
+pub fn Crew.new(helpers: u64) -> Crew {
+    let counts: Vec<std.sync.CachePadded<std.sync.Atomic<u64>>> = Vec.with_capacity(helpers)
+    for _ in 0..helpers { counts.push(std.sync.CachePadded.new(std.sync.Atomic.new(0u64))) }
+    Crew { stop: std.sync.CachePadded.new(std.sync.Atomic.new(false)), main: std.sync.CachePadded.new(std.sync.Atomic.new(0u64)), counts }
+}
+
+priv fn count_of(c: std.sync.CachePadded<std.sync.Atomic<u64>>) -> u64 { c.value.load(.Relaxed) }
+
+priv fn add(c: std.sync.CachePadded<std.sync.Atomic<u64>>, n: u64) { let _ = c.value.fetch_add(n, .Relaxed) }
+
+/// For the main thread to call from `Control.stop_requested`, so every 1,024 positions. Says whether
+/// all threads together have reached `limit`. Without helpers it never does: then the search itself
+/// stops at exactly the limit.
+pub fn Crew.is_past(c: Crew, limit: u64) -> bool {
+    if c.counts.is_empty() { return false }
+    add(c.main, 1024)
+    count_of(c.main) + c.nodes() >= limit
+}
+
+/// How many positions the helpers have searched so far, each up to 1,023 behind.
+pub fn Crew.nodes(c: Crew) -> u64 {
+    let sum: u64 = 0
+    for i in 0..c.counts.len() { sum += count_of(c.counts[i]) }
+    sum
+}
+
+/// Ends a helper when the main thread is done, and counts for it.
+priv layer Helping(crew: Crew, index: u64): Control {
+    fn stop_requested() -> bool {
+        // Asked every 1,024 positions.
+        add(crew.counts[index], 1024)
+        crew.stop.value.load(.Relaxed)
+    }
+    fn pondering() -> bool { false }
+    fn report(_p: Progress, _line: [Move]) { () }
+}
+
+priv fn help(mut s: Searcher, shared: Shared, b: board.Board, crew: Crew, index: u64, use_tables: bool) {
+    // With few cores, a helper may get its turn only when everything is over.
+    if crew.stop.value.load(.Relaxed) { return }
+    let own = b.clone()
+    // Only the main thread looks at the clock.
+    provide { std.sys.Clock.Fixed, Helping(crew, index) } {
+        let _ = s.search(shared, mut own, Limits { use_tables })
+    }
+}
+
+/// A searcher to help `s`: the same numbers and net, no table of its own, and nothing learned yet.
+priv fn Searcher.helper(s: Searcher) -> Searcher {
+    let h = Searcher.with_table(tt.Table.none())
+    h.set_params(s.params)
+    if s.tracker.is_on() { h.use_net(.Some(s.tracker.net.clone())) }
+    h
+}
+
+/// Makes `count` new helpers. Call it again after a change to the net or the numbers of `s`.
+pub fn Searcher.make_helpers(s: Searcher, count: u64) -> Vec<Searcher> {
+    let all: Vec<Searcher> = Vec.with_capacity(count)
+    for _ in 0..count { all.push(s.helper()) }
+    all
+}
+
+/// Like `Searcher.run`, with a thread for each of `helpers`, which have all ended when this returns.
+/// `crew` must be new and made for as many. `Found.nodes` and the limits count only what the main
+/// thread does: `Control` can add `Crew.nodes`.
+pub fn Searcher.run_with(mut s: Searcher, mut helpers: Vec<Searcher>, crew: Crew, mut b: board.Board, limits: Limits) -> Found
+needs { std.sys.Clock, Control, std.tasks.Tasks }
+requires crew.counts.len() == helpers.len() {
+    if helpers.is_empty() { return s.run(mut b, limits) }
+    for i in 0..helpers.len() { helpers[i].only = s.only.clone() }
+    let shared = s.lend()
+    let use_tables = limits.use_tables
+    let start = b.clone()
+    // A task may only borrow what several may use at once, so the helpers travel in a lock.
+    let team = std.sync.Mutex.new(std.mem.replace(mut helpers, []))
+    let found = scope {
+        let work = fork {
+            team.with { mut all =>
+                std.tasks.par_for_chunks_mut(mut all, 1) { index, mut one => help(mut one[0], shared, start, crew, index, use_tables) }
+            }
+        }
+        let found = s.search(shared, mut b, limits)
+        crew.stop.value.store(true, .Relaxed)
+        work.join_ok()
+        found
+    }
+    helpers = std.sync.Mutex.into_inner(move team)
+    s.take_back(move shared)
+    found
+}

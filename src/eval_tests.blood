@@ -42,6 +42,12 @@ test "a mirrored position scores exactly the same" {
         "4k3/8/8/3pP3/8/8/8/4K3 w - d6 0 1",
         // Passed pawns far enough for the kings to matter, one for each side.
         "8/1k6/3P4/8/2p5/8/8/6K1 w - - 0 1",
+        // A bare king against a rook, two bishops, and bishop and knight.
+        "8/8/4R2K/8/8/8/8/k7 w - - 0 1",
+        "8/8/B7/8/8/4B3/k7/6K1 b - - 0 1",
+        "8/3B4/8/3N4/8/8/3K1k2/8 w - - 0 1",
+        // Blocked for good.
+        "4k3/8/1p1p1p1p/pPpPpPpP/P1P1P1P1/8/8/R3K3 w - - 0 1",
     ] {
         assert eval_of(mirror(fen))? == eval_of(fen)?
         assert mirror(mirror(fen)) == fen
@@ -72,6 +78,36 @@ test "the king hides in the middlegame and comes out in the endgame" {
     assert eval_of("4k3/8/8/8/4K3/8/8/8 w - - 0 1")? > eval_of("4k3/8/8/8/8/8/8/4K3 w - - 0 1")?
 }
 
+priv fn drive_of(fen: str) -> i32 fails { board.FenError } { mating_drive(board.Board.from_fen(fen)?) }
+
+test "a bare king is driven to the edge, and to a corner of the bishop's color" {
+    // The kings are two steps apart in each group, and the bare king gets nearer to a corner.
+    for group in [
+        ["8/8/8/3k4/8/3K4/8/7R", "8/3k4/8/3K4/8/8/8/7R", "3k4/8/3K4/8/8/8/8/7R", "1k6/8/1K6/8/8/8/8/7R", "k7/8/K7/8/8/8/8/7R"],
+        // The bishop on f1 is light, so a8 and h1 are right, and a1 and h8 wrong.
+        ["7k/8/7K/8/8/8/8/N4B2", "4k3/8/4K3/8/8/8/8/N4B2", "2k5/8/2K5/8/8/8/8/N4B2", "1k6/8/1K6/8/8/8/8/N4B2", "k7/8/K7/8/8/8/8/N4B2"],
+        // The bishop on e1 is dark, so it is the other way around.
+        ["k7/8/K7/8/8/8/8/N3B3", "2k5/8/2K5/8/8/8/8/N3B3", "4k3/8/4K3/8/8/8/8/N3B3", "6k1/8/6K1/8/8/8/8/N3B3", "7k/8/7K/8/8/8/8/N3B3"],
+        // The bare king stays, and the other one comes closer.
+        ["k7/8/8/8/8/8/8/1R5K", "k7/8/8/8/8/8/5K2/1R6", "k7/8/8/8/4K3/8/8/1R6", "k7/8/8/3K4/8/8/8/1R6", "k7/8/2K5/8/8/8/8/1R6"],
+    ] {
+        for i in 1..5u64 {
+            assert drive_of("${group[i]} w - - 0 1")? > drive_of("${group[i - 1]} w - - 0 1")?
+        }
+    }
+}
+
+test "the drive needs a bare king and enough to mate it" {
+    for fen in [
+        "k7/8/2K5/8/8/8/8/8", "k7/8/2K5/8/8/8/8/5B2", "k7/8/2K5/8/8/8/8/4NN2", "k7/8/2K5/8/8/8/8/3B1B2", "k7/8/2K5/8/8/8/P7/8",
+        "k7/p7/2K5/8/8/8/8/7R", "k6n/8/2K5/8/8/8/8/6Q1", "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR",
+    ] {
+        assert drive_of("$fen w - - 0 1")? == 0
+    }
+    // With a knight, two bishops of one color are as good as one.
+    assert drive_of("k7/8/2K5/8/8/8/8/3B1B1N w - - 0 1")? > 0
+}
+
 test "tapering is exact at both ends, stops at the maximum and rounds evenly for both signs" {
     assert taper(100, -40, MAX_PHASE) == 100
     assert taper(100, -40, 0) == -40
@@ -79,6 +115,58 @@ test "tapering is exact at both ends, stops at the maximum and rounds evenly for
     assert taper(1, 0, 23) == 0
     for phase in 0..25i32 {
         for mg in -30..30i32 { assert taper(-mg, 17, phase) == -taper(mg, -17, phase) }
+    }
+}
+
+/// A position in which White has `n` queens, 9 at most, and Black none.
+priv fn queens(n: u64) -> str {
+    let ranks = ""
+    for i in 0..2u64 {
+        let here = std.num.min(n.saturating_sub(8 * i), 8)
+        for _ in 0..here { ranks.push("Q") }
+        if here < 8 { ranks.push("${8 - here}") }
+        ranks.push("/")
+    }
+    "7k/8/8/8/${ranks}8/7K b - - 0 1"
+}
+
+test "promoted queens past the maximum phase leave only the middlegame score" {
+    // Nine queens count 36. Without the limit, the endgame score would count -12 / 24 times.
+    let b = board.Board.from_fen(queens(9))?
+    assert b.phase == 36 && taper(b.mg, b.eg, b.phase) == b.mg
+    // Each queen is worth about a queen, also where the phase passes its maximum, at the sixth.
+    let last = eval_of(queens(0))?
+    for n in 1..=9u64 {
+        let value = eval_of(queens(n))?
+        let gain = last - value
+        assert gain > 700 && gain < 1300
+        assert eval_of(mirror(queens(n)))? == value
+        last = value
+    }
+    assert !score.is_mate(last)
+    // Nine each, in the same places, cancel out exactly.
+    assert eval_of("7k/8/q7/qqqqqqqq/QQQQQQQQ/Q7/8/7K w - - 0 1")? == TEMPO
+}
+
+test "uneven material gets a sensible score" {
+    let black = "rnbqkbnr/pppppppp/8/8/8/8"
+    for (fen, least, most) in [
+        // Odds games: White starts without a pawn, a knight, a rook and the queen.
+        ("$black/PPPPP1PP/RNBQKBNR w KQkq - 0 1", -200i32, 0i32),
+        ("$black/PPPPPPPP/R1BQKBNR w KQkq - 0 1", -450, -200),
+        ("$black/PPPPPPPP/1NBQKBNR w Kkq - 0 1", -650, -350),
+        ("$black/PPPPPPPP/RNB1KBNR w KQkq - 0 1", -1200, -800),
+        // A knight for three pawns.
+        ("rnbqkbnr/ppppp3/8/8/8/8/PPPPPPPP/R1BQKBNR w KQkq - 0 1", -250, 150),
+        // A queen for a rook, a bishop and a pawn.
+        ("r3kb1r/pppp1ppp/8/8/8/8/PPP2PPP/R2QK3 w - - 0 1", -100, 350),
+        // A rook for a bishop, and for a bishop and two pawns.
+        ("4kb2/pppp1ppp/8/8/8/8/PPPP1PPP/4K2R w - - 0 1", 50, 400),
+        ("4kb2/pppp1ppp/8/8/8/8/PP3PPP/4K2R w - - 0 1", -150, 250),
+    ] {
+        let value = eval_of(fen)?
+        std.test.assert_eq("$fen: $value is from $least to $most", value >= least && value <= most, true)
+        assert eval_of(mirror(fen))? == value
     }
 }
 
@@ -253,4 +341,6 @@ priv fn evaluate_without_heap(b: board.Board) -> i32 { evaluate(b) }
 
 test "evaluating never touches the heap" {
     assert evaluate_without_heap(board.Board.startpos()) == TEMPO
+    let won = board.Board.from_fen("8/8/4R2K/8/8/8/8/k7 w - - 0 1")?
+    assert evaluate_without_heap(won) == eval_of("8/8/4R2K/8/8/8/8/k7 w - - 0 1")?
 }

@@ -48,6 +48,8 @@ BAD_POSITIONS = [
     b"position fen rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 99999999999999999999 1",
 ]
 BAD_OPTIONS = [
+    b"setoption name Threads value 0", b"setoption name Threads value 1", b"setoption name Threads value 2",
+    b"setoption name Threads value x", b"setoption name Threads",
     b"setoption", b"setoption name", b"setoption name value", b"setoption value 3", b"setoption name Hash",
     b"setoption name Hash value", b"setoption name Hash value x", b"setoption name Hash value -5",
     b"setoption name Hash value 0", b"setoption name Hash value 1", b"setoption name Hash value 1 2",
@@ -57,8 +59,10 @@ BAD_OPTIONS = [
     b"setoption name EvalFile", b"setoption name EvalFile value", b"setoption name EvalFile value <empty>",
     b"setoption name EvalFile value no such file.net", b"setoption name EvalFile value .",
     b"setoption name EvalFile value \xff\x00", b"setoption name EvalFile value " + os.fsencode(os.path.abspath(__file__)),
+    b"setoption name MultiPV", b"setoption name MultiPV value x", b"setoption name Ponder value true",
     b"setoption name BookFile", b"setoption name BookFile value", b"setoption name BookFile value <empty>",
     b"setoption name BookFile value no such file.bin", b"setoption name BookFile value .",
+    b"setoption name SyzygyPath", b"setoption name SyzygyPath value .;;no such folder", b"setoption name SyzygyPath value <empty>",
     b"setoption name BookFile value \xff\x00", b"setoption name BookFile value " + os.fsencode(os.path.abspath(__file__)),
 ]
 GARBAGE = [
@@ -291,8 +295,10 @@ class Scenario:
             if bad:
                 raise Failure(f"showed an illegal line after {line!r} in {fen}: {bad}")
             best = got[-1].split()
-            if len(best) != 2 or best[1] not in (legal or ["0000"]):
+            if len(best) not in (2, 4) or best[1] not in (legal or ["0000"]):
                 raise Failure(f"answered {line!r} with {' '.join(best)!r} in {fen}")
+            if len(best) == 4 and (best[2] != "ponder" or self.judge.bad_line(fen, [f"{best[1]} {best[3]}"])):
+                raise Failure(f"wants to ponder on an illegal move: {' '.join(best)!r} in {fen}")
         if self.owed:
             # The judge was used for other positions. Bad commands must leave it in this one.
             self.judge.position(b"position fen " + self.fen.encode())
@@ -341,7 +347,41 @@ class Scenario:
     def endless(self):
         self.send(self.any_position(), self.go(self.rng.choice(ENDLESS_GO)))
         self.pause()
-        self.send(self.rng.choice([b"stop", b"stop", b"ponderhit"]))
+        # Only `stop` ends these for sure: some are not pondering, and some have a long clock.
+        self.send(*self.rng.choice([[b"stop"], [b"stop"], [b"ponderhit", b"stop"], [b"stop", b"ponderhit"]]))
+
+    def ponder(self):
+        """No answer may come before `ponderhit` or `stop`, even if the search is over long before."""
+        self.send(self.any_position())
+        for _ in range(self.rng.randint(1, 3)):
+            limit = self.rng.choice([x for x in FINITE_GO if b"junk" not in x])[3:]
+            self.send(self.go(b"go ponder " + limit))
+            self.pause()
+            self.send(b"isready")
+            if any(x.startswith("bestmove") for x in self.engine.until("readyok")):
+                raise Failure("answered while pondering")
+            self.send(*self.rng.choice([[b"ponderhit"], [b"ponderhit"], [b"stop"], [b"ponderhit", b"stop"]]))
+            self.settle()
+
+    def several_lines(self):
+        """`MultiPV` shows different moves, the best first, and no more than there are."""
+        asked = self.rng.choice([2, 3, 256])
+        self.send(self.any_position(), b"setoption name MultiPV value %d" % asked, b"go depth 2")
+        got = self.engine.until("bestmove")
+        for depth in ("1", "2"):
+            shown = [x.split() for x in got if x.startswith(f"info depth {depth} ")]
+            # A forced mate in every line can end the search at depth 1.
+            if not shown and depth == "2":
+                continue
+            ranks = [int(x[x.index("multipv") + 1]) for x in shown]
+            firsts = {x[x.index("pv") + 1] for x in shown}
+            scores = [x[x.index("score") + 1 : x.index("score") + 3] for x in shown]
+            # Mates are worth more than any centipawns, the quicker the better.
+            worth = [int(n) if kind == "cp" else (1 if int(n) > 0 else -1) * (10**6 - abs(int(n))) for kind, n in scores]
+            want = min(asked, len(self.legal))
+            if ranks != list(range(1, want + 1)) or len(firsts) != want or worth != sorted(worth, reverse=True):
+                raise Failure(f"showed wrong lines for MultiPV {asked} in {self.fen}: {got}")
+        self.send(b"setoption name MultiPV value 1")
 
     def searchmoves(self):
         self.send(self.any_position())
@@ -382,7 +422,7 @@ class Scenario:
                 self.settle(BIG_HASH_TIMEOUT)
 
     CASES = [burst, change_right_after_stop, change_during_search, ready_during_search, finite, finite, endless,
-             searchmoves, options, garbage, handshakes, play_long_game]
+             searchmoves, options, garbage, handshakes, play_long_game, ponder, several_lines]
 
     def write_until_exit(self):
         """The engine notices a closed stdout only when it writes, and one write is not enough: on
@@ -425,6 +465,9 @@ class Scenario:
 
     def run(self):
         try:
+            # Half of the runs start with two threads. More would only slow a small machine down.
+            if self.rng.random() < 0.5:
+                self.send(b"setoption name Threads value 2")
             for _ in range(self.rng.randint(2, 5)):
                 self.rng.choice(self.CASES)(self)
                 self.settle()

@@ -1,0 +1,27 @@
+// Copyright (C) 2026 Faltiy
+// SPDX-License-Identifier: GPL-3.0-only
+
+namespace legal
+
+priv fn ask(question: str) -> str { answer(question.split(" ").filter { w => !w.is_empty() }) }
+
+test "legal lists the moves" {
+    assert ask("legal startpos moves e2e4").starts_with("legal Ongoing b - rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR a7a6 ")
+    assert ask("legal startpos").split(" ").len() == 5 + 20
+    assert ask("legal fen 7k/P7/8/8/8/8/8/K7 w - - 0 1").contains(" a7a8n")
+}
+
+test "legal says how a game ended" {
+    assert ask("legal startpos moves f2f3 e7e5 g2g4 d8h4").starts_with("legal Checkmate w check ")
+    assert ask("legal fen 7k/5Q2/6K1/8/8/8/8/8 b - - 0 1").starts_with("legal Stalemate b - ")
+    assert ask("legal fen 7k/8/6K1/8/8/8/8/8 b - - 0 1").starts_with("legal InsufficientMaterial ")
+    assert ask("legal fen 7k/8/6K1/8/8/8/8/R7 b - - 100 90").starts_with("legal FiftyMoves ")
+    let again = " g1f3 g8f6 f3g1 f6g8"
+    assert ask("legal startpos moves$again").starts_with("legal Ongoing ")
+    assert ask("legal startpos moves$again$again").starts_with("legal Repetition ")
+}
+
+test "legal refuses a bad move or FEN" {
+    assert ask("legal startpos moves e2e5").starts_with("illegal e2e5: ")
+    assert ask("legal fen nonsense").starts_with("illegal bad FEN: ")
+}

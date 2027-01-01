@@ -1,0 +1,88 @@
+// Copyright (C) 2026 Faltiy
+// SPDX-License-Identifier: GPL-3.0-only
+
+// Counts of what the search does, printed after `bench`. Off in every normal build: with `ENABLED`
+// false, the compiler leaves out each `if stats.ENABLED { .. }` and nothing is counted or printed.
+// `scripts/build_stats.blood` builds an engine with the counts on.
+
+namespace stats
+
+/// Keep this line as it is: `scripts/build_stats.blood` changes it in its own copy of the source.
+pub const ENABLED: bool = false
+
+/// What `search` counts. All of it is about `negamax`, except for `quiesce_nodes`.
+@derive(Eq, Show)
+pub struct Counts {
+    /// Cutoffs, and how many of them the first legal move caused.
+    pub cutoffs: u64 = 0
+    pub first_cutoffs: u64 = 0
+    /// Lookups in the transposition table by the kind of score found, and how many ended the search
+    /// of their position.
+    pub table_exact: u64 = 0
+    pub table_lower: u64 = 0
+    pub table_upper: u64 = 0
+    pub table_misses: u64 = 0
+    pub table_cutoffs: u64 = 0
+    /// Quiet moves put in the move lists, remembered or generated, and how many of them were played.
+    pub quiets_made: u64 = 0
+    pub quiets_played: u64 = 0
+    /// Positions of quiescence search.
+    pub quiesce_nodes: u64 = 0
+    /// Null move pruning: how often it was tried, and how often that ended the search of a position.
+    pub null_tries: u64 = 0
+    pub null_cutoffs: u64 = 0
+    /// Positions ended by reverse futility pruning and by razoring.
+    pub standing_cutoffs: u64 = 0
+    pub razor_cutoffs: u64 = 0
+    /// Moves skipped by futility pruning, by late move pruning, and for the material they lose.
+    pub futile_moves: u64 = 0
+    pub late_moves: u64 = 0
+    pub losing_moves: u64 = 0
+    /// Late move reductions: moves searched less deep, and how many were then searched again.
+    pub reduced: u64 = 0
+    pub researched: u64 = 0
+    /// Positions searched a ply deeper for a check, and a ply less deep for want of a move to try first.
+    pub check_extensions: u64 = 0
+    pub unguided: u64 = 0
+}
+
+/// The counts of a search of `nodes` positions as a table.
+pub fn Counts.to_text(c: Counts, nodes: u64) -> str {
+    let probes = c.table_exact + c.table_lower + c.table_upper + c.table_misses
+    let out = "\nSearch statistics\n"
+    push_row(mut out, "First move cutoffs", c.first_cutoffs, c.cutoffs, "cutoffs")
+    push_row(mut out, "Table hits, exact", c.table_exact, probes, "lookups")
+    push_row(mut out, "Table hits, lower bound", c.table_lower, probes, "lookups")
+    push_row(mut out, "Table hits, upper bound", c.table_upper, probes, "lookups")
+    push_row(mut out, "Table misses", c.table_misses, probes, "lookups")
+    push_row(mut out, "Table cutoffs", c.table_cutoffs, probes, "lookups")
+    push_row(mut out, "Quiet moves not played", c.quiets_made - c.quiets_played, c.quiets_made, "generated")
+    push_row(mut out, "Quiescence nodes", c.quiesce_nodes, nodes, "nodes")
+    push_row(mut out, "Null move cutoffs", c.null_cutoffs, c.null_tries, "tries")
+    push_row(mut out, "Reductions searched again", c.researched, c.reduced, "reduced moves")
+    push_count(mut out, "Reverse futility cutoffs", c.standing_cutoffs)
+    push_count(mut out, "Razoring cutoffs", c.razor_cutoffs)
+    push_count(mut out, "Futility pruned moves", c.futile_moves)
+    push_count(mut out, "Late pruned moves", c.late_moves)
+    push_count(mut out, "Losing moves pruned", c.losing_moves)
+    push_count(mut out, "Check extensions", c.check_extensions)
+    push_count(mut out, "Reductions without a hint", c.unguided)
+    out
+}
+
+priv const SPACE: std.text.Char = std.text.Char(32)
+
+priv fn push_count(mut out: str, name: str, count: u64) {
+    std.text.push_pad_end(mut out, name, 26, SPACE)
+    std.text.push_pad_start(mut out, "$count", 11, SPACE)
+    out.push("\n")
+}
+
+/// A count with its share of `total`. The share is 0 if there is no total.
+priv fn push_row(mut out: str, name: str, count: u64, total: u64, unit: str) {
+    std.text.push_pad_end(mut out, name, 26, SPACE)
+    std.text.push_pad_start(mut out, "$count", 11, SPACE)
+    let permille = count * 1000 / std.num.max(total, 1)
+    std.text.push_pad_start(mut out, "${permille / 10}.${permille % 10}%", 8, SPACE)
+    out.push(" of $total $unit\n")
+}

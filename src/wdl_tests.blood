@@ -1,0 +1,57 @@
+// Copyright (C) 2026 Faltiy
+// SPDX-License-Identifier: GPL-3.0-only
+
+namespace wdl
+
+/// Checks every score from `-most` to `most`, and returns how many steps broke a rule.
+priv fn broken(c: Curve, pieces: i32, most: i32) -> u64 {
+    let wrong: u64 = 0
+    let last = c.odds(-most, pieces)
+    for value in -most..most + 1 {
+        let o = c.odds(value, pieces)
+        let mirrored = c.odds(-value, pieces)
+        let draw_ok = if value <= 0 { o.draw >= last.draw } else { o.draw <= last.draw }
+        if o.win + o.draw + o.loss != 1000 || o.win < last.win || o.loss > last.loss || !draw_ok { wrong += 1 }
+        if mirrored.win != o.loss || mirrored.loss != o.win || mirrored.draw != o.draw { wrong += 1 }
+        last = o
+    }
+    wrong
+}
+
+test "odds add up to 1000 and never step back, for every score the search can give" {
+    for pieces in [0i32, 41, 78] { assert broken(OWN_GAMES, pieces, score.INF) == 0 }
+    for pieces in 0..104 { assert broken(OWN_GAMES, pieces.to_i32(), 800) == 0 }
+}
+
+test "the same holds for curves with few draws, many draws and sudden changes" {
+    for even in [0.0f64, 0.3, 7.0, 150.0, 2000.0] {
+        for width in [5.0f64, 33.3, 400.0, 2000.0] {
+            let c = Curve { even: [even; 4], width: [width; 4] }
+            assert broken(c, 40, 2500) == 0
+        }
+    }
+}
+
+test "a mate is certain, for both sides" {
+    for plies in [0u64, 1, 2, 128] {
+        assert OWN_GAMES.odds(-score.mated_at(plies), 30) == Odds { win: 1000, draw: 0, loss: 0 }
+        assert OWN_GAMES.odds(score.mated_at(plies), 30) == Odds { win: 0, draw: 0, loss: 1000 }
+    }
+}
+
+test "half of the games are won at the score the curve names" {
+    for i in 0..4 {
+        let (win, _, _) = OWN_GAMES.chances(std.f64.round(OWN_GAMES.even[i]).to_i32(), KNOTS[i])
+        assert win > 0.49 && win < 0.51
+    }
+}
+
+test "material counts the pieces of both sides" {
+    for (fen, want) in [
+        ("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1", 78i32),
+        ("4k3/8/8/8/8/8/8/4K3 w - - 0 1", 0),
+        ("q3k3/p7/8/8/8/8/8/RNB1K3 b - - 0 1", 21),
+    ] {
+        assert material(board.Board.from_fen(fen)?) == want
+    }
+}

@@ -20,8 +20,8 @@ concurrency:
 
 env:
   # Change both together. The digest is in SHA256SUMS.txt of the Blood release.
-  BLOOD_VERSION: 0.0.27
-  BLOOD_SHA256: cf8ed8424b7a6bf28425c3464ba9f4d4c005bd0a3c424a14df612ece0e28878a
+  BLOOD_VERSION: 0.0.28
+  BLOOD_SHA256: 6722f48ec0407017595c0539682077132385607710f1657e3766884a6483365b
 
 jobs:
   linux:
@@ -87,6 +87,21 @@ jobs:
           got=$(./bloodchess bench | sed -n 's/^Nodes searched *: //p')
           echo "bench: $got nodes, bench.txt says $(cat bench.txt)"
           test "$got" = "$(cat bench.txt)"
+      - name: Release build
+        run: |
+          blood run scripts/build_release.blood
+          cd target/release && sha256sum -c SHA256SUMS.txt
+      - name: Search statistics
+        run: |
+          if ./bloodchess bench | grep 'Search statistics'; then exit 1; fi  # only for the special build
+          blood run scripts/build_stats.blood -- stats
+          ./stats bench | tee stats.txt
+          grep -x "Nodes searched  : $(cat bench.txt)" stats.txt
+          grep '^First move cutoffs ' stats.txt
+      - name: Browser build
+        run: |
+          blood run scripts/build_web.blood -- board.html
+          test "$(wc -c < board.html)" -gt 1000000  # the engine is in it
       - name: Speed comparison script
         run: python3 scripts/speed.py ./bloodchess ./bloodchess --depth 3 --runs 2 --core 0
       - name: Shutdown test
@@ -102,6 +117,14 @@ jobs:
           test $code = 2  # four games decide nothing
           match --new-net made-up.bin
           test $code = 3  # not a net file, so there must be no match
+          match --new-option Hash=8 --old-option Hash=4
+          test $code = 2
+          match --new-option Nothing=1
+          test $code = 3  # no such option
+      - name: Tactical suite
+        run: |
+          ./bloodchess tactics ./bloodchess suites/lichess.epd --nodes 1000 | tee tactics.txt
+          grep '^Solved [1-9][0-9]* of 300 ' tactics.txt
       - name: Rating script
         run: |
           # The engine against itself, in both roles. Proves that the script works, nothing more.
@@ -123,6 +146,9 @@ jobs:
           cmp <(sort whole.jsonl) <(sort cut.jsonl)
           match --games 12 --save cut.jsonl --seed 2
           test $code = 3
+          code=0
+          python3 scripts/match.py ./missing ./bloodchess --nodes 200 --save missing.jsonl || code=$?
+          test $code = 3  # 1 would mean that the new build is rejected
           # Ctrl+C
           code=0
           timeout --preserve-status -s INT 5 python3 scripts/match.py ./bloodchess ./bloodchess --nodes 200 \

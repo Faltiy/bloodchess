@@ -1,0 +1,495 @@
+// Copyright (C) 2026 Faltiy
+// SPDX-License-Identifier: GPL-3.0-only
+
+// Reading one Syzygy file: `.rtbw` says who wins, `.rtbz` how far the next capture or pawn move is.
+//
+// Files come from the internet and may be cut short or changed. `Table.parse` checks the whole
+// layout, so that every later read but those of packed data stays inside the file. `Part.value`
+// checks those as it goes.
+//
+// The values are packed in blocks: pairs of values that occur often get a symbol, pairs of symbols
+// get another, and so on, and the symbols are written as a canonical Huffman code. The layout
+// follows `tbprobe.cpp` of Stockfish; see `THIRD_PARTY_NOTICES.md`.
+
+namespace syzygy
+
+priv const WDL_MAGIC: u32 = 0x5D23_E871
+priv const DTZ_MAGIC: u32 = 0xA50C_66D7
+
+// Flags of a part.
+/// The side to move that a DTZ table is for.
+priv const BLACK_TO_MOVE: u64 = 1
+priv const MAPPED: u64 = 2
+priv const WIN_IN_PLIES: u64 = 4
+priv const LOSS_IN_PLIES: u64 = 8
+priv const WIDE_MAP: u64 = 16
+priv const ONE_VALUE: u64 = 128
+
+@derive(Copy, Eq, Show)
+pub enum TableError {
+    WrongKind
+    TooShort
+    Damaged
+}
+
+pub fn TableError.to_text(e: TableError) -> str {
+    match e {
+        .WrongKind => "it is not a Syzygy table of this kind"
+        .TooShort => "it ends too early"
+        .Damaged => "it is damaged"
+    }
+}
+
+/// How many men of each kind, in 4 bits each: pawns, knights, bishops, rooks and queens of White,
+/// and then of Black.
+priv fn material(b: board.Board, flip: bool) -> u64 {
+    let key: u64 = 0
+    for color in [Color.White, Color.Black] {
+        let shift: u64 = if (color == Color.White) != flip { 0 } else { 20 }
+        for kind in 0..5 {
+            key |= b.pieces_of(color, PieceType.from_index(kind)).popcount() << (shift + kind * 4)
+        }
+    }
+    key
+}
+
+priv fn swap_sides(key: u64) -> u64 { key >> 20 | (key & 0xF_FFFF) << 20 }
+
+priv fn men_in(key: u64) -> u64 {
+    let n: u64 = 2
+    for i in 0..10 { n += key >> (i * 4) & 15 }
+    n
+}
+
+/// The material in a name such as `KQPvKR`, or `None` if it is not one.
+priv fn material_named(name: str) -> Option<u64> {
+    let key: u64 = 0
+    let side: u64 = 0
+    let kings: u64 = 0
+    if name.len() > MAX_MEN + 1 { return .None }
+    for i in 0..name.len() {
+        let kind: u64 = match name.byte(i) {
+            'K' => {
+                if kings != side { return .None }
+                kings += 1
+                continue
+            }
+            'v' => {
+                if side > 0 || kings != 1 { return .None }
+                side = 1
+                continue
+            }
+            'P' => 0
+            'N' => 1
+            'B' => 2
+            'R' => 3
+            'Q' => 4
+            _ => { return .None }
+        }
+        if kings != side + 1 { return .None }
+        key += 1 << (side * 20 + kind * 4)
+    }
+    if kings == 2 && side == 1 && key != 0 { .Some(key) } else { .None }
+}
+
+/// One of the separately packed parts of a table: for one side to move and one file of the leading pawn.
+pub struct Part {
+    /// The men in the order in which positions are numbered, as in `Men`.
+    men: [u64; 8]
+    groups: u64
+    /// How many men are numbered together, and what one step of that number is worth.
+    group_len: [u64; 8]
+    group_step: [u64; 8]
+    /// How many positions there are.
+    size: u64
+    flags: u64
+    /// The value of every position, if `ONE_VALUE` is set.
+    value: u64
+    block_bytes: u64
+    span: u64
+    blocks: u64
+    /// Entries of the sparse index, and block lengths, with the padding.
+    sparse: u64
+    lengths: u64
+    /// Where they begin in the file.
+    sparse_at: u64
+    lengths_at: u64
+    data_at: u64
+    /// The shortest code, and for each length from there on the first code, shifted to the top of 64 bits.
+    shortest: u64
+    first_codes: Vec<u64>
+    first_symbols: Vec<u64>
+    tree_at: u64
+    /// How many values each symbol stands for, less 1.
+    extra: Vec<u64>
+    /// Where the lists of real DTZ values begin: for wins, losses, cursed wins and blessed losses.
+    lists: [u64; 4]
+    list_len: [u64; 4]
+}
+
+pub struct Table {
+    priv data: std.bytes.Bytes
+    /// The material, and the same with colors swapped.
+    priv key: u64
+    priv swapped: u64
+    priv is_dtz: bool
+    priv has_pawns: bool
+    /// Pawns of the side that leads, and of the other one.
+    priv lead: u64
+    priv other: u64
+    /// Whether some kind of man occurs only once, besides the kings.
+    priv unique: bool
+    priv sides: u64
+    priv parts: Vec<Part>
+}
+
+/// Reads `bytes` bytes, lowest first, and moves on.
+priv fn take(data: [u8], mut at: u64, bytes: u64) -> u64 fails { TableError } {
+    if at > data.len() || data.len() - at < bytes { fail .TooShort }
+    let n: u64 = 0
+    for i in 0..bytes { n |= data[at + i].to_u64() << (i * 8) }
+    at += bytes
+    n
+}
+
+/// Passes over `count` things of `bytes` bytes. Returns where they begin.
+priv fn skip(data: [u8], mut at: u64, count: u64, bytes: u64) -> u64 fails { TableError } {
+    let start = at
+    // Before multiplying, which could overflow.
+    if at > data.len() || count > (data.len() - at) / bytes { fail .TooShort }
+    at += count * bytes
+    start
+}
+
+/// Checks the layout of a file for this material and prepares it for lookups.
+pub fn Table.parse(move data: std.bytes.Bytes, key: u64, is_dtz: bool) -> Table fails { TableError } {
+    let swapped = swap_sides(key)
+    let white = key & 15
+    let black = swapped & 15
+    let has_pawns = white + black > 0
+    let black_leads = white == 0 || black > 0 && black < white
+    let unique = false
+    for i in 0..10 { if key >> (i * 4) & 15 == 1 { unique = true } }
+    let t = Table {
+        data: std.bytes.Bytes.new(), key, swapped, is_dtz, has_pawns, unique
+        lead: if black_leads { black } else { white }
+        other: if black_leads { white } else { black }
+        sides: if is_dtz || key == swapped { 1 } else { 2 }
+        parts: []
+    }
+    let files: u64 = if has_pawns { 4 } else { 1 }
+    let bytes = data.view_of()
+    let at: u64 = 0
+    if take(bytes, mut at, 4)? != (if is_dtz { DTZ_MAGIC } else { WDL_MAGIC }).to_u64() { fail .WrongKind }
+    let layout = take(bytes, mut at, 1)?
+    if (layout & 2 != 0) != has_pawns || (layout & 1 != 0) != (key != swapped) { fail .Damaged }
+
+    for file in 0..files {
+        let first = take(bytes, mut at, 1)?
+        let second = if t.other > 0 { take(bytes, mut at, 1)? } else { 0xFF }
+        let orders: [u64; 8] = [0; 8]
+        for i in 0..men_in(key) { orders[i] = take(bytes, mut at, 1)? }
+        for side in 0..t.sides {
+            let shift = side * 4
+            let men: [u64; 8] = [0; 8]
+            for i in 0..men_in(key) { men[i] = orders[i] >> shift & 15 }
+            t.parts.push(group_men(t, men, first >> shift & 15, second >> shift & 15, file)?)
+        }
+    }
+    at += at & 1
+    for i in 0..t.parts.len() { read_code(bytes, mut at, mut t.parts[i])? }
+    if is_dtz {
+        for i in 0..t.parts.len() { read_lists(bytes, mut at, mut t.parts[i])? }
+        at += at & 1
+    }
+    for i in 0..t.parts.len() { t.parts[i].sparse_at = skip(bytes, mut at, t.parts[i].sparse, 6)? }
+    for i in 0..t.parts.len() { t.parts[i].lengths_at = skip(bytes, mut at, t.parts[i].lengths, 2)? }
+    for i in 0..t.parts.len() {
+        if t.parts[i].flags & ONE_VALUE != 0 { continue }
+        at = (at + 63) & ~63u64
+        t.parts[i].data_at = skip(bytes, mut at, t.parts[i].blocks, t.parts[i].block_bytes)?
+    }
+    t.data = move data
+    t
+}
+
+/// Splits the men into groups that are numbered together. `first` and `second` say after how many
+/// other groups the leading one comes, and the pawns of the other side.
+priv fn group_men(t: Table, men: [u64; 8], first: u64, second: u64, file: u64) -> Part fails { TableError } {
+    let count = men_in(t.key)
+    let p = Part {
+        men, groups: 1, group_len: [0; 8], group_step: [0; 8], size: 0, flags: 0, value: 0, block_bytes: 0, span: 1
+        blocks: 0, sparse: 0, lengths: 0, sparse_at: 0, lengths_at: 0, data_at: 0, shortest: 0, first_codes: []
+        first_symbols: [], tree_at: 0, extra: [], lists: [0; 4], list_len: [0; 4]
+    }
+    // They must be the men in the file's name.
+    let found: u64 = 0
+    let kings: u64 = 0
+    for i in 0..count {
+        let kind = men[i] & 7
+        if kind == 0 || kind > 6 { fail .Damaged }
+        if kind == 6 { kings += 1 << (men[i] >> 3) } else { found += 1 << ((men[i] >> 3) * 20 + (kind - 1) * 4) }
+    }
+    if found != t.key || kings != 3 { fail .Damaged }
+
+    let together: u64 = if t.has_pawns { 1 } else if t.unique { 3 } else { 2 }
+    p.group_len[0] = 1
+    for i in 1..count {
+        if i < together || men[i] == men[i - 1] {
+            p.group_len[p.groups - 1] += 1
+        } else {
+            p.groups += 1
+            p.group_len[p.groups - 1] = 1
+        }
+    }
+    // Pawns go first: those of the leading side, then the others.
+    if t.has_pawns && (men[0] & 7 != 1 || p.group_len[0] != t.lead) { fail .Damaged }
+    if t.other > 0 && (men[t.lead] & 7 != 1 || p.group_len[1] != t.other) { fail .Damaged }
+    if !t.has_pawns && p.group_len[0] != together { fail .Damaged }
+
+    let next: u64 = if t.other > 0 { 2 } else { 1 }
+    let free = 64 - p.group_len[0] - t.other
+    let size: u64 = 1
+    for k in 0..16 {
+        if k == first {
+            p.group_step[0] = size
+            size *= if t.has_pawns { LEAD_PAWNS.size[t.lead][file] } else if t.unique { LEADING_THREE } else { LEADING_KINGS }
+        } else if t.other > 0 && k == second {
+            p.group_step[1] = size
+            size *= CHOOSE[t.other][48 - t.lead]
+        } else if next < p.groups {
+            p.group_step[next] = size
+            size *= CHOOSE[p.group_len[next]][free]
+            free -= p.group_len[next]
+            next += 1
+        }
+    }
+    for g in 0..p.groups { if p.group_step[g] == 0 { fail .Damaged } }
+    p.size = size
+    p
+}
+
+/// Reads the sizes of a part and its code.
+@overflow(wrap)
+priv fn read_code(data: [u8], mut at: u64, mut p: Part) fails { TableError } {
+    p.flags = take(data, mut at, 1)?
+    if p.flags & ONE_VALUE != 0 {
+        p.value = take(data, mut at, 1)?
+        return
+    }
+    let block_log = take(data, mut at, 1)?
+    let span_log = take(data, mut at, 1)?
+    // A block begins with 8 bytes that are read at once.
+    if block_log < 3 || block_log > 20 || span_log > 30 { fail .Damaged }
+    p.block_bytes = 1 << block_log
+    p.span = 1 << span_log
+    p.sparse = (p.size + p.span - 1) >> span_log
+    let padding = take(data, mut at, 1)?
+    p.blocks = take(data, mut at, 4)?
+    p.lengths = p.blocks + padding
+    let longest = take(data, mut at, 1)?
+    p.shortest = take(data, mut at, 1)?
+    if p.blocks == 0 || p.shortest == 0 || longest < p.shortest || longest > 32 { fail .Damaged }
+    let codes = longest - p.shortest + 1
+    for _ in 0..codes {
+        p.first_symbols.push(take(data, mut at, 2)?)
+        p.first_codes.push(0)
+    }
+    // Longer codes have lower values, so the first code of a length follows from the next length's.
+    for i in 1..codes {
+        let n = codes - 1 - i
+        p.first_codes[n] = (p.first_codes[n + 1] + p.first_symbols[n] - p.first_symbols[n + 1]) >> 1
+    }
+    for i in 0..codes { p.first_codes[i] = p.first_codes[i] << (64 - i - p.shortest) }
+    let symbols = take(data, mut at, 2)?
+    p.tree_at = skip(data, mut at, symbols, 3)?
+    at += symbols & 1
+    measure_symbols(data, mut p, symbols)?
+}
+
+/// The two symbols that a symbol stands for. The second is `NO_PAIR` if the first is a value.
+priv fn pair_of(data: [u8], tree_at: u64, symbol: u64) -> (u64, u64) {
+    let n = std.bytes.load_u24_le(data, tree_at + symbol * 3).to_u64()
+    (n & 0xFFF, n >> 12)
+}
+
+priv const NO_PAIR: u64 = 0xFFF
+
+/// Fills `extra`. A symbol may only stand for symbols that end in values: a circle would never end.
+priv fn measure_symbols(data: [u8], mut p: Part, symbols: u64) fails { TableError } {
+    let unknown: u64 = 1 << 32
+    p.extra = Vec.filled(symbols, unknown)
+    let left = symbols
+    // Each round settles at least one symbol, or the rest go in circles. Real files take a few rounds.
+    while left > 0 {
+        let before = left
+        for i in 0..symbols {
+            if p.extra[i] != unknown { continue }
+            let (a, b) = pair_of(data, p.tree_at, i)
+            if b == NO_PAIR {
+                p.extra[i] = 0
+                left -= 1
+                continue
+            }
+            if a >= symbols || b >= symbols { fail .Damaged }
+            if p.extra[a] == unknown || p.extra[b] == unknown { continue }
+            p.extra[i] = p.extra[a] + p.extra[b] + 1
+            // A block holds at most 65,536 values.
+            if p.extra[i] > 0xFFFF { fail .Damaged }
+            left -= 1
+        }
+        if left == before { fail .Damaged }
+    }
+}
+
+/// Finds the lists of real values, which a DTZ table may have to keep its own numbers small.
+priv fn read_lists(data: [u8], mut at: u64, mut p: Part) fails { TableError } {
+    if p.flags & MAPPED == 0 { return }
+    let width: u64 = if p.flags & WIDE_MAP != 0 { 2 } else { 1 }
+    if width == 2 { at += at & 1 }
+    for i in 0..4 {
+        p.list_len[i] = take(data, mut at, width)?
+        p.lists[i] = skip(data, mut at, p.list_len[i], width)?
+    }
+}
+
+/// The stored value of position `n`, or `None` if the file is damaged.
+pub fn Part.value(p: Part, data: [u8], n: u64) -> Option<u64> {
+    if p.flags & ONE_VALUE != 0 { return .Some(p.value) }
+    if n >= p.size { return .None }
+    // The sparse index knows the block and place of every `span`th position, counted from half a span.
+    let entry = p.sparse_at + n / p.span * 6
+    let block = std.bytes.load_u32_le(data, entry).to_u64()
+    let place = std.bytes.load_u16_le(data, entry + 4).to_i64() + (n % p.span).to_i64() - (p.span / 2).to_i64()
+    if block >= p.lengths { return .None }
+    while place < 0 {
+        if block == 0 { return .None }
+        block -= 1
+        place += p.block_len(data, block)
+    }
+    while place >= p.block_len(data, block) {
+        place -= p.block_len(data, block)
+        block += 1
+        if block >= p.lengths { return .None }
+    }
+    if block >= p.blocks { return .None }
+    p.unpack(data, p.data_at + block * p.block_bytes, place.to_u64())
+}
+
+priv fn Part.block_len(p: Part, data: [u8], block: u64) -> i64 {
+    std.bytes.load_u16_le(data, p.lengths_at + block * 2).to_i64() + 1
+}
+
+/// The value at `place` in the block that begins at `start`.
+priv fn Part.unpack(p: Part, data: [u8], start: u64, offset: u64) -> Option<u64> {
+    let place = offset
+    let at = start + 8
+    let end = start + p.block_bytes
+    let bits = std.bytes.load_u64_be(data, start)
+    let have: u64 = 64
+    let symbol: u64 = 0
+    loop {
+        let i: u64 = 0
+        while bits < p.first_codes[i] {
+            i += 1
+            if i >= p.first_codes.len() { return .None }
+        }
+        let len = i + p.shortest
+        symbol = ((bits - p.first_codes[i]) >> (64 - len)) + p.first_symbols[i]
+        if symbol >= p.extra.len() { return .None }
+        if place <= p.extra[symbol] { break }
+        place -= p.extra[symbol] + 1
+        bits = bits << len
+        // Only after the real end of a block, where nothing should be looked up.
+        if have < len { return .None }
+        have -= len
+        if have <= 32 && at + 4 <= end {
+            bits |= std.bytes.load_u32_be(data, at).to_u64() << (32 - have)
+            have += 32
+            at += 4
+        }
+    }
+    loop {
+        let (a, b) = pair_of(data, p.tree_at, symbol)
+        if b == NO_PAIR { return .Some(a) }
+        if place <= p.extra[a] {
+            symbol = a
+        } else {
+            place -= p.extra[a] + 1
+            symbol = b
+        }
+    }
+}
+
+@derive(Copy, Eq, Show)
+pub enum Reading {
+    Value(i32)
+    /// A DTZ table that only has the other side to move.
+    OtherSide
+    Broken
+}
+
+/// What the table says about the position, for the side to move. WDL tables hold -2 to 2, but where
+/// a capture is best the value may be too low. DTZ tables need `wdl`, which must not be 0.
+pub fn Table.look_up(t: Table, b: board.Board, wdl: i32) -> Reading {
+    // Turn the board so that the sides are those in the file's name.
+    let black = b.side == Color.Black
+    let turned = if t.key == t.swapped { black } else { material(b, false) != t.key }
+    let side: u64 = if black != turned { 1 } else { 0 }
+    let turn: u64 = if turned { 56 } else { 0 }
+    let m = Men { squares: [0; 8], men: [0; 8], count: 0 }
+    let left = b.occupied
+    let file: u64 = 0
+    if t.has_pawns {
+        let color = (t.parts[0].men[0] >> 3 != 0) != turned
+        let pawns = b.pieces_of(if color { Color.Black } else { Color.White }, PieceType.Pawn)
+        left ^= pawns
+        let top: u64 = 0
+        while pawns != 0 {
+            m.squares[m.count] = pawns.trailing_zeros() ^ turn
+            m.men[m.count] = t.parts[0].men[0]
+            if PAWN_ORDER[m.squares[m.count]] > PAWN_ORDER[m.squares[top]] { top = m.count }
+            m.count += 1
+            pawns = std.u64.clear_lowest(pawns)
+        }
+        let s = m.squares[0]
+        m.squares[0] = m.squares[top]
+        m.squares[top] = s
+        file = std.num.min(m.squares[0] & 7, 7 - (m.squares[0] & 7))
+    }
+    while left != 0 {
+        let s = bitboard.pop_lsb(mut left)
+        let p = b.piece_at(s)
+        m.squares[m.count] = s.index() ^ turn
+        m.men[m.count] = p.kind().index() + 1 + (if (p.color() == Color.Black) != turned { 8 } else { 0 })
+        m.count += 1
+    }
+    let at = if t.is_dtz { file } else { file * t.sides + side }
+    if t.is_dtz && side != t.parts[at].flags & BLACK_TO_MOVE && (t.key != t.swapped || t.has_pawns) { return .OtherSide }
+    let n = position_number(t.parts[at], mut m, if t.has_pawns { t.lead } else { 0 }, t.unique, t.other > 0)
+    let data = t.data.view_of()
+    let .Some(v) = t.parts[at].value(data, n) else { return .Broken }
+    if t.is_dtz { return t.parts[at].distance(data, v, wdl) }
+    if v > 4 { .Broken } else { .Value(v.to_i32() - 2) }
+}
+
+/// Plies to the next capture or pawn move, at least 1, from the `stored` value.
+priv fn Part.distance(p: Part, data: [u8], stored: u64, wdl: i32) -> Reading {
+    let v = stored
+    let list: u64 = match wdl {
+        2 => 0
+        -2 => 1
+        1 => 2
+        _ => 3
+    }
+    if p.flags & MAPPED != 0 {
+        if v >= p.list_len[list] { return .Broken }
+        v = if p.flags & WIDE_MAP != 0 {
+            std.bytes.load_u16_le(data, p.lists[list] + v * 2).to_u64()
+        } else {
+            data[p.lists[list] + v].to_u64()
+        }
+    }
+    let in_plies = wdl == 2 && p.flags & WIN_IN_PLIES != 0 || wdl == -2 && p.flags & LOSS_IN_PLIES != 0
+    .Value((if in_plies { v } else { v * 2 }).to_i32() + 1)
+}

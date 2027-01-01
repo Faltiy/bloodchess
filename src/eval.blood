@@ -3,8 +3,9 @@
 
 // Static evaluation: material, a bonus for where each piece stands, mobility, pawns and rook files,
 // each with one value for the middlegame and one for the endgame, and how far the kings are from
-// passed pawns in the endgame. Material and bonuses are Ronald
-// Friederich's PeSTO tables, https://www.chessprogramming.org/PeSTO%27s_Evaluation_Function.
+// passed pawns in the endgame. Against a bare king, also how near it is to being mated. Next to
+// nothing is left of the score in a blocked position, see `blocked.blood`. Material
+// and bonuses are Ronald Friederich's PeSTO tables, https://www.chessprogramming.org/PeSTO%27s_Evaluation_Function.
 //
 // Every term here must pass the rules in section 4.5 of docs/writeup.md.
 
@@ -12,13 +13,13 @@ namespace eval
 
 /// Rounded centipawns for comparing pieces, as in ordering captures. Indexed by `PieceType.index`.
 /// The king has no price: it is never captured. `evaluate` uses its own values.
-pub const VALUES: [i32; 6] = [100, 320, 330, 500, 900, 0]
+pub const VALUES: [i32; 6] = params.DEFAULT.eval.prices
 
-priv const MG_VALUES: [i32; 6] = [82, 337, 365, 477, 1025, 0]
-priv const EG_VALUES: [i32; 6] = [94, 281, 297, 512, 936, 0]
+priv const MG_VALUES: [i32; 6] = params.DEFAULT.eval.mg_values
+priv const EG_VALUES: [i32; 6] = params.DEFAULT.eval.eg_values
 
 /// For having the move, which is nearly always worth something.
-priv const TEMPO: i32 = 10
+priv const TEMPO: i32 = params.DEFAULT.eval.tempo
 
 /// What each piece adds to the phase, which says how much of the middlegame is left: `MAX_PHASE`
 /// with all pieces on the board, 0 with only kings and pawns. Indexed by `Piece.index`.
@@ -172,12 +173,12 @@ pub const EG_SCORES: [[i32; 64]; 12] = score_table(EG_VALUES, EG_BONUS)
 // Mobility: centipawns for each square a piece can safely go to, above or below a usual number.
 // The piece tables already price a normal position, so a normal number must add nothing. The
 // weights are those of Fabien Letouzey's Fruit 2.1. Indexed by `PieceType.index`.
-priv const USUAL_MOVES: [i32; 6] = [0, 4, 6, 7, 13, 0]
-priv const MG_MOBILITY: [i32; 6] = [0, 4, 5, 2, 1, 0]
-priv const EG_MOBILITY: [i32; 6] = [0, 4, 5, 4, 2, 0]
+priv const USUAL_MOVES: [i32; 6] = params.DEFAULT.eval.usual_moves
+priv const MG_MOBILITY: [i32; 6] = params.DEFAULT.eval.mg_mobility
+priv const EG_MOBILITY: [i32; 6] = params.DEFAULT.eval.eg_mobility
 
 /// The most that mobility may count for. `evaluate_within` relies on this limit.
-priv const MAX_MOBILITY: i32 = 100
+priv const MAX_MOBILITY: i32 = params.DEFAULT.eval.max_mobility
 
 /// The squares a color's pawns attack.
 priv fn pawn_attacks(b: board.Board, color: Color) -> u64 {
@@ -224,8 +225,8 @@ priv fn taper(mg: i32, eg: i32, phase: i32) -> i32 {
 // Centipawns for a passed pawn, by how many ranks it is from its own back rank. The piece tables
 // already pay every pawn for advancing, so this is only what it gains from having a free path.
 // Halved while a piece of either color stands right in front of it.
-priv const MG_PASSED: [i32; 8] = [0, 0, 5, 10, 20, 35, 50, 0]
-priv const EG_PASSED: [i32; 8] = [0, 10, 15, 25, 45, 70, 100, 0]
+priv const MG_PASSED: [i32; 8] = params.DEFAULT.eval.mg_passed
+priv const EG_PASSED: [i32; 8] = params.DEFAULT.eval.eg_passed
 
 /// Every square of `bb` and all those below it.
 priv fn fill_south(bb: u64) -> u64 {
@@ -273,8 +274,8 @@ priv fn passed_score(b: board.Board, color: Color, passed: u64) -> (i32, i32) {
 }
 
 /// Centipawns lost for each isolated pawn.
-priv const MG_ISOLATED: i32 = 8
-priv const EG_ISOLATED: i32 = 12
+priv const MG_ISOLATED: i32 = params.DEFAULT.eval.mg_isolated
+priv const EG_ISOLATED: i32 = params.DEFAULT.eval.eg_isolated
 
 /// The pawns of a color with no pawn of the same color on a file beside them, which only pieces
 /// can defend.
@@ -290,10 +291,10 @@ priv fn isolated_balance(b: board.Board) -> i32 {
 }
 
 /// Centipawns for each rook on a file with no pawns, and on one with enemy pawns only.
-priv const MG_OPEN: i32 = 20
-priv const EG_OPEN: i32 = 10
-priv const MG_HALF_OPEN: i32 = 10
-priv const EG_HALF_OPEN: i32 = 8
+priv const MG_OPEN: i32 = params.DEFAULT.eval.mg_open
+priv const EG_OPEN: i32 = params.DEFAULT.eval.eg_open
+priv const MG_HALF_OPEN: i32 = params.DEFAULT.eval.mg_half_open
+priv const EG_HALF_OPEN: i32 = params.DEFAULT.eval.eg_half_open
 
 /// How many of a color's rooks are on open files, and how many on half-open ones.
 priv fn rook_files(b: board.Board, color: Color) -> (i32, i32) {
@@ -305,14 +306,17 @@ priv fn rook_files(b: board.Board, color: Color) -> (i32, i32) {
 
 /// How much the distance of the kings to a passed pawn counts, by how many ranks the pawn is from
 /// its own back rank. Far from promoting, it is no concern of the kings yet.
-priv const KING_RACE: [i32; 8] = [0, 0, 0, 1, 3, 6, 9, 0]
+priv const KING_RACE: [i32; 8] = params.DEFAULT.eval.king_race
+priv const RACE_THEIRS: i32 = params.DEFAULT.eval.race_theirs
+priv const RACE_OURS: i32 = params.DEFAULT.eval.race_ours
+priv const RACE_STEPS: i32 = params.DEFAULT.eval.race_steps
 
-/// How many moves a king needs from one square to the other on an empty board, but at most 5:
-/// further away makes no difference.
+/// How many moves a king needs from one square to the other on an empty board, but at most
+/// `RACE_STEPS`: further away makes no difference.
 priv fn king_steps(a: Square, b: Square) -> i32 {
     let files = (a.file().to_i32() - b.file().to_i32()).abs()
     let ranks = (a.rank().to_i32() - b.rank().to_i32()).abs()
-    std.num.min(std.num.max(files, ranks), 5)
+    std.num.min(std.num.max(files, ranks), RACE_STEPS)
 }
 
 /// The endgame bonus for passed pawns whose next square is near their own king and far from the
@@ -328,9 +332,50 @@ priv fn king_race(b: board.Board, color: Color, passed: u64) -> i32 {
         let next = Square.new(s.file(), if color == Color.White { s.rank() + 1 } else { s.rank() - 1 })
         let ours = king_steps(b.king_square(color), next)
         let theirs = king_steps(b.king_square(color.flip()), next)
-        eg += (5 * theirs - 2 * ours) * KING_RACE[rank] / 2
+        eg += (RACE_THEIRS * theirs - RACE_OURS * ours) * KING_RACE[rank] / 2
     }
     eg
+}
+
+/// What driving a bare king to where it can be mated counts.
+priv const MATE_EDGE: i32 = params.DEFAULT.eval.mate_edge
+priv const MATE_CORNER: i32 = params.DEFAULT.eval.mate_corner
+priv const MATE_CLOSE: i32 = params.DEFAULT.eval.mate_close
+priv const NET_MATE_BONUS: i32 = params.DEFAULT.eval.net_mate_bonus
+
+/// For White, and negative if Black is winning: how far a bare king has been driven towards a place
+/// where it can be mated. 0 if neither king is bare or the pieces cannot force mate. Otherwise the
+/// winning side never gets less than 0, so that taking the last piece always pays.
+priv fn mating_drive(b: board.Board) -> i32 {
+    if b.color_mask(Color.Black).clear_lowest() == 0 { return drive_by(b, Color.White) ?? 0 }
+    if b.color_mask(Color.White).clear_lowest() == 0 { return -(drive_by(b, Color.Black) ?? 0) }
+    0
+}
+
+/// `mating_drive` for `strong`, when the other side has only its king, or `None` if it cannot
+/// force mate.
+priv fn drive_by(b: board.Board, strong: Color) -> Option<i32> {
+    let bishops = b.pieces_of(strong, PieceType.Bishop)
+    let dark = bishops & bitboard.DARK_SQUARES != 0
+    let light = bishops & bitboard.LIGHT_SQUARES != 0
+    let king = b.king_square(strong.flip())
+    let ours = b.king_square(strong)
+    let file = king.file().to_i32()
+    let rank = king.rank().to_i32()
+    let heavy = b.pieces_of(strong, PieceType.Rook) | b.pieces_of(strong, PieceType.Queen)
+    let driven = if heavy != 0 || dark && light {
+        // 0 on the four squares in the center and 6 in a corner.
+        let from_center = std.num.max(3 - file, file - 4) + std.num.max(3 - rank, rank - 4)
+        MATE_EDGE * from_center
+    } else if bishops != 0 && b.pieces_of(strong, PieceType.Knight) != 0 {
+        // 7 in the corners of the bishop's color, a1 and h8 if it is dark, and 0 in the others.
+        MATE_CORNER * (7 - rank - (if dark { file } else { 7 - file })).abs()
+    } else {
+        return .None
+    }
+    let files = (file - ours.file().to_i32()).abs()
+    let ranks = (rank - ours.rank().to_i32()).abs()
+    .Some(driven + MATE_CLOSE * (7 - std.num.max(files, ranks)))
 }
 
 /// The score without mobility, from the side to move's point of view, and the phase.
@@ -351,15 +396,32 @@ priv fn piece_score(b: board.Board) -> (i32, i32) {
     mg += MG_ISOLATED * isolated + MG_OPEN * open + MG_HALF_OPEN * half_open
     eg += EG_ISOLATED * isolated + EG_OPEN * open + EG_HALF_OPEN * half_open
     eg += king_race(b, Color.White, white_passed) - king_race(b, Color.Black, black_passed)
-    let white = taper(mg, eg, b.phase)
-    (TEMPO + (if b.side == Color.White { white } else { -white }), b.phase)
+    let white = taper(mg, eg, b.phase) + mating_drive(b)
+    (unless_blocked(b, TEMPO + (if b.side == Color.White { white } else { -white })), b.phase)
 }
 
-/// How much better the side to move's mobility is, never more than `MAX_MOBILITY` either way.
+/// How much better the side to move's mobility is, never more than `MAX_MOBILITY` either way. In a
+/// blocked position, room to move is worth nothing.
 priv fn mobility_score(b: board.Board, phase: i32) -> i32 {
+    if is_blocked(b) { return 0 }
     let (our_mg, our_eg) = mobility(b, b.side)
     let (their_mg, their_eg) = mobility(b, b.side.flip())
     std.num.clamp(taper(our_mg - their_mg, our_eg - their_eg, phase), -MAX_MOBILITY, MAX_MOBILITY)
+}
+
+/// The raw score to use in place of a net's when a bare king can be mated, or `None` in any other
+/// position. A net may have seen few such endings in training, and its noise can hide `mating_drive`.
+pub fn bare_king_score(b: board.Board) -> Option<i32> {
+    let strong = if b.color_mask(Color.Black).clear_lowest() == 0 {
+        Color.White
+    } else if b.color_mask(Color.White).clear_lowest() == 0 {
+        Color.Black
+    } else {
+        return .None
+    }
+    if drive_by(b, strong).is_none() { return .None }
+    let (pieces, phase) = piece_score(b)
+    .Some(pieces + mobility_score(b, phase) + (if b.side == strong { NET_MATE_BONUS } else { -NET_MATE_BONUS }))
 }
 
 /// Turns the raw score of the pieces into the one the search uses. Everything that changes a
@@ -368,7 +430,7 @@ priv fn mobility_score(b: board.Board, phase: i32) -> i32 {
 ///
 /// A higher raw score must never give a lower result, because `evaluate_within` adjusts bounds.
 /// If the 50-move clock is ever used here, stop it at 100: FENs may claim far more.
-pub fn adjust(raw: i32) -> i32 { std.num.clamp(raw, -score.MATE_BOUND, score.MATE_BOUND) }
+pub fn adjust(raw: i32) -> i32 { std.num.clamp(raw, -score.PROVEN_BOUND, score.PROVEN_BOUND) }
 
 /// Centipawns from the side to move's point of view: positive means it stands better. Never a
 /// mate score.

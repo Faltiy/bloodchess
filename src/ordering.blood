@@ -9,20 +9,19 @@
 
 namespace ordering
 
-priv const HINT: i32 = 1 << 30
+pub const HINT: i32 = 1 << 30
 priv const TACTICAL: i32 = 1 << 24
-priv const KILLER: i32 = 1 << 20
-priv const COUNTER: i32 = 1 << 19
+pub const KILLER: i32 = 1 << 20
+pub const COUNTER: i32 = 1 << 19
 priv const LOSING: i32 = -(1 << 19)
 priv const UNDERPROMOTION: i32 = -(1 << 20)
 
 /// History scores stay within this distance of zero, so they never reach another group.
-priv const MAX_HISTORY: i32 = 16_384
-priv const MAX_BONUS: i32 = 1_600
+priv const MAX_HISTORY: i32 = params.DEFAULT.history_max
 
 /// How much one point of victim or attacker counts against the history of captures. A capture that
 /// did well passes one that did badly and takes the next better piece, and sometimes more.
-priv const EXCHANGE: i32 = 256
+priv const EXCHANGE: i32 = params.DEFAULT.exchange
 
 /// Keeps the worst capture with the worst history in the group of captures. See `is_unproven`.
 priv const ROOM: i32 = 2 * MAX_HISTORY
@@ -35,6 +34,8 @@ pub struct Ordering {
     priv history: Vec<i32>
     /// How well taking a kind of piece on a square with a piece has done.
     priv captures: Vec<i32>
+    /// Set by `Searcher.set_params`.
+    pub params: params.TuneParams
 }
 
 pub fn Ordering.new() -> Ordering {
@@ -42,6 +43,7 @@ pub fn Ordering.new() -> Ordering {
         counters: Vec.filled(12 * 64, MOVE_NONE)
         history: Vec.filled(2 * 64 * 64, 0)
         captures: Vec.filled(12 * 64 * 6, 0)
+        params: params.DEFAULT
     }
 }
 
@@ -54,8 +56,9 @@ pub fn Ordering.clear(mut o: Ordering) {
 
 /// Call once per search. History still helps, but should give way to what the new search finds.
 pub fn Ordering.new_search(mut o: Ordering) {
-    for i in 0..o.history.len() { o.history[i] = o.history[i] / 2 }
-    for i in 0..o.captures.len() { o.captures[i] = o.captures[i] / 2 }
+    let part = params.live(o.params).history_decay
+    for i in 0..o.history.len() { o.history[i] = o.history[i] / part }
+    for i in 0..o.captures.len() { o.captures[i] = o.captures[i] / part }
 }
 
 priv fn history_slot(us: Color, m: Move) -> u64 {
@@ -84,15 +87,17 @@ pub fn Ordering.counter(o: Ordering, b: board.Board, last: Move) -> Move {
 }
 
 /// Rates every move of a position: the higher, the earlier it should be tried. `killers` comes
-/// from `stack.Frame`, and `counter` from `Ordering.counter`.
-pub fn Ordering.rate_all(o: Ordering, b: board.Board, moves: MoveList, killers: [Move; 2], hint: Move, counter: Move, mut out: MoveScores) {
+/// from `stack.Frame`, and `counter` from `Ordering.counter`. Without `view`, the compiler copies the
+/// whole list at each call, because the caller lends `out` from the same `Searcher`.
+pub fn Ordering.rate_all(o: Ordering, b: board.Board, moves: view MoveList, killers: [Move; 2], hint: Move, counter: Move, mut out: MoveScores) {
     let first = killers[0]
     let second = killers[1]
     for i in 0..moves.len() { out.set(i, o.rate(b, moves.at(i), first, second, hint, counter)) }
 }
 
+/// Rates one move, as `rate_all` does.
 @inline
-priv fn Ordering.rate(o: Ordering, b: board.Board, m: Move, first: Move, second: Move, hint: Move, counter: Move) -> i32 {
+pub fn Ordering.rate(o: Ordering, b: board.Board, m: Move, first: Move, second: Move, hint: Move, counter: Move) -> i32 {
     if m == hint { return HINT }
     if m.is_promotion() && m.promotion_kind() != PieceType.Queen { return UNDERPROMOTION }
     if !m.is_quiet() {
@@ -123,20 +128,22 @@ pub fn is_refutation(rating: i32) -> bool { rating >= COUNTER && rating < TACTIC
 pub fn demoted(rating: i32) -> i32 { rating - TACTICAL + LOSING }
 
 /// Learns from the move `tried[n]` causing a cutoff `depth` plies deep. The captures before it,
-/// searched or skipped, were no use, so they lose what it gains, and so do the quiet moves if it is
+/// searched or skipped, were no use, so they lose about what it gains, and so do the quiet moves if it is
 /// quiet itself.
 pub fn Ordering.learn(mut o: Ordering, b: board.Board, tried: MoveList, n: u64, depth: u64, last: Move) {
     let m = tried.at(n)
-    let bonus = std.num.min(16 * (depth * depth).to_i32(), MAX_BONUS)
+    let square = (depth * depth).to_i32()
+    let bonus = std.num.min(params.live(o.params).bonus_scale * square, params.live(o.params).bonus_max)
+    let malus = std.num.min(params.live(o.params).malus_scale * square, params.live(o.params).malus_max)
     if m.is_capture() { adjust(mut o.captures, capture_slot(b, m), bonus) }
     for i in 0..n {
-        if tried.at(i).is_capture() { adjust(mut o.captures, capture_slot(b, tried.at(i)), -bonus) }
+        if tried.at(i).is_capture() { adjust(mut o.captures, capture_slot(b, tried.at(i)), -malus) }
     }
     if !m.is_quiet() { return }
     if counter_slot(b, last) is .Some(i) { o.counters[i] = m }
     adjust(mut o.history, history_slot(b.side, m), bonus)
     for i in 0..n {
-        if tried.at(i).is_quiet() { adjust(mut o.history, history_slot(b.side, tried.at(i)), -bonus) }
+        if tried.at(i).is_quiet() { adjust(mut o.history, history_slot(b.side, tried.at(i)), -malus) }
     }
 }
 

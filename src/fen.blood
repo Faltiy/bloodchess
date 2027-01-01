@@ -84,6 +84,7 @@ pub fn Board.from_fen(fen: str) -> Board fails { FenError } {
     if b.in_check(b.side.flip()) { fail .KingCapturable }
 
     b.hash = b.compute_hash()
+    b.threats = b.find_threats(b.side)
     b
 }
 

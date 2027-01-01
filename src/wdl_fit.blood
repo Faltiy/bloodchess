@@ -1,0 +1,257 @@
+// Copyright (C) 2026 Faltiy
+// SPDX-License-Identifier: GPL-3.0-only
+
+// The `fit-wdl` command: fits the curve of `wdl.blood` to training games, and measures on games it
+// was not fitted to how far its chances are from what happened.
+
+namespace wdl_fit
+
+priv struct Sample {
+    /// For White, as is `result`.
+    value: i32
+    pieces: i32
+    /// 0 if White lost, 1 for a draw and 2 if White won.
+    result: u64
+}
+
+/// The positions of the games on one side of the split.
+pub struct Part {
+    pub games: u64
+    priv samples: Vec<Sample>
+}
+
+pub fn Part.new() -> Part { Part { games: 0, samples: [] } }
+
+pub fn Part.len(p: Part) -> u64 { p.samples.len() }
+
+/// Adds the positions of one game, all but those with a mate score, whose odds are not fitted.
+pub fn Part.add(mut p: Part, g: viriformat.Game) {
+    let result: u64 = match g.outcome {
+        .BlackWins => 0
+        .Draw => 1
+        .WhiteWins => 2
+    }
+    p.games += 1
+    let b = g.start.clone()
+    for s in g.steps {
+        let value = s.score.to_i32()
+        if !score.is_mate(value) { p.samples.push(Sample { value, pieces: wdl.material(b), result }) }
+        b.make_move(s.played)
+        b.compact_history()
+    }
+}
+
+/// The fitted games and the held-back ones, split as `tune` does: whole games, by opening.
+pub fn split(data: [u8]) -> (Part, Part) fails { viriformat.ReadError } {
+    let fitted = Part.new()
+    let held = Part.new()
+    let at: u64 = 0
+    while viriformat.read_game(data, mut at)? is .Some(g) {
+        if tuner.is_held_back(g.start) { held.add(g) } else { fitted.add(g) }
+    }
+    (fitted, held)
+}
+
+/// The average surprise: minus the logarithm of the chance given to what happened. Lower is better.
+pub fn Part.surprise(p: Part, c: wdl.Curve) -> f64 {
+    let sum: f64 = 0.0
+    for s in p.samples {
+        let (win, draw, loss) = c.chances(s.value, s.pieces)
+        let chance = if s.result == 2 { win } else if s.result == 1 { draw } else { loss }
+        sum -= std.f64.ln(std.f64.max(chance, 0.000_000_1))
+    }
+    sum / std.num.max(p.samples.len(), 1).to_f64()
+}
+
+/// The surprise of someone who knows only how often each result happens in `from`.
+priv fn Part.blind_surprise(p: Part, from: Part) -> f64 {
+    let sum: f64 = 0.0
+    let rates = from.rates()
+    for s in p.samples { sum -= std.f64.ln(std.f64.max(rates[s.result], 0.000_000_1)) }
+    sum / std.num.max(p.samples.len(), 1).to_f64()
+}
+
+priv fn Part.rates(p: Part) -> [f64; 3] {
+    let counts: [f64; 3] = [0.0; 3]
+    for s in p.samples { counts[s.result] += 1.0 }
+    for i in 0..3 { counts[i] /= std.num.max(p.samples.len(), 1).to_f64() }
+    counts
+}
+
+/// The curve with one of its 8 numbers moved by `step`, kept in a range that makes sense. With
+/// `tied`, the same at every amount of material.
+priv fn moved(c: wdl.Curve, i: u64, step: f64, tied: bool) -> wdl.Curve {
+    let out = c
+    for k in 0..4 {
+        if !tied && k != i % 4 { continue }
+        if i < 4 {
+            out.even[k] = std.f64.min(std.f64.max(c.even[k] + step, 0.0), 2000.0)
+        } else {
+            out.width[k] = std.f64.min(std.f64.max(c.width[k] + step, 5.0), 2000.0)
+        }
+    }
+    out
+}
+
+/// The curve with the lowest surprise, to a tenth of a centipawn. Moves one number at a time, by
+/// half as much whenever no move helps.
+pub fn Part.fit(p: Part, tied: bool) -> wdl.Curve {
+    let best = wdl.Curve { even: [100.0; 4], width: [100.0; 4] }
+    let lowest = p.surprise(best)
+    let step: f64 = 51.2
+    while step > 0.09 {
+        let better = false
+        for i in 0..8 {
+            if tied && i % 4 != 0 { continue }
+            for by in [step, -step] {
+                let c = moved(best, i, by, tied)
+                let e = p.surprise(c)
+                if e < lowest {
+                    lowest = e
+                    best = c
+                    better = true
+                    break
+                }
+            }
+        }
+        if !better { step /= 2.0 }
+    }
+    best
+}
+
+/// How far the chances are from what happened, for one result. The positions are put into ten
+/// groups by the chance they were given: under 10%, 10 to 20%, and so on.
+pub struct Calibration {
+    pub counts: [f64; 10]
+    pub given: [f64; 10]
+    pub happened: [f64; 10]
+}
+
+/// `result` as in `Sample`: 0 for lost, 1 for drawn and 2 for won.
+pub fn Part.calibration(p: Part, c: wdl.Curve, result: u64) -> Calibration {
+    let out = Calibration { counts: [0.0; 10], given: [0.0; 10], happened: [0.0; 10] }
+    for s in p.samples {
+        let (win, draw, loss) = c.chances(s.value, s.pieces)
+        let chance = std.f64.max(if result == 2 { win } else if result == 1 { draw } else { loss }, 0.0)
+        let i = std.num.min((chance * 10.0).to_u64(), 9)
+        out.counts[i] += 1.0
+        out.given[i] += chance
+        if s.result == result { out.happened[i] += 1.0 }
+    }
+    out
+}
+
+/// The average distance between the chance given and the share that happened, from 0 to 1. Every
+/// group counts by its positions.
+pub fn Calibration.error(c: Calibration) -> f64 {
+    let gap: f64 = 0.0
+    let all: f64 = 0.0
+    for i in 0..10 {
+        gap += std.f64.abs(c.given[i] - c.happened[i])
+        all += c.counts[i]
+    }
+    if all == 0.0 { 0.0 } else { gap / all }
+}
+
+priv fn percent(x: f64) -> str {
+    let out = ""
+    std.text.push_pad_start(mut out, "${std.text.fmt_f64_fixed(x * 100.0, 1)}%", 8, std.text.Char(32))
+    out
+}
+
+priv fn numbers(v: [f64; 4]) -> str {
+    let out = ""
+    for i in 0..4 {
+        if i > 0 { out.push(", ") }
+        out.push(std.text.fmt_f64_fixed(v[i], 1))
+    }
+    out
+}
+
+priv fn Part.describe(p: Part, name: str, c: wdl.Curve) -> str {
+    let out = "$name: ${p.games} games, ${p.len()} positions\n"
+    let r = p.rates()
+    out.push("  White wins, draws, losses: ${percent(r[2])}${percent(r[1])}${percent(r[0])}\n")
+    out.push("  Average error of these chances:")
+    for result in [2u64, 1, 0] { out.push(percent(p.calibration(c, result).error())) }
+    out.push("\n")
+    out
+}
+
+/// What the curve says and what happened, by the material on the board.
+priv fn Part.by_material(p: Part, c: wdl.Curve) -> str {
+    let out = "Material   Positions   Win given, happened   Draw given, happened   Loss given, happened\n"
+    for (low, high) in [(0i32, 19i32), (20, 39), (40, 59), (60, 200)] {
+        let n: f64 = 0.0
+        let given: [f64; 3] = [0.0; 3]
+        let happened: [f64; 3] = [0.0; 3]
+        for s in p.samples {
+            if s.pieces < low || s.pieces > high { continue }
+            let (win, draw, loss) = c.chances(s.value, s.pieces)
+            n += 1.0
+            given[2] += win
+            given[1] += draw
+            given[0] += loss
+            happened[s.result] += 1.0
+        }
+        if n == 0.0 { continue }
+        out.push("$low to $high: ${n.to_u64()}")
+        for i in [2u64, 1, 0] { out.push("  ${percent(given[i] / n)}${percent(happened[i] / n)}") }
+        out.push("\n")
+    }
+    out
+}
+
+/// Fits the curve and describes it, or `None` if there are too few games.
+pub fn report(fitted: Part, held: Part) -> Option<str> {
+    if fitted.len() == 0 || held.len() == 0 { return .None }
+    let c = fitted.fit(false)
+    let plain = fitted.fit(true)
+    let out = "Material: ${KNOTS_TEXT}\nEven:     ${numbers(c.even)}\nWidth:    ${numbers(c.width)}\n\n"
+    out.push(fitted.describe("Fitted", c))
+    out.push(held.describe("Held back", c))
+    out.push("The engine's own curve\n")
+    out.push(held.describe("Held back", wdl.OWN_GAMES))
+    out.push("\nSurprise on the held-back games, lower is better:\n")
+    for (name, e) in [
+        ("the same chances everywhere", held.blind_surprise(fitted)),
+        ("the score alone", held.surprise(plain)),
+        ("score and material", held.surprise(c)),
+        ("the engine's own curve", held.surprise(wdl.OWN_GAMES)),
+    ] { out.push("  ${std.text.fmt_f64_fixed(e, 4)} $name\n") }
+    out.push("\nHeld back, by the chance to win:\n  Given, happened, positions\n")
+    let w = held.calibration(c, 2)
+    for i in 0..10 {
+        if w.counts[i] == 0.0 { continue }
+        out.push("${percent(w.given[i] / w.counts[i])}${percent(w.happened[i] / w.counts[i])}  ${w.counts[i].to_u64()}\n")
+    }
+    out.push("\nHeld back, by material:\n${held.by_material(c)}")
+    .Some(out)
+}
+
+priv const KNOTS_TEXT: str = "10, 30, 50, 70"
+
+/// The `fit-wdl FILE` command. It changes nothing: the numbers go into `wdl.OWN_GAMES` by hand.
+/// Returns 0, or 2 if it could not fit.
+pub fn command(args: [str]) -> u8 needs { std.sys.Stdio, std.sys.Fs } {
+    if args.len != 1 {
+        std.sys.Stdio.eprintln("usage: bloodchess fit-wdl FILE")
+        return 2
+    }
+    let data = std.bytes.Bytes.new()
+    std.sys.Fs.read_into(args[0], mut data) catch { std.sys.IoError { .. } => {
+        std.sys.Stdio.eprintln("bloodchess: cannot read ${args[0]}")
+        return 2
+    } }
+    let (fitted, held) = split(data) catch { _ => {
+        std.sys.Stdio.eprintln("bloodchess: ${args[0]} is damaged, see check-data")
+        return 2
+    } }
+    let .Some(text) = report(fitted, held) else {
+        std.sys.Stdio.eprintln("bloodchess: ${args[0]} has too few games to hold some back")
+        return 2
+    }
+    let digest = std.enc.hex_str(std.crypto.sha256(data))
+    if (try std.sys.Stdio.write_out("SHA-256:  $digest\n$text")).is_err() { return 2 }
+    0
+}

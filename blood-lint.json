@@ -1,4 +1,4 @@
 {
   "allow": ["unwired_export"],
-  "affine": ["zobrist.SplitMix64"]
+  "affine": ["zobrist.SplitMix64", "picker.Picker"]
 }

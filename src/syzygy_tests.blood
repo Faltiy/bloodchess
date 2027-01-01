@@ -1,0 +1,227 @@
+// Copyright (C) 2026 Faltiy
+// SPDX-License-Identifier: GPL-3.0-only
+
+// No real tables are needed: these tests write their own.
+
+namespace syzygy
+
+priv const QUEEN: str = "8/8/8/8/8/2k5/8/K2Q4 w - - 0 1"
+
+priv fn begin(mut out: std.bytes.Bytes, is_dtz: bool, layout: u8) {
+    out.push_u32_le(if is_dtz { DTZ_MAGIC } else { WDL_MAGIC })
+    out.push_byte(layout)
+}
+
+/// KQvK with the values that `black` gives when Black is to move, in a code of 2 to 4 bits. White
+/// always wins. Symbols 0 to 4 and 7 are values, 5 is two zeros and 6 is two zeros and a 2.
+priv fn queen_file(black: Vec<u64>) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    begin(mut out, false, 1)
+    for b in [0x00u8, 0x66, 0xEE, 0x55, 0, 128, 4] { out.push_byte(b) }
+    let blocks: Vec<Vec<u64>> = [[]]
+    let starts: Vec<u64> = [0]
+    let used: u64 = 0
+    let n: u64 = 0
+    while n < black.len() {
+        let two = n + 1 < black.len() && black[n] == 0 && black[n + 1] == 0
+        let (symbol, covers) = if two && n + 2 < black.len() && black[n + 2] == 2 { (6u64, 3u64) }
+            else if two { (5u64, 2u64) } else if black[n] == 0 { (7u64, 1u64) } else { (black[n], 1u64) }
+        let bits: u64 = if symbol < 4 { 4 } else if symbol < 6 { 3 } else { 2 }
+        if used + bits > 512 {
+            blocks.push([])
+            starts.push(n)
+            used = 0
+        }
+        let code = if symbol < 4 { symbol } else if symbol < 6 { symbol - 2 } else { symbol - 4 }
+        for i in 0..bits { blocks[blocks.len() - 1].push(code >> (bits - 1 - i) & 1) }
+        used += bits
+        n += covers
+    }
+    starts.push(n)
+    // Flags, blocks of 64 bytes, an index entry for every 256 positions, and no padding.
+    for b in [0u8, 6, 8, 0] { out.push_byte(b) }
+    out.push_u32_le(blocks.len().to_u32())
+    for b in [4u8, 2, 6, 0, 4, 0, 0, 0, 8, 0] { out.push_byte(b) }
+    for v in 0u8..5 { for b in [v, 0xF0, 0xFF] { out.push_byte(b) } }
+    for b in [0u8, 0, 0, 5, 0x20, 0, 0, 0xF0, 0xFF] { out.push_byte(b) }
+    let at: u64 = 128
+    let block: u64 = 0
+    while at < black.len() + 128 {
+        while block + 1 < blocks.len() && starts[block + 1] <= at { block += 1 }
+        out.push_u32_le(block.to_u32())
+        out.push_u16_le((at - starts[block]).to_u16())
+        at += 256
+    }
+    for i in 0..blocks.len() { out.push_u16_le((starts[i + 1] - starts[i] - 1).to_u16()) }
+    while out.len() % 64 != 0 { out.push_byte(0) }
+    for b in blocks {
+        for i in 0u64..64 {
+            let byte: u64 = 0
+            for j in 0u64..8 { byte = byte * 2 + (if i * 8 + j < b.len() { b[i * 8 + j] } else { 0 }) }
+            out.push_byte(byte.to_u8())
+        }
+    }
+    out.view_of().to_vec()
+}
+
+/// A file where all positions of a part have the same value.
+priv fn flat_file(is_dtz: bool, layout: u8, order: Vec<u8>, files: u64, parts: Vec<u8>) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    begin(mut out, is_dtz, layout)
+    for _ in 0..files { for b in order { out.push_byte(b) } }
+    if out.len() % 2 == 1 { out.push_byte(0) }
+    for _ in 0..files { for b in parts { out.push_byte(b) } }
+    out.view_of().to_vec()
+}
+
+priv fn bytes_of(v: [u8]) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    for b in v { out.push_byte(b) }
+    out
+}
+
+priv fn key_of(name: str) -> u64 { material_named(name) ?? 0 }
+
+priv fn queen_number(king: u64, other: u64, queen: u64) -> u64 {
+    let m = Men { squares: [0; 8], men: [0; 8], count: 3 }
+    m.squares[0] = king
+    m.squares[1] = other
+    m.squares[2] = queen
+    m.men[0] = 6
+    m.men[1] = 14
+    m.men[2] = 5
+    let flat = flat_file(false, 1, [0x00, 0x66, 0xEE, 0x55], 1, [128, 4, 128, 0])
+    match try Table.parse(bytes_of(flat), key_of("KQvK"), false) {
+        .Ok(t) => position_number(t.parts[0], mut m, 0, true, false)
+        .Err(_) => 0
+    }
+}
+
+/// Black loses everywhere but in one stalemate.
+priv fn true_queen_file() -> Vec<u8> {
+    let values = Vec.filled(LEADING_THREE, 0u64)
+    values[queen_number(42, 56, 50)] = 2
+    queen_file(values)
+}
+
+/// Writes small tables to the folder `t`: KQvK, and KPvK and KPvKP in which a pawn more wins.
+pub fn write_test_tables() needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all("t")?
+    std.sys.Fs.write("t/KQvK.rtbw", true_queen_file())?
+    // White to move wins in 7 plies, by the second entry of the list for wins.
+    std.sys.Fs.write("t/KQvK.rtbz", flat_file(true, 1, [0, 6, 14, 5], 1, [134, 1, 2, 3, 6, 0, 0, 0]))?
+    std.sys.Fs.write("t/KPvK.rtbw", flat_file(false, 3, [0x00, 0x11, 0x66, 0xEE], 4, [128, 4, 128, 0]))?
+    std.sys.Fs.write("t/KPvKP.rtbw", flat_file(false, 2, [0, 1, 1, 9, 6, 14], 4, [128, 2]))?
+}
+
+priv fn wdl(t: Tables, fen: str) -> Option<i32> needs { std.test.Asserts } fails { board.FenError } {
+    let b = board.Board.from_fen(fen)?
+    let found = t.probe_wdl(mut b)
+    assert b.to_fen() == fen
+    found
+}
+
+test "every value of a compressed table comes back" {
+    let values: Vec<u64> = []
+    for n in 0..LEADING_THREE { values.push(if n / 300 % 2 == 0 { 0 } else { n * n / 7 % 5 }) }
+    let t = Table.parse(bytes_of(queen_file(values)), key_of("KQvK"), false)?
+    let data = t.data.view_of()
+    for n in 0..LEADING_THREE { assert t.parts[1].value(data, n) == .Some(values[n]) }
+    assert t.parts[1].value(data, LEADING_THREE).is_none()
+}
+
+test "a file cut off anywhere is refused" {
+    let whole = true_queen_file()
+    for n in 0..whole.len() {
+        assert (try Table.parse(bytes_of(whole[0..n]), key_of("KQvK"), false)).is_err()
+    }
+}
+
+@overflow(wrap)
+priv fn next_random(x: u64) -> u64 { (x ^ x >> 29) * 0xBF58_476D_1CE4_E5B9 + 0x9E37_79B9_7F4A_7C15 }
+
+test "a damaged file is refused or gives some value, but does no harm" {
+    let whole = true_queen_file()
+    let x: u64 = 1
+    let used: u64 = 0
+    for round in 0u64..400 {
+        let bad = whole.clone()
+        for _ in 0..round % 4 + 1 {
+            x = next_random(x)
+            // Mostly in the header, where it hurts.
+            let at = (x >> 8) % (if round % 3 == 0 { bad.len() } else { 60 })
+            bad[at] = (x >> 50 & 255).to_u8()
+        }
+        let .Ok(t) = try Table.parse(bytes_of(bad), key_of("KQvK"), false) else { continue }
+        used += 1
+        for p in t.parts {
+            for n in 0u64..40 { let _ = p.value(t.data.view_of(), n * 783) }
+        }
+    }
+    assert used > 0 && used < 400
+}
+
+test "names and materials agree" {
+    for (name, fen) in [("KQvK", QUEEN), ("KRPvKN", "8/8/8/8/8/1nk5/6P1/K2R4 w - - 0 1")] {
+        assert material_named(name) == .Some(material(board.Board.from_fen(fen)?, false))
+    }
+    for name in ["", "K", "KvK", "KQ", "KQvKvK", "QKvK", "KXvK", "kqvk", "KQQQQQvK"] { assert material_named(name).is_none() }
+}
+
+test "captures, stalemate and either colour" {
+    provide { std.sys.MemFs } {
+        write_test_tables()?
+        let o = open(" t ;")
+        assert o.problems.is_empty() && o.tables.largest == 4
+        assert wdl(o.tables, QUEEN)? == .Some(2)
+        assert wdl(o.tables, "8/8/8/8/8/2k5/8/K2Q4 b - - 0 1")? == .Some(-2)
+        assert wdl(o.tables, "8/8/8/8/8/2K5/8/k2q4 b - - 0 1")? == .Some(2)
+        // The queen can be taken, whatever the table says.
+        assert wdl(o.tables, "8/8/8/8/8/8/1kQ5/7K b - - 0 1")? == .Some(0)
+        assert wdl(o.tables, "k7/2Q5/2K5/8/8/8/8/8 b - - 0 1")? == .Some(0)
+        assert wdl(o.tables, "8/8/8/8/8/2k5/8/K7 w - - 0 1")? == .Some(0)
+        // No table, and castling.
+        assert wdl(o.tables, "8/8/8/8/8/2k5/8/K2R4 w - - 0 1")?.is_none()
+        assert wdl(o.tables, "4k3/8/8/8/8/8/8/4K2R w K - 0 1")?.is_none()
+    }
+}
+
+test "en passant changes the result" {
+    provide { std.sys.MemFs } {
+        write_test_tables()?
+        let t = open("t").tables
+        assert wdl(t, "8/8/8/3pP3/8/8/8/K6k w - - 0 1")? == .Some(0)
+        assert wdl(t, "8/8/8/3pP3/8/8/8/K6k w - d6 0 1")? == .Some(2)
+        let b = board.Board.from_fen("8/8/8/3pP3/8/8/8/K6k w - d6 0 1")?
+        assert t.probe_dtz(mut b) == .Some(1)
+    }
+}
+
+test "distances, and the 50-move rule at the root" {
+    provide { std.sys.MemFs } {
+        write_test_tables()?
+        let t = open("t").tables
+        let b = board.Board.from_fen(QUEEN)?
+        assert t.probe_dtz(mut b).is_none()
+        assert t.prepare(b).is_none()
+        assert t.probe_dtz(mut b) == .Some(7)
+        let black = board.Board.from_fen("8/8/8/8/8/2k5/8/K2Q4 b - - 0 1")?
+        assert t.probe_dtz(mut black) == .Some(-8)
+        assert (t.advise(mut b, []) ?? Advice { moves: [], wdl: 0, has_distance: false }).wdl == 2
+        let late = board.Board.from_fen("8/8/8/8/8/2k5/8/K2Q4 w - - 95 90")?
+        assert (t.advise(mut late, []) ?? Advice { moves: [], wdl: 0, has_distance: false }).wdl == 1
+    }
+}
+
+test "bad folders and files are reported" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("t")?
+        std.sys.Fs.write("t/KQvK.rtbw", true_queen_file()[0..100].to_vec())?
+        std.sys.Fs.write("t/KRvK.rtbw", [])?
+        std.sys.Fs.write("t/KBvK.rtbw", true_queen_file())?
+        std.sys.Fs.write("t/KNvK.rtbz", [1, 2, 3])?
+        std.sys.Fs.write("t/notes.txt", [1])?
+        let o = open("t;missing")
+        assert o.problems.len() == 4 && o.tables.wdl.is_empty() && o.tables.largest == 0
+    }
+}

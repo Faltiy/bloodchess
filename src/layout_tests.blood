@@ -1,0 +1,22 @@
+// Copyright (C) 2026 Faltiy
+// SPDX-License-Identifier: GPL-3.0-only
+
+namespace layout
+
+/// Keeps the table in section 4.16 of docs/writeup.md true. When one of these fails, a struct
+/// changed: update the table and the number here.
+priv fn is<T>(size: u64, align: u64) -> bool { std.mem.size_of<T>() == size && std.mem.align_of<T>() == align }
+
+test "the sizes in the memory layout table" {
+    assert is<board.Board>(57_592, 8)
+    assert is<UndoInfo>(56, 8)
+    assert is<Move>(2, 2)
+    assert is<MoveList>(520, 8)
+    assert is<MoveScores>(1_024, 4)
+    assert is<stack.Frame>(24, 8)
+    assert is<stack.SearchStack>(3_264, 8)
+    // A slot of `tt.Table` is two of these.
+    assert is<std.sync.Atomic<u64>>(8, 8)
+    assert is<tt.Table>(32, 8)
+    assert is<ordering.Ordering>(576, 8)
+}

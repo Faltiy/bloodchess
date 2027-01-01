@@ -40,3 +40,18 @@ test "the cache never changes an evaluation" {
         }
     }
 }
+
+test "what a net said is kept until the cache is cleared" {
+    let c = Cache.new()
+    let b = board.Board.startpos()
+    assert c.net_score(b).is_none()
+    for raw in [0i32, 57, -57, 32_767, -32_767] {
+        c.save_net_score(b, raw)
+        assert c.net_score(b) == .Some(raw)
+    }
+    // Too large to keep: better nothing new than something wrong.
+    c.save_net_score(b, 40_000)
+    assert c.net_score(b) == .Some(-32_767)
+    c.clear()
+    assert c.net_score(b).is_none() && c.evaluate(b) == evaluate(b)
+}

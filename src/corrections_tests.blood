@@ -36,23 +36,24 @@ test "corrections lean towards what was found, for the same side and pieces only
     let b = board.Board.startpos()
     let k = Keys.of(b)
     let c = Corrections.new()
-    c.learn(Color.White, k, 80, 8)
-    assert c.at(Color.White, k) == 15 && c.at(Color.Black, k) == 0
+    c.learn(Color.White, k, 80, 8, params.DEFAULT)
+    assert c.at(Color.White, k, params.DEFAULT) == 15 && c.at(Color.Black, k, params.DEFAULT) == 0
     // Other pawns, the same pieces: two of three entries still count.
     let other = Keys { pawns: k.pawns + 1, white: k.white, black: k.black }
-    assert c.at(Color.White, other) == 10
-    c.learn(Color.White, k, -80, 8)
-    assert c.at(Color.White, k) < 15
+    assert c.at(Color.White, other, params.DEFAULT) == 10
+    c.learn(Color.White, k, -80, 8, params.DEFAULT)
+    assert c.at(Color.White, k, params.DEFAULT) < 15
 }
 
 test "corrections never pass their limit, and a new game forgets them" {
     let k = Keys.of(board.Board.startpos())
     let c = Corrections.new()
-    for (off, want) in [(30_000i32, MAX_CORRECTION), (-30_000, -MAX_CORRECTION)] {
-        for _ in 0..200 { c.learn(Color.White, k, off, 127) }
-        assert c.at(Color.White, k) == want
+    let most = params.DEFAULT.correction_max
+    for (off, want) in [(30_000i32, most), (-30_000, -most)] {
+        for _ in 0..200 { c.learn(Color.White, k, off, 127, params.DEFAULT) }
+        assert c.at(Color.White, k, params.DEFAULT) == want
         for e in c.entries { assert e.to_i32() <= MAX_ENTRY && e.to_i32() >= -MAX_ENTRY }
     }
     c.clear()
-    assert c.at(Color.White, k) == 0
+    assert c.at(Color.White, k, params.DEFAULT) == 0
 }
