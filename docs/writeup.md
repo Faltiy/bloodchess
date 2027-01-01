@@ -130,6 +130,7 @@ flowchart LR
 - **Checked arithmetic by default:** Blood traps integer overflow unless a function is annotated `@overflow(wrap)`.
   - Annotate Zobrist hashing, PRNG, and magic indexing explicitly with `@overflow(wrap)`.
   - Keep evaluation/search math checked (in release builds too) to catch accidental score overflows early (e.g., mate score ± ply edge cases).
+  - A score stored in the transposition table is clamped (BC-133) to ±32,767, before and after the ply is added, so that a wrong score cannot stop the engine in the middle of a game.
 - **No implicit integer casts (`as`):** Use explicit `.to_u64()`, `.to_u32()`, `.to_i32()`, etc.
 - **No trailing semicolons; `let` is mutable by default** (use `let x: T = ...`, not `let mut`).
 - **Explicit `pub` / `priv`** visibility on all items and struct fields.
