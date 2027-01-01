@@ -65,7 +65,8 @@ test "the error names the problem" {
     assert error_of(good.view_range(0, size - 2)) == .Some(NetError.WrongSize { want: size, got: size - 2 })
 
     for (at, value, want) in [
-        (4u64, 2u16, NetError.WrongVersion { version: 2 }),
+        (4u64, 3u16, NetError.WrongVersion { version: 3 }),
+        (4, 0, NetError.WrongVersion { version: 0 }),
         (6, 0, NetError.BadWidth { width: 0 }),
         (6, 24, NetError.BadWidth { width: 24 }),
         (6, 65_520, NetError.BadWidth { width: 65_520 }),
@@ -73,6 +74,11 @@ test "the error names the problem" {
         (8, 256, NetError.WrongScales),
         (10, 255, NetError.WrongScales),
         (12, 401, NetError.WrongScales),
+        (14, 0, NetError.BadFactor { factor: 0 }),
+        (14, 99, NetError.BadFactor { factor: 99 }),
+        (14, 10_001, NetError.BadFactor { factor: 10_001 }),
+        // Version 1 has no factor.
+        (4, 1, NetError.BadFactor { factor: 1000 }),
     ] {
         let bad = std.bytes.Bytes.from_vec(good.view_of().to_vec())
         bad.put_u16_le(at, value)
@@ -87,6 +93,40 @@ test "the error names the problem" {
         let bad = std.bytes.Bytes.from_vec(good.view_of().to_vec())
         bad.set(at, bad.byte(at) ^ 1)
         assert error_of(bad.view_of()) == .Some(NetError.BadChecksum)
+    }
+}
+
+test "files of version 1 still load, with a factor of 1" {
+    let file = file_of(test_net())?
+    file.put_u16_le(4, 1)
+    file.put_u16_le(14, 0)
+    reseal(mut file)
+    let old = Net.parse(file.view_of())?
+    assert old.factor == FACTOR_ONE && old.weights == test_net().weights
+    // Giving it a factor makes it version 2.
+    assert Net.parse(with_factor(file.view_of(), 1500)?.view_of())?.factor == 1500
+}
+
+test "a factor changes the scores and nothing else" {
+    let file = file_of(test_net())?
+    let plain = Net.parse(file.view_of())?
+    for factor in [MIN_FACTOR, 755, FACTOR_ONE, 1333, MAX_FACTOR] {
+        let net = Net.parse(with_factor(file.view_of(), factor)?.view_of())?
+        assert net.weights == plain.weights && net.factor == factor
+        for i in 0..50 {
+            let b = board.Board.from_fen("${reference()[i].0} - - 0 1")?
+            let got = net.evaluate(b)
+            assert got == net.evaluate_plain(b)
+            // Multiplied before the last division, so it may differ by what that one cuts off.
+            let about = plain.evaluate(b).to_i64() * factor.to_i64()
+            assert (got.to_i64() * 1000 - about).abs() <= 1000 + factor.to_i64()
+        }
+    }
+    for factor in [0u64, MIN_FACTOR - 1, MAX_FACTOR + 1, 70_000] {
+        match try with_factor(file.view_of(), factor) {
+            .Ok(_) => { assert false }
+            .Err(e) => { assert e == NetError.BadFactor { factor } }
+        }
     }
 }
 
@@ -159,9 +199,23 @@ priv fn build(width: u64, write: (u64) -> i16) -> Net {
     Net { width, weights }
 }
 
-/// Gives every position the highest score a net of width 128 can.
-pub fn loudest_net() -> Net {
-    build(128, { i => if i < 769 * 128 { MAX_FEATURE } else if i < 771 * 128 { MAX_OUTPUT } else { MAX_OUTPUT_BIAS } })
+/// Gives every position the highest score a net of this width and factor can, or the lowest.
+pub fn loudest_net(width: u64, factor: u64, high: bool) -> Net {
+    let sign: i16 = if high { 1 } else { -1 }
+    let net = build(width, { i =>
+        if i < 769 * width { MAX_FEATURE } else if i < 771 * width { sign * MAX_OUTPUT } else { sign * MAX_OUTPUT_BIAS }
+    })
+    net.factor = factor
+    net
+}
+
+/// The file `pack-net` makes of a net, with the factor the net has.
+pub fn file_of(net: Net) -> std.bytes.Bytes fails { NetError } {
+    let raw = std.bytes.Bytes.new()
+    for w in net.weights { raw.push_u16_le((w.to_i32() & 0xFFFF).to_u16()) }
+    let used = raw.len()
+    while raw.len() % 64 != 0 { raw.push_byte("bullet".byte((raw.len() - used) % 6)) }
+    with_factor(pack(raw.view_of())?.view_of(), net.factor)?
 }
 
 /// The made-up net of `scripts/net_check.py`, which says what its sums are.
@@ -225,7 +279,8 @@ test "the bounds follow from the trainer's limit and fit their types" {
     // The sum of the lanes, and its scaling, need i64: in i32 even width 128 would overflow.
     assert 8 * lane > i32_max && inner_at(128) > i32_max
     // The score in centipawns fits `i32` again.
-    assert inner_at(MAX_WIDTH.to_i64()) / (qa * qb) <= i32_max
+    let largest = inner_at(MAX_WIDTH.to_i64()) * MAX_FACTOR.to_i64() / (qa * qb * FACTOR_ONE.to_i64())
+    assert largest == 16_263_920 && largest <= i32_max
 }
 
 test "the largest weights do not overflow at any width" {
