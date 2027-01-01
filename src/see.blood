@@ -15,7 +15,7 @@ pub fn at_least(b: board.Board, m: Move, threshold: i32) -> bool {
     // Losing the piece for nothing is the worst case, except that a pawn taking it on the last
     // rank also promotes.
     if first - eval.VALUES[arriving(b, m).index()] >= threshold && !is_last_rank(m.to()) { return true }
-    value(b, m) >= threshold
+    wins(b, m, first - threshold)
 }
 
 /// What `m` wins before any reply.
@@ -40,61 +40,72 @@ priv const BY_VALUE: [PieceType; 6] = [
     PieceType.Pawn, PieceType.Knight, PieceType.Bishop, PieceType.Rook, PieceType.Queen, PieceType.King
 ]
 
-/// The exact outcome of the exchange that `m` starts.
-priv fn value(b: board.Board, m: Move) -> i32 {
-    if m.is_castle() { return 0 }
+/// Whether the replies to `m` win back at most `spare` centipawns.
+///
+/// Each side in turn asks whether it can still reach what it needs. Once one capture is enough by
+/// itself, or not even the next one would be, the rest of the exchange does not matter.
+priv fn wins(b: board.Board, m: Move, spare: i32) -> bool requires spare >= 0 {
+    if m.is_castle() { return true }
     let to = m.to()
     let us = b.side
     let occ = b.occupied & ~bitboard.of(m.from()) | bitboard.of(to)
     if m.is_en_passant() {
         occ &= ~(if us == Color.White { bitboard.south(bitboard.of(to)) } else { bitboard.north(bitboard.of(to)) })
     }
+    let attackers = b.attackers_to(to, occ) & occ & ~bitboard.of(to)
+    let side = us.flip()
+    if attackers & b.color_mask(side) == 0 { return true }
+
     let queens = b.pieces_of(Color.White, PieceType.Queen) | b.pieces_of(Color.Black, PieceType.Queen)
     let diagonal = b.pieces_of(Color.White, PieceType.Bishop) | b.pieces_of(Color.Black, PieceType.Bishop) | queens
     let straight = b.pieces_of(Color.White, PieceType.Rook) | b.pieces_of(Color.Black, PieceType.Rook) | queens
-    let attackers = b.attackers_to(to, occ) & occ & ~bitboard.of(to)
     let threats = [b.king_threats(Color.White), b.king_threats(Color.Black)]
-
-    // `gains[n]` is what capture `n` wins by itself. At most 32 pieces can take part.
-    let gains: [i32; 32] = [0; 32]
-    gains[0] = gain(b, m)
-    let n: u64 = 1
+    let last_rank = is_last_rank(to)
     let standing = arriving(b, m)
-    let side = us.flip()
-    while n < 32 {
-        let mine = attackers & b.color_mask(side) & ~held(b, side, threats[side.index()], to, occ)
-        if mine == 0 { break }
-        let kind = PieceType.King
-        let from: u64 = 0
-        for k in BY_VALUE {
-            from = mine & b.pieces_of(side, k)
-            if from != 0 {
-                kind = k
-                break
-            }
-        }
-        occ ^= bitboard.of(bitboard.lsb(from))
-        // Whatever stood behind the piece that moved can now join in.
-        attackers = attackers | attacks.bishop(to, occ) & diagonal | attacks.rook(to, occ) & straight
-        attackers = attackers & occ & ~bitboard.of(to)
-        // A king may not take a defended piece.
-        if kind == PieceType.King && attackers & b.color_mask(side.flip()) != 0 { break }
-        gains[n] = eval.VALUES[standing.index()]
-        standing = kind
-        if kind == PieceType.Pawn && is_last_rank(to) {
-            gains[n] += eval.VALUES[PieceType.Queen.index()] - eval.VALUES[0]
-            standing = PieceType.Queen
-        }
-        n += 1
+    // What the side to capture may leave the other at most, or must win at least.
+    let limit = spare
+    loop {
+        // Here `side` is the opponent of the one who asks: it must not win more than `limit`.
+        let reply = capture(b, side, threats, to, last_rank, diagonal, straight, mut occ, mut attackers, mut standing)
+        if reply < 0 { return side != us }
+        // It needs `more` from us to take nothing back.
+        let more = reply - limit
+        if more <= 0 { return side != us }
+        limit = more - 1
         side = side.flip()
     }
-    // From the last capture back to the first reply, each is made only if it pays.
-    let result: i32 = 0
-    while n > 1 {
-        n -= 1
-        result = std.num.max(gains[n] - result, 0)
+}
+
+/// Makes the next capture on `to`, with the least valuable piece of `side` that may. Returns what
+/// it wins by itself, or -1 if there is none.
+priv fn capture(
+    b: board.Board, side: Color, threats: [board.KingThreats; 2], to: Square, last_rank: bool, diagonal: u64, straight: u64,
+    mut occ: u64, mut attackers: u64, mut standing: PieceType,
+) -> i32 {
+    let mine = attackers & b.color_mask(side) & ~held(b, side, threats[side.index()], to, occ)
+    if mine == 0 { return -1 }
+    let kind = PieceType.King
+    let from: u64 = 0
+    for k in BY_VALUE {
+        from = mine & b.pieces_of(side, k)
+        if from != 0 {
+            kind = k
+            break
+        }
     }
-    gains[0] - result
+    occ ^= bitboard.of(bitboard.lsb(from))
+    // Whatever stood behind the piece that moved can now join in.
+    attackers = attackers | attacks.bishop(to, occ) & diagonal | attacks.rook(to, occ) & straight
+    attackers = attackers & occ & ~bitboard.of(to)
+    // A king may not take a defended piece.
+    if kind == PieceType.King && attackers & b.color_mask(side.flip()) != 0 { return -1 }
+    let won = eval.VALUES[standing.index()]
+    standing = kind
+    if kind == PieceType.Pawn && last_rank {
+        won += eval.VALUES[PieceType.Queen.index()] - eval.VALUES[0]
+        standing = PieceType.Queen
+    }
+    won
 }
 
 /// The pieces of `side` that may not capture on `to` because they shield their king. A pin
