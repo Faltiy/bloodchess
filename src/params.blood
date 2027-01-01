@@ -45,6 +45,8 @@ pub struct TuneParams {
     /// Late move pruning starts after `lmp_base` moves and `lmp_scale` hundredths of the depth squared.
     pub lmp_base: i32 = 4
     pub lmp_scale: i32 = 100
+    /// Quiet moves are skipped once their history is this far below zero, per ply of depth.
+    pub history_margin: i32 = 100
     /// What a move may lose per ply of depth without being skipped.
     pub see_quiet: i32 = 60
     pub see_capture: i32 = 100
@@ -172,6 +174,7 @@ pub fn knobs() -> Vec<Knob> {
         Knob { name: "FutilityMargin", min: 20, max: 200, step: 12, get: { p => p.futility_margin }, with: { p, v => TuneParams { futility_margin: v, ..p } } }
         Knob { name: "LmpBase", min: 1, max: 12, step: 1, get: { p => p.lmp_base }, with: { p, v => TuneParams { lmp_base: v, ..p } } }
         Knob { name: "LmpScale", min: 30, max: 300, step: 15, get: { p => p.lmp_scale }, with: { p, v => TuneParams { lmp_scale: v, ..p } } }
+        Knob { name: "HistoryMargin", min: 50, max: 16000, step: 200, get: { p => p.history_margin }, with: { p, v => TuneParams { history_margin: v, ..p } } }
         Knob { name: "SeeQuiet", min: 10, max: 200, step: 12, get: { p => p.see_quiet }, with: { p, v => TuneParams { see_quiet: v, ..p } } }
         Knob { name: "SeeCapture", min: 20, max: 300, step: 15, get: { p => p.see_capture }, with: { p, v => TuneParams { see_capture: v, ..p } } }
         Knob { name: "NullBase", min: 1, max: 6, step: 1, get: { p => p.null_base }, with: { p, v => TuneParams { null_base: v, ..p } } }
