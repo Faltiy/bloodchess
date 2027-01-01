@@ -135,7 +135,7 @@ flowchart LR
   - Measured on 2026-12-30: a build with an empty Blood database takes about 6 s, the exe grows to about 1 MB, and startup time does not measurably change. A 102,400-entry literal also compiles (about 4 s), but would need a very large source file.
   - `blood profile --alloc` cannot count run-time allocations on Windows, so a `@budget(max_heap_allocs: 0)` test covers that.
 - Avoid `pdep`/`pext` initially per Blood's performance guide so binaries stay fast on AMD Zen 1/2 as well as Intel/newer AMD CPUs.
-- Keep magic table sizing compact (~800 KB rook + ~40 KB bishop ≈ < 1 MB, fitting comfortably in L3 cache).
+- Keep magic table sizing compact (~800 KB rook + ~40 KB bishop ≈ < 1 MB, fitting comfortably in L3 cache). Each square has its own offset and only the entries it needs (section 4.23).
 
 ### 4.3 Arithmetic & Safety Nuances in Blood
 - **Checked arithmetic by default:** Blood traps integer overflow unless a function is annotated `@overflow(wrap)`.
@@ -494,6 +494,32 @@ blood run scripts/build_tune.blood -- tune.exe
 - Evaluation weights are not UCI options. The `tune` command fits those to game results (`docs/training.md`).
 - With default values a tuning build prints the same `bench` as a normal one. It is slower, so never use it in a speed test or against a normal build.
 - A new default is a functional change and must win a match (section 4.10).
+
+### 4.23 Packed Magic Tables
+
+Our tables are already "fancy" magics, and have been since BC-015. Each square has its own shift and offset, and its slice is only as long as its blocker sets need: 1,024 to 4,096 entries for a rook, 32 to 512 for a bishop. The slices follow each other without gaps. BC-071 measured what that saves, and whether a smaller `Magic` entry is faster. The engine did not change.
+
+| Tables | Entries | Attack tables | Engine file |
+| --- | ---: | ---: | ---: |
+| Packed, as in the engine | 102,400 + 5,248 | 861,184 bytes | 2,200,440 bytes |
+| 4,096 entries for each rook square, 512 for each bishop square | 262,144 + 32,768 | 2,359,296 bytes | 3,698,552 bytes |
+
+Three builds against the engine (commit `e897290`), all with the same `bench` and perft counts. Cost relative to the engine, so below 1 is better:
+
+| Build | `bench 11` instructions | `bench 11` cycles | Perft instructions | Perft cycles |
+| --- | ---: | --- | ---: | --- |
+| A copy of the same engine | 1.0000 | 0.987 (0.967 to 0.997) | 1.0000 | 0.998 (0.997 to 1.000) |
+| The large tables above | 1.0000 | 0.992 (0.969 to 1.010) | 1.0000 | 1.001 (0.999 to 1.002) |
+| A `Magic` of 24 bytes, not 32 | 0.9972 | 0.981 (0.973 to 0.997) | 0.9998 | 0.995 (0.993 to 0.996) |
+| The rook and bishop `Magic` of a square in one 64-byte line | 0.9986 | 0.984 (0.968 to 1.001) | 0.9997 | 1.001 (0.999 to 1.002) |
+
+These are medians of 28 rounds with 95% ranges, from the processor's counters for user code. Each round ran all five engines in turn. Perft is depth 4 from the "Kiwipete" position. The PC (Ryzen 5 3500, WSL) was busy, with a load of 10 to 13 on 6 cores.
+
+- **Packing saves 64% of the table memory and costs nothing.** `blood profile main --release --fn attacks.rook --asm` shows the same instructions for both sizes, except for the constant in the bounds check: the offset is read from the table either way.
+- **Speed in the engine is the same.** The L1, L2 and TLB misses were too noisy to tell the two apart. In `bench_queen_attacks`, which looks up every square in turn, the packed tables took 9 to 15% fewer cycles in three pairs of `blood bench --hw --compare` runs. `bench_perft_startpos` showed no difference.
+- **The smaller entries are not worth a change.** In `bench` their gain is no larger than that of the copy. In perft the 24-byte entry saves 0.5% of the cycles, and the shared line saves nothing.
+- **Correctness:** `src/attacks_tests.blood` compares all 102,400 rook and 5,248 bishop blocker sets with a slow walk, also with pieces added on squares that cannot matter.
+- **Not measured:** other processors, and Windows.
 
 ---
 
