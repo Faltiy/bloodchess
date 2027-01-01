@@ -1,0 +1,314 @@
+// Copyright (C) 2026 Faltiy
+// SPDX-License-Identifier: GPL-3.0-only
+
+// Texel tuning: fits the weights of the evaluation to the results of training games. It only
+// suggests weights. Using them is a change like any other and must win a match.
+//
+// What keeps it from learning its games by heart: a fifth of the games are held back and never
+// fitted, weights far from the engine's cost something, and none may leave a fixed range. See
+// "Tuning the classical evaluation" in docs/training.md.
+
+namespace tuner
+
+/// One game in this many is held back.
+priv const HELD_BACK: u64 = 5
+/// Changes which games are held back.
+priv const SPLIT_SEED: u64 = 112
+/// Stop after this many epochs in a row without a lower validation error.
+priv const PATIENCE: u64 = 10
+priv const DEFAULT_EPOCHS: u64 = 300
+/// What a weight at the end of its range adds to the error that is minimized. Halfway there it
+/// costs a quarter of this.
+priv const PENALTY: f64 = 0.000_1
+/// About how far a weight moves per epoch, as a share of the way to the end of its range. Ranges
+/// fit the size of the weights, so small ones take small steps.
+priv const STEP: f64 = 1.0 / 60.0
+/// Where `K` is looked for.
+priv const K_RANGE: (f64, f64) = (0.05, 10.0)
+
+priv struct Example {
+    /// Its terms are those from `first` up to `end`.
+    first: u64
+    end: u64
+    fixed: f64
+    /// White's result: 0, a half or 1.
+    result: f64
+}
+
+/// The positions of the games on one side of the split.
+pub struct Part {
+    pub games: u64
+    priv examples: Vec<Example>
+    priv terms: Vec<eval.Term>
+}
+
+pub fn Part.new() -> Part { Part { games: 0, examples: [], terms: [] } }
+
+pub fn Part.len(p: Part) -> u64 { p.examples.len() }
+
+/// Whether a game is held back. It depends on the start position alone, so games from the same
+/// opening stay together, however many files they come from and in whatever order.
+pub fn is_held_back(start: board.Board) -> bool {
+    std.rand.splitmix_word(SPLIT_SEED, start.hash) % HELD_BACK == 0
+}
+
+/// Adds every position of a game that a net would be trained on too.
+priv fn Part.add(mut p: Part, g: viriformat.Game) {
+    p.games += 1
+    let result: f64 = match g.outcome {
+        .BlackWins => 0.0
+        .Draw => 0.5
+        .WhiteWins => 1.0
+    }
+    let b = g.start.clone()
+    for s in g.steps {
+        if dataset.skip_reason(b, s.played, s.score.to_i32()).is_none() {
+            let first = p.terms.len()
+            let fixed = eval.push_terms(b, mut p.terms)
+            p.examples.push(Example { first, end: p.terms.len(), fixed, result })
+        }
+        b.make_move(s.played)
+        b.compact_history()
+    }
+}
+
+/// The games to fit and those held back.
+pub fn split(data: [u8]) -> (Part, Part) fails { viriformat.ReadError } {
+    let fitted = Part.new()
+    let held = Part.new()
+    let at: u64 = 0
+    while viriformat.read_game(data, mut at)? is .Some(g) {
+        if is_held_back(g.start) { held.add(g) } else { fitted.add(g) }
+    }
+    (fitted, held)
+}
+
+priv fn white_score(p: Part, e: Example, w: [(f64, f64)]) -> f64 {
+    let sum = e.fixed
+    for i in e.first..e.end {
+        let t = p.terms[i]
+        let (mg, eg) = w[t.index.to_u64()]
+        sum += mg * t.mg.to_f64() + eg * t.eg.to_f64()
+    }
+    sum
+}
+
+/// The result to expect from a score: sigmoid(score * K / 400).
+pub fn expected(value: f64, k: f64) -> f64 { 1.0 / (1.0 + std.f64.exp(-value * k / 400.0)) }
+
+/// The mean squared error between the results and what the scores lead to expect.
+pub fn Part.error(p: Part, w: [(f64, f64)], k: f64) -> f64 {
+    let sum: f64 = 0.0
+    for e in p.examples {
+        let off = expected(white_score(p, e, w), k) - e.result
+        sum += off * off
+    }
+    sum / std.num.max(p.len(), 1).to_f64()
+}
+
+/// The `K` with the lowest error for these weights, by golden section search.
+pub fn solve_k(p: Part, w: [(f64, f64)]) -> f64 {
+    let scores: Vec<f64> = []
+    for e in p.examples { scores.push(white_score(p, e, w)) }
+    let (low, high) = K_RANGE
+    let ratio = 0.618_033_988_749_894_8
+    for _ in 0..40 {
+        let a = high - (high - low) * ratio
+        let b = low + (high - low) * ratio
+        if error_at(p, scores, a) < error_at(p, scores, b) { high = b } else { low = a }
+    }
+    (low + high) / 2.0
+}
+
+priv fn error_at(p: Part, scores: [f64], k: f64) -> f64 {
+    let sum: f64 = 0.0
+    for i in 0..scores.len {
+        let off = expected(scores[i], k) - p.examples[i].result
+        sum += off * off
+    }
+    sum
+}
+
+/// The error, and how it changes with each weight.
+priv fn slopes(p: Part, w: [(f64, f64)], k: f64) -> (f64, Vec<(f64, f64)>) {
+    let out: Vec<(f64, f64)> = Vec.filled(w.len, (0.0, 0.0))
+    let sum: f64 = 0.0
+    let n = std.num.max(p.len(), 1).to_f64()
+    for e in p.examples {
+        let guess = expected(white_score(p, e, w), k)
+        let off = guess - e.result
+        sum += off * off
+        let slope = 2.0 * off * guess * (1.0 - guess) * k / 400.0 / n
+        for i in e.first..e.end {
+            let t = p.terms[i]
+            let (mg, eg) = out[t.index.to_u64()]
+            out[t.index.to_u64()] = (mg + slope * t.mg.to_f64(), eg + slope * t.eg.to_f64())
+        }
+    }
+    (sum / n, out)
+}
+
+/// The Adam optimizer's memory for one value.
+@derive(Copy)
+priv struct Memory {
+    mean: f64
+    square: f64
+}
+
+/// Moves one weight a step against its slope, and never out of its range.
+priv fn moved(mut m: Memory, value: f64, start: f64, slope: f64, epoch: u64, range: (f64, f64)) -> f64 {
+    let (least, most) = range
+    let reach = most - start
+    if reach == 0.0 { return start }
+    let g = slope + 2.0 * PENALTY * (value - start) / (reach * reach)
+    m.mean = 0.9 * m.mean + 0.1 * g
+    m.square = 0.999 * m.square + 0.001 * g * g
+    let t = epoch.to_f64()
+    let mean = m.mean / (1.0 - std.f64.pow(0.9, t))
+    let square = m.square / (1.0 - std.f64.pow(0.999, t))
+    std.f64.min(std.f64.max(value - STEP * reach * mean / (std.f64.sqrt(square) + 0.000_000_000_1), least), most)
+}
+
+/// The best weights found, by validation error, and how the run ended.
+pub struct Fit {
+    pub weights: Vec<(f64, f64)>
+    pub best_epoch: u64
+    pub first_error: f64
+    pub best_error: f64
+    /// The validation error stopped falling before the epochs were over.
+    pub diverged: bool
+}
+
+/// Fits the weights to `fitted` and prints both errors for every epoch. Epoch 0 is the start.
+pub fn fit(fitted: Part, held: Part, start: [(f64, f64)], k: f64, epochs: u64) -> Fit
+needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let w = start.to_vec()
+    let memory: Vec<(Memory, Memory)> = Vec.filled(w.len(), (Memory { mean: 0.0, square: 0.0 }, Memory { mean: 0.0, square: 0.0 }))
+    let out = Fit { weights: w.clone(), best_epoch: 0, first_error: held.error(w, k), best_error: 0.0, diverged: false }
+    out.best_error = out.first_error
+    std.sys.Stdio.write_out("Epoch    Training  Validation\n")?
+    for epoch in 0..epochs + 1 {
+        let (error, slope) = slopes(fitted, w, k)
+        let check = held.error(w, k)
+        let note = ""
+        if check < out.best_error {
+            out.best_error = check
+            out.best_epoch = epoch
+            out.weights = w.clone()
+        } else if epoch > 0 {
+            note.push("  validation no better")
+        }
+        std.sys.Stdio.write_out("${pad("$epoch", 5)}  ${fixed(error)}  ${fixed(check)}$note\n")?
+        if epoch - out.best_epoch >= PATIENCE {
+            out.diverged = true
+            break
+        }
+        for i in 0..w.len() {
+            let (mg, eg) = w[i]
+            let (from_mg, from_eg) = start[i]
+            let (slope_mg, slope_eg) = slope[i]
+            let (m, e) = memory[i]
+            let new_mg = moved(mut m, mg, from_mg, slope_mg, epoch + 1, eval.term_range(i, from_mg, true))
+            let new_eg = moved(mut e, eg, from_eg, slope_eg, epoch + 1, eval.term_range(i, from_eg, false))
+            w[i] = (new_mg, new_eg)
+            memory[i] = (m, e)
+        }
+    }
+    out
+}
+
+priv fn pad(text: str, width: u64) -> str {
+    let out = ""
+    std.text.push_pad_start(mut out, text, width, std.text.Char(32))
+    out
+}
+
+priv fn fixed(value: f64) -> str { pad(std.text.fmt_f64_fixed(value, 7), 10) }
+
+/// Whole centipawns, as the engine uses them.
+priv fn rounded(w: [(f64, f64)]) -> Vec<(f64, f64)> {
+    let out: Vec<(f64, f64)> = []
+    for (mg, eg) in w { out.push((std.f64.round(mg), std.f64.round(eg))) }
+    out
+}
+
+/// Every weight in whole centipawns, before and after, in how many positions it appeared, and whether it was stopped
+/// at the end of its range.
+priv fn table(start: [(f64, f64)], end: [(f64, f64)], fitted: Part) -> str {
+    let seen: Vec<u64> = Vec.filled(start.len, 0)
+    for t in fitted.terms { seen[t.index.to_u64()] += 1 }
+    let out = "Weight                          Positions   MG old   new   EG old   new\n"
+    for i in 0..start.len {
+        let (old_mg, old_eg) = start[i]
+        let (mg, eg) = end[i]
+        std.text.push_pad_end(mut out, eval.term_name(i), 30, std.text.Char(32))
+        out.push("${pad("${seen[i]}", 11)}${pad("${old_mg.to_i64()}", 9)}${pad("${std.f64.round(mg).to_i64()}", 6)}")
+        out.push("${pad("${old_eg.to_i64()}", 9)}${pad("${std.f64.round(eg).to_i64()}", 6)}")
+        if at_limit(i, old_mg, mg, true) || at_limit(i, old_eg, eg, false) { out.push("  at its limit") }
+        out.push("\n")
+    }
+    out
+}
+
+priv fn at_limit(i: u64, old: f64, new: f64, is_mg: bool) -> bool {
+    let (least, most) = eval.term_range(i, old, is_mg)
+    new != old && (new <= least || new >= most)
+}
+
+priv fn tune(path: str, data: [u8], epochs: u64) -> u8
+needs { std.sys.Stdio, std.sys.Fs } fails { viriformat.ReadError, std.sys.IoError } {
+    let (fitted, held) = split(data)?
+    if fitted.len() == 0 || held.len() == 0 {
+        std.sys.Stdio.eprintln("bloodchess: $path has too few games to hold some back")
+        return 2
+    }
+    let start = eval.term_weights()
+    let k = solve_k(held, start)
+    std.sys.Stdio.write_out("SHA-256:    ${std.enc.hex_str(std.crypto.sha256(data))}\n")?
+    std.sys.Stdio.write_out("Training:   ${fitted.games} games, ${fitted.len()} positions\n")?
+    std.sys.Stdio.write_out("Validation: ${held.games} games, ${held.len()} positions\n")?
+    std.sys.Stdio.write_out("K:          ${std.text.fmt_f64_fixed(k, 4)}\n\n")?
+    let f = fit(fitted, held, start, k, epochs)?
+    let end = rounded(f.weights)
+    let saved = "$path.weights.txt"
+    std.sys.write_text(saved, table(start, f.weights, fitted))?
+    if f.diverged {
+        std.sys.Stdio.write_out("\nWARNING: stopped, the validation error has not fallen for $PATIENCE epochs.\n")?
+    }
+    std.sys.Stdio.write_out("\nBest epoch: ${f.best_epoch}. Validation error ${fixed(f.first_error)} -> ${fixed(f.best_error)}, ${fixed(held.error(end, k))} in whole centipawns.\n")?
+    if f.best_epoch == 0 {
+        std.sys.Stdio.write_out("WARNING: nothing was better than the engine's own weights.\n")?
+        return 1
+    }
+    std.sys.Stdio.write_out("Weights: $saved. They need a match before use.\n")?
+    0
+}
+
+/// The `tune FILE [--epochs N]` command. Returns 0 if it found better weights, 1 if not and 2 if
+/// it could not try.
+pub fn command(args: [str]) -> u8 needs { std.sys.Stdio, std.sys.Fs } {
+    let epochs: Option<u64> = if args.len == 1 {
+        .Some(DEFAULT_EPOCHS)
+    } else if args.len == 3 && args[1] == "--epochs" {
+        try std.num.parse_u64(args[2])
+    } else {
+        .None
+    }
+    let .Some(n) = epochs else {
+        std.sys.Stdio.eprintln("usage: bloodchess tune FILE [--epochs N]")
+        return 2
+    }
+    if n == 0 || n > 100_000 {
+        std.sys.Stdio.eprintln("bloodchess: --epochs must be from 1 to 100000")
+        return 2
+    }
+    let data = std.bytes.Bytes.new()
+    std.sys.Fs.read_into(args[0], mut data) catch { std.sys.IoError { .. } => {
+        std.sys.Stdio.eprintln("bloodchess: cannot read ${args[0]}")
+        return 2
+    } }
+    tune(args[0], data, n) catch { _ => {
+        std.sys.Stdio.eprintln("bloodchess: cannot tune on ${args[0]}: it is damaged (see check-data) or the output failed")
+        2
+    } }
+}
