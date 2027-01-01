@@ -272,7 +272,7 @@ test "hash options" {
         ("setoption name HASH value 0", 1), ("setoption name Hash value", 1), ("setoption name Hash value x", 1),
     ] {
         set_option(mut s, split_words(line))
-        assert s.searcher.table.entries.len() == want * 65_536
+        assert s.searcher.table.words.len() == want * 131_072
     }
     s.searcher.table.store(5, MOVE_NONE, 1, 1, tt.Bound.Exact, 0)
     set_option(mut s, split_words("setoption  name\tclear   HASH"))
