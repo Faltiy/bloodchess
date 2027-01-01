@@ -275,11 +275,14 @@ Every change to the engine belongs to one of two classes, and the node count of 
 | A gain in strength must show | — | `ACCEPTED` with `--elo0 0 --elo1 10`, the defaults |
 | A simplification or a bug fix must show | — | `ACCEPTED` with `--elo0 -10 --elo1 0`: nothing is lost |
 | A large change must also show | — | No loss in a second match with longer searches |
+| A large change that fails its first match | — | Is only "Rejected at 10,000 nodes" until a long match agrees (see below) |
 | Log it in | Section 7, for a speedup | Section 7.1, accepted or not |
 
 - **When in doubt, it is functional.** The same `bench` number is necessary but does not prove that nothing changed. `bench` never uses the clock, so time management is functional even though the number stays. So is a rule for rare positions that none of the 24 contain.
 - **One idea per match.** Do not mix the classes in one commit: a speedup that hides in a functional change is never measured.
 - **Large** means that the effect may depend on depth: pruning, reductions, extensions, the table, or a new net. Nets have rules of their own in `docs/training.md`.
+- **A short match cannot reject a large change for good.** A real `8+0.08` game searches 700,000 to 1,000,000 nodes a move early on, about 90 times as many as the first match, and ideas that need depth or well-filled history tables may only pay off there. Late move reductions gained 57 Elo at 10,000 nodes and 101 at 100,000 (section 7.1). If a large change fails at 10,000 nodes, log it as "Rejected at 10,000 nodes" and keep its branch. "Rejected" needs a match with at least 100,000 nodes per move, or at `8+0.08` on an idle machine. Rows from before 2027-01-01 do not make this distinction, so read their limit.
+- **Before blaming the idea, check the code:** does its table get filled, is it cleared only by `ucinewgame`, and does the share of cutoffs by the first move (`first_cutoffs / cutoffs` in `Searcher`) go up?
 - **Correctness comes first.** A fix for a crash, an illegal move or a broken rule goes in even if its match is undecided. Say so in the log.
 - **Undecided is not accepted.** If the match is stopped early, log it as undecided, and say why if the change is kept anyway.
 
@@ -309,6 +312,10 @@ python scripts/match.py bloodchess.exe ../bloodchess-base/bloodchess.exe --tc 8+
 # A large change: the second match, with longer searches and another seed
 python scripts/match.py bloodchess.exe ../bloodchess-base/bloodchess.exe --nodes 40000 --seed 2 --elo0 -10 --elo1 0
 python scripts/match.py bloodchess.exe ../bloodchess-base/bloodchess.exe --tc 40+0.4 --seed 2 --elo0 -10 --elo1 0
+
+# A large change that failed the first match: is it really no use? Takes ten times as long per game
+python scripts/match.py bloodchess.exe ../bloodchess-base/bloodchess.exe --nodes 100000 --seed 3 --save long.jsonl
+python scripts/match.py bloodchess.exe ../bloodchess-base/bloodchess.exe --tc 8+0.08 --seed 3 --save long.jsonl
 ```
 
 Each match needs only one of its two lines. A change to the clock needs `--tc`. If a node of the new engine costs more CPU time, fixed nodes are unfair to the old one: see `--old-nodes` in section 4.6. Remove the folder with `git worktree remove ../bloodchess-base`.
@@ -701,6 +708,8 @@ One row per tested change, rejected ones included. All matches use `scripts/matc
 | 2026-12-31 | The same, with longer searches (BC-175) | The same build without it (`4f961a2`) | 40,000 nodes each | 120 | 42 / 36 / 42 | 0 ± 8 | Accepted | Seed 2640, with `--elo0 -10 --elo1 0`. |
 | 2027-01-01 | Endgame knowledge as one change: an exact table for king and pawn against king, also as a draw in the search, half the score with bishops on opposite colors and no other pieces, 4 or 14 64ths or nothing for an advantage without pawns of at most a minor piece, and a push to the right corner with bishop and knight (BC-088) | main (`4f961a2`) | 10,000 nodes, 10,400 for the old build | 1,822 | 599 / 583 / 640 | -8 ± 13 | Rejected at 10,000 nodes | Seed 881. About 1.04 times the CPU time per node (median of 16 alternating runs from 0.75 to 1.22, other programs running). The parts were not tested alone, so this does not say which one costs something. The table itself is right: it equals a second solution by playing every legal move, for every position and both colors. The code is on branch `bc-088-endgames`. |
 | 2027-01-01 | The score multiplied by a factor that falls with the material left, from 1 with all pieces and pawns to 0.8 with bare kings (BC-158) | main (`4f961a2`) | 10,000 nodes, 10,200 for the old build | 1,148 | 360 / 378 / 410 | -15 ± 16 | Rejected at 10,000 nodes | Seed 1581. About 1.02 times the CPU time per node (median of 24 alternating runs from 0.87 to 1.73, other programs running). One range was tried, without tuning. Such a factor makes an advantage worth less after a trade, so the side ahead avoids trades, the opposite of what BC-158 expects. The code is on branch `bc-158-material-scale`. |
+| 2027-01-01 | Late move reductions, on `main` as of `5c60359`, to check whether short matches undervalue ideas that need depth (BC-172) | The same build without them | 10,000 nodes each | 1,000 | 446 / 270 / 284 | +57 ± 18 | Fixed length | Seed 172. Exactly 1,000 games, with the test that stops a match early turned off, because stopping early overstates a gain. A node costs the same time (median of 7 alternating runs 0.98, from 0.94 to 1.00). |
+| 2027-01-01 | The same, with longer searches (BC-172) | The same build without them | 100,000 nodes each | 1,000 | 493 / 298 / 209 | +101 ± 18 | Fixed length | Seed 172, so the same 500 openings. The gain is 45 Elo larger than at 10,000 nodes (95% range 20 to 69, from resampling the openings). So a short match can undervalue an idea that needs depth. This is one idea, already known to be good: it does not show that the rejected ones work. |
 
 ### 7.2 Rating Log
 
