@@ -40,6 +40,7 @@ Club-level UCI chess engine written from scratch in **Blood** (`v0.0.27`).
 - Property tests use the built-in tape, `test "name" (seed: u64, mut t: std.Tape)`, which shrinks failures. `pkg/verify` is not a dependency.
 - Benchmarks are `pub fn bench_*(mut b: std.perf.Bencher) -> u64` in `src/benches.blood`, with no `needs`, `fails`, `requires` or type parameters. Run them with `blood bench`.
 - `blood run --release scripts/depth.blood -- NEW.exe OLD.exe` shows how deep two builds get with 5,000 nodes. It must stay at a median of 7 for training data (`docs/training.md`), but deeper is not always stronger.
+- Every engine change is either non-functional (same `bench` number, show the speed) or functional (show a match; a large one needs a second, longer match). Section 4.10 of `docs/writeup.md` has the rules and commands to copy. Fill in `.github/pull_request_template.md` for the pull request, also when `gh pr create --body` skips it.
 - Build both engines of a comparison with the same flags, `--opt 3 --lto full`.
 - Measure a speedup that keeps the node count with `python scripts/speed.py NEW.exe OLD.exe` (section 4.9 of `docs/writeup.md`).
 - Measure a search or evaluation change with `python scripts/match.py NEW.exe OLD.exe --nodes 10000`, and log the result, good or bad, in section 7.1 of `docs/writeup.md`. New evaluation terms must also follow section 4.5.
