@@ -966,6 +966,7 @@ test "a depth stopped when its score drops keeps the last depth's move" {
             let before = s.run(mut b, Limits { depth: params.DEFAULT.aspiration_depth.to_u64() - 1 })
             let w = window_around(params.DEFAULT, before.score, params.DEFAULT.aspiration_depth.to_u64())
             s.nodes = 0
+            s.pace.start()
             s.limits = Limits {}
             let value = try_negamax(mut s, mut b, params.DEFAULT.aspiration_depth.to_u64(), 0, w.low, w.high, Node.Root, b.in_check(b.side))
             assert value <= w.low && s.stack.before(0, 0).line_len == 0
@@ -1328,6 +1329,55 @@ test "while pondering no time limit counts, and then all of it is left" {
             let soft = s.run(mut b, Limits { soft_ms: 0, ponder: true })
             assert soft.nodes > looks * 1024
         }
+    }
+}
+
+/// How many milliseconds a search takes when every look at the clock takes one.
+priv fn time_taken(fen: str, limits: Limits) -> u64 fails { board.FenError } {
+    provide { std.sys.Clock.Test, Control.Quiet } {
+        std.sys.Clock.Test.set_step(std.time.millis(1))
+        let b = board.Board.from_fen(fen)?
+        let s = Searcher.new(1)
+        let start = std.sys.Clock.now()
+        s.run(mut b, limits)
+        (std.sys.Clock.now() - start) / 1_000_000
+    }
+}
+
+test "adapted time stays within the hard limit" {
+    for fen in [STARTPOS, KIWIPETE] {
+        for hard_ms in [0u64, 1, 20, 60] {
+            // The clock is also read before the search, at its start and after it.
+            assert time_taken(fen, Limits { soft_ms: 50, hard_ms, adapt: true })? <= hard_ms + 3
+        }
+    }
+}
+
+test "an obvious move is played sooner, and only if the time may be adapted" {
+    // Taking the queen is best at every depth.
+    let fen = "4k3/8/8/3q4/4P3/8/8/4K3 w - - 0 1"
+    let usual = time_taken(fen, Limits { soft_ms: 60, hard_ms: 180 })?
+    assert time_taken(fen, Limits { soft_ms: 60, hard_ms: 180, adapt: true })? < usual
+    let several = time_taken(fen, Limits { soft_ms: 60, hard_ms: 180, lines: 2 })?
+    assert time_taken(fen, Limits { soft_ms: 60, hard_ms: 180, lines: 2, adapt: true })? == several
+}
+
+test "every position searched is counted for one root move" {
+    provide { std.sys.Clock.Fixed, Control.Quiet } {
+        let b = board.Board.from_fen(KIWIPETE)?
+        let s = Searcher.new(1)
+        let found = s.run(mut b, Limits { depth: 6 })
+        let legal = MoveList.new()
+        movegen.legal(b, mut legal)
+        let sum: u64 = 0
+        for i in 0..legal.len() { sum += s.pace.share(legal.at(i)) }
+        // Each share is rounded down.
+        assert sum <= 1000 && sum + legal.len() >= 1000
+        assert s.pace.share(found.best) > 1000 / legal.len()
+        // The next search starts over.
+        b.make_move(found.best)
+        s.run(mut b, Limits { depth: 2 })
+        assert s.pace.share(found.best) == 0
     }
 }
 
