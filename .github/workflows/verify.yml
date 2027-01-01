@@ -87,6 +87,13 @@ jobs:
           got=$(./bloodchess bench | sed -n 's/^Nodes searched *: //p')
           echo "bench: $got nodes, bench.txt says $(cat bench.txt)"
           test "$got" = "$(cat bench.txt)"
+      - name: Search statistics
+        run: |
+          if ./bloodchess bench | grep 'Search statistics'; then exit 1; fi  # only for the special build
+          blood run scripts/build_stats.blood -- stats
+          ./stats bench | tee stats.txt
+          grep -x "Nodes searched  : $(cat bench.txt)" stats.txt
+          grep '^First move cutoffs ' stats.txt
       - name: Speed comparison script
         run: python3 scripts/speed.py ./bloodchess ./bloodchess --depth 3 --runs 2 --core 0
       - name: Shutdown test
