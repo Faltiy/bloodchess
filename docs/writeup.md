@@ -188,11 +188,13 @@ python scripts/match.py new.exe old.exe --nodes 100000 --save games.jsonl   # ca
 ```
 
 - The match is a sequential probability ratio test: it stops when the result clearly fits "worth `--elo1`" (default 10) or "worth `--elo0`" (default 0), each with a 5% chance of error.
-- Openings are 8 random legal moves that the old build scores within a pawn of level, each played twice with the colors swapped. They come from a seed, so no opening file or license is needed.
+- The defaults are the standard protocol: `--elo0 0 --elo1 10 --alpha 0.05 --beta 0.05`, 16 MB of hash for each engine, one search thread, and no draw or win declared early by score. For the clock, use `--tc 8+0.08`. Section 4.10 says which changes need other limits.
+- Openings are 8 random legal moves that the old build scores within a pawn of level, each played twice with the colors swapped. They come from a seed, so no opening file or license is needed. `THIRD_PARTY_NOTICES.md` lists them as our own work.
 - `--nodes` does not notice a slower engine. For a change that costs speed, measure the CPU time per node of both builds and give the old one as many more nodes with `--old-nodes`, or use `--tc`.
 - With both `--nodes` and `--tc` it plays two matches, and the timed one decides. The rules for accepting a net are in `docs/training.md`, and nets are logged there instead of in section 7.1.
 - For a long match, add `--save FILE`. Ctrl+C, a crash or `--minutes` may then stop it, and the same command goes on with one test over all pairs. Another engine build, net, seed or limit is refused. The file holds the moves of every game, one pair per line.
 - Log every other result in section 7.1, rejected changes included, so that nobody tries them again blindly.
+- To play other engines instead of our own builds, use `scripts/rating.blood` (section 4.11). Together the two scripts are the pipeline that BC-057 asks for, without FastChess or CuteChess.
 
 ---
 
@@ -542,6 +544,7 @@ One row per tested change, rejected ones included. All matches use `scripts/matc
 | 2026-12-31 | Continuation history: quiet moves rated by what the last two moves were (BC-082) | `4d35c6e` with a first version of BC-125 | 10,000 nodes, 10,700 for the old build | 638 | 193 / 196 / 249 | -31 ± 22 | Rejected | Seed 82. Played before BC-144. |
 | 2026-12-31 | Correction history for pawns and for each side's pieces, at most 128 centipawns (BC-083) | `4d35c6e` with a first version of BC-125 | 10,000 nodes, 11,100 for the old build | 1,134 | 362 / 361 / 411 | -15 ± 16 | Rejected | Seed 83. Played before BC-144. |
 | 2026-12-31 | ProbCut: trying captures that reach well above beta with a shallow search first (BC-081) | The same build without it, with both of the changes above | 10,000 nodes, 10,500 for the old build | 2,518 | 856 / 779 / 883 | -4 ± 11 | Rejected | Seed 812. |
+| 2026-12-31 | Killers, countermoves and history again (BC-043), to show the one-command test (BC-057) | `2962c6d`, the commit before the merge `522032f` | 10,000 nodes each | 268 | 159 / 33 / 76 | +111 ± 40 | Accepted | Seed 57. A repeat of an old match with other openings, not a new change. Under Linux (WSL), one minute, other programs running. |
 | 2026-12-31 | Mate distance pruning: no search for mates longer than one already found (BC-176) | The same build without it (`4f961a2`) | 10,000 nodes each | 100 | 33 / 34 / 33 | 0 | Accepted | Seed 265, with `--elo0 -10 --elo1 0`, a test that nothing is lost. Every pair of games ended level, because the change hardly ever matters in a game, so the script stopped at once and its margin means nothing. To depth 14 on 39 positions of `src/mate_tests.blood` it needs 343,631 nodes instead of 411,190, with the same scores. |
 | 2026-12-31 | The same, with longer searches (BC-176) | The same build without it (`4f961a2`) | 40,000 nodes each | 100 | 28 / 45 / 27 | +3 ± 7 | Accepted | Seed 2650, with `--elo0 -10 --elo1 0`. All but one pair ended level here too. |
 
