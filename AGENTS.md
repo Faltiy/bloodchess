@@ -41,6 +41,7 @@ Club-level UCI chess engine written from scratch in **Blood** (`v0.0.27`).
 - Benchmarks are `pub fn bench_*(mut b: std.perf.Bencher) -> u64` in `src/benches.blood`, with no `needs`, `fails`, `requires` or type parameters. Run them with `blood bench`.
 - `blood run --release scripts/depth.blood -- NEW.exe OLD.exe` shows how deep two builds get with 5,000 nodes. It must stay at a median of 7 for training data (`docs/training.md`), but deeper is not always stronger.
 - `blood run --release scripts/rating.blood -- ENGINE.exe --stockfish STOCKFISH.exe` estimates our rating and the nodes Stockfish needs to score 50% against us. Run it after a large change, on an idle machine, and log it in section 7.2 of `docs/writeup.md` (section 4.11).
+- `bloodchess.exe tactics ENGINE.exe suites/lichess.epd` counts solved tactical positions (section 4.12 of `docs/writeup.md`). Do not commit WAC or STS files: they have no clear license.
 - Every engine change is either non-functional (same `bench` number, show the speed) or functional (show a match; a large one needs a second, longer match). Section 4.10 of `docs/writeup.md` has the rules and commands to copy. Fill in `.github/pull_request_template.md` for the pull request, also when `gh pr create --body` skips it.
 - Build both engines of a comparison with the same flags, `--opt 3 --lto full`. `scripts/build_fast.blood` makes a faster engine to play with, not one to compare.
 - Measure a speedup that keeps the node count with `python scripts/speed.py NEW.exe OLD.exe` (section 4.9 of `docs/writeup.md`).
