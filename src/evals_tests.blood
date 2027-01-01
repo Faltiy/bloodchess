@@ -1,0 +1,42 @@
+// Copyright (C) 2026 Faltiy
+// SPDX-License-Identifier: GPL-3.0-only
+
+namespace eval
+
+test "packed scores come back" {
+    let c = Cache.new()
+    let hash: u64 = 0x1234_5678_9ABC_DEF0
+    for (pieces, moves) in [(0i32, 0i32), (-1, 1), (1, -1), (32_767, -100), (-32_767, 100), (-5, UNKNOWN)] {
+        save(mut c, hash, pieces, moves)
+        assert find(c, hash) == (pieces, moves)
+        assert find(c, hash ^ 1 << 40) == (UNKNOWN, UNKNOWN)
+    }
+    save(mut c, hash, 40_000, 0)
+    save(mut c, hash, -40_000, 0)
+    assert find(c, hash) == (-5, UNKNOWN)
+    assert find(Cache.new(), 0) == (UNKNOWN, UNKNOWN)
+}
+
+test "the cache never changes an evaluation" {
+    let random = zobrist.SplitMix64.new(168)
+    let c = Cache.new()
+    // The second round finds everything stored, sometimes without mobility.
+    for round in 0..2u64 {
+        let moves = zobrist.SplitMix64.new(169)
+        for _ in 0..40 {
+            let b = board.Board.startpos()
+            for _ in 0..80 {
+                let low = (random.next() % 800).to_i32() - 400
+                if (random.next() + round) % 2 == 0 {
+                    assert c.evaluate_within(b, low, low + 1) == evaluate_within(b, low, low + 1)
+                } else {
+                    assert c.evaluate(b) == evaluate(b)
+                }
+                let list = MoveList.new()
+                movegen.legal(b, mut list)
+                if list.is_empty() { break }
+                b.make_move(list.at(moves.next() % list.len()))
+            }
+        }
+    }
+}
