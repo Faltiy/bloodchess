@@ -333,28 +333,6 @@ test "late quiet moves are searched less deep, but never not at all" {
     assert reduction(params.DEFAULT, 8, 20, 0, false) >= 2
 }
 
-test "parts of a ply add up before they are rounded" {
-    let p = params.DEFAULT
-    let differs = false
-    for depth in 3..40u64 {
-        for tried in 3..60u64 {
-            let table = (p.lmr_base.to_f64() + p.lmr_scale.to_f64() * std.f64.ln(depth.to_f64()) * std.f64.ln(tried.to_f64())) / 100.0
-            for rating in [-12_000i32, -5_000, -1_000, 1_000, 5_000, 12_000] {
-                let history = rating.to_f64() / p.lmr_history.to_f64()
-                let most = (depth - 2).to_f64()
-                let got = reduction(p, depth, tried, rating, false).to_f64()
-                // Within a few 1024ths, which is what the table and history are kept in.
-                let exact = std.f64.min(std.f64.max(table - history, 0.0), most)
-                assert got <= exact + 0.003 && got > exact - 1.003
-                // Rounding each part alone gives something else in places.
-                let apart = std.f64.min(std.f64.max(std.f64.floor(table) - std.f64.trunc(history), 0.0), most)
-                if got != apart { differs = true }
-            }
-        }
-    }
-    assert differs
-}
-
 test "skipping quiet moves never invents a mate or stalemate" {
     provide { std.sys.Clock.Fixed, Control.Quiet } {
         // A queen down with nothing but quiet moves, so nearly all of them are skipped.

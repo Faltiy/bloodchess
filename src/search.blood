@@ -853,14 +853,11 @@ priv fn many(p: params.TuneParams, depth: u64) -> u64 {
     params.live(p).lmp_base.to_u64() + depth * depth * params.live(p).lmp_scale.to_u64() / 100
 }
 
-/// One ply, where parts of a ply are added up.
-priv const PLY: i32 = 1_024
+/// Late move reductions: plies to take off, by depth and by how many moves came before.
+priv const REDUCTIONS: [[u8; 64]; 64] = reduction_table()
 
-/// Late move reductions: what to take off, by depth and by how many moves came before.
-priv const REDUCTIONS: [[i32; 64]; 64] = reduction_table()
-
-priv fn reduction_table() -> [[i32; 64]; 64] {
-    let t: [[i32; 64]; 64] = [[0; 64]; 64]
+priv fn reduction_table() -> [[u8; 64]; 64] {
+    let t: [[u8; 64]; 64] = [[0; 64]; 64]
     for depth in 1..64 {
         for tried in 1..64 {
             t[depth][tried] = usual_reduction(params.DEFAULT, depth, tried)
@@ -869,23 +866,22 @@ priv fn reduction_table() -> [[i32; 64]; 64] {
     t
 }
 
-/// In parts of a `PLY`.
-priv fn usual_reduction(p: params.TuneParams, depth: u64, tried: u64) -> i32 {
+priv fn usual_reduction(p: params.TuneParams, depth: u64, tried: u64) -> u8 {
     let product = std.f64.ln(depth.to_f64()) * std.f64.ln(tried.to_f64())
-    ((p.lmr_base.to_f64() + p.lmr_scale.to_f64() * product) / 100.0 * PLY.to_f64()).to_i32()
+    (p.lmr_base.to_f64() / 100.0 + p.lmr_scale.to_f64() / 100.0 * product).to_u8()
 }
 
 /// How much less deep to search a quiet move that was tried after `tried` others. `rating` is
-/// what `Ordering.rate` gave it. At least one ply is always left. Rounded only once, at the end.
+/// what `Ordering.rate` gave it. At least one ply is always left.
 priv fn reduction(p: params.TuneParams, depth: u64, tried: u64, rating: i32, is_pv: bool) -> u64 {
     if depth < params.live(p).lmr_depth.to_u64() || tried < params.live(p).lmr_moves.to_u64() { return 0 }
     let row = std.num.min(depth, 63)
     let column = std.num.min(tried, 63)
-    let less = if params.ENABLED { usual_reduction(p, row, column) } else { REDUCTIONS[row][column] }
-    if is_pv { less -= PLY }
+    let less = (if params.ENABLED { usual_reduction(p, row, column) } else { REDUCTIONS[row][column] }).to_i32()
+    if is_pv { less -= 1 }
     // Killers and countermoves have refuted something similar. For the rest, history decides.
-    less -= if ordering.is_refutation(rating) { PLY } else { rating * PLY / params.live(p).lmr_history }
-    std.num.clamp(less / PLY, 0, depth.to_i32() - 2).to_u64()
+    less -= if ordering.is_refutation(rating) { 1 } else { rating / params.live(p).lmr_history }
+    std.num.clamp(less, 0, depth.to_i32() - 2).to_u64()
 }
 
 /// Whether passing here can tell anything. Not twice in a row, which would only search the same
