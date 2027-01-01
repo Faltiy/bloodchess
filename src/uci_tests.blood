@@ -316,7 +316,7 @@ test "info lines mark scores that are only bounds" {
     ] {
         p.score = value
         p.bound = bound
-        assert info_line(p, [MOVE_NONE], .None) == "info depth 7 seldepth 9 score $want nodes 500 nps 250000 hashfull 3 time 2 pv 0000\n"
+        assert info_line(p, [MOVE_NONE], .None, board.Board.startpos().setup) == "info depth 7 seldepth 9 score $want nodes 500 nps 250000 hashfull 3 time 2 pv 0000\n"
     }
 }
 

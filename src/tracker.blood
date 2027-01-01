@@ -47,7 +47,7 @@ priv fn change_of(b: board.Board, m: Move) -> Change {
         c.gone_count = 2
     }
     if m.is_castle() {
-        let (rook_from, rook_to) = board.castling_rook(to)
+        let (rook_from, rook_to) = b.setup.rook_squares(m)
         let rook = b.piece_at(rook_from)
         c.gone[1] = Placed { piece: rook, square: rook_from }
         c.gone_count = 2
