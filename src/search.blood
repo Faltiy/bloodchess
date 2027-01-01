@@ -102,7 +102,7 @@ pub struct Searcher {
     priv nodes: u64
     priv seldepth: u64
     priv stopped: bool
-    /// How many lines the 50-move rule has ended. See the end of `negamax`.
+    /// How many lines the 50-move rule has ended, here or in a stored result. See the end of `negamax`.
     priv clock_draws: u64
     /// The best line of the last finished depth, or of a better move found since.
     priv line: Vec<Move>
@@ -387,10 +387,11 @@ needs { std.sys.Clock, Control } {
     if ply >= score.MAX_PLY - 1 { return s.evaluate(b, ply) }
 
     let hint = MOVE_NONE
-    if s.table.probe(b.hash) is .Some(known) {
+    if s.table.probe(table_key(b)) is .Some(known) {
         hint = known.best
-        if ply > 0 && known.depth.to_u64() >= depth && settles(known, ply, alpha, beta)
-            && b.halfmove_clock < NEAR_FIFTY && s.reuse_scores {
+        if ply > 0 && known.depth.to_u64() >= depth && settles(known, ply, alpha, beta) && s.reuse_scores {
+            // Positions before this one may have a lower clock, and must not keep this score.
+            if known.clocked { s.clock_draws += 1 }
             return known.score_at(ply)
         }
     }
@@ -509,12 +510,12 @@ needs { std.sys.Clock, Control } {
     let bound = if best >= beta { tt.Bound.Lower } else if best > alpha { tt.Bound.Exact } else { tt.Bound.Upper }
     // With `searchmoves` the root's result is not the position's true value.
     if ply > 0 || s.only.is_empty() {
-        if s.clock_draws == clock_draws {
-            s.table.store(b.hash, best_move, best, depth, bound, ply)
+        if s.clock_draws == clock_draws || b.halfmove_clock >= NEAR_FIFTY {
+            s.table.store(table_key(b), best_move, best, depth, bound, ply, s.clock_draws != clock_draws)
         } else {
-            // The 50-move rule may have shaped this score, and the table does not know the
-            // clock. Keep only the move: "at most `INF`" is true of every position.
-            s.table.store(b.hash, best_move, score.INF, 0, tt.Bound.Upper, ply)
+            // The 50-move rule may have shaped this score, and at this clock `table_key` leaves the
+            // clock out. Keep only the move: "at most `INF`" is true of every position.
+            s.table.store(table_key(b), best_move, score.INF, 0, tt.Bound.Upper, ply)
         }
     }
     best
@@ -646,9 +647,17 @@ needs { std.sys.Clock, Control } {
     if confirmed >= beta { value } else { confirmed }
 }
 
-/// The table does not know how close the 50-move rule is, so from here on its scores are not
-/// trusted, only its moves.
+/// From this clock on, each value of the clock has its own table entries, because the 50-move rule is
+/// near enough to change what a position is worth.
 priv const NEAR_FIFTY: u16 = 80
+
+/// Where the table keeps what is known of the position. Not for repetitions, which are found by
+/// `Board.hash` whatever the clock.
+@overflow(wrap)
+priv fn table_key(b: board.Board) -> u64 {
+    if b.halfmove_clock < NEAR_FIFTY { return b.hash }
+    b.hash ^ (b.halfmove_clock.to_u64() * 0x9E37_79B9_7F4A_7C15)
+}
 
 /// Whether a stored score answers the question a search with this window asks. An exact score
 /// inside the window would too, but taking it would cut the best line short, so such positions
