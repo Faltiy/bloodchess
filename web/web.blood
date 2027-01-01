@@ -47,10 +47,13 @@ pub fn engine_line(engine: u64, text: [u8]) needs { Page } {
             std.sys.Stdio.eprintln(legal.answer(words))
             return
         }
-        // `stop` could never arrive, and only it ends such a search.
-        if !words.is_empty() && words[0] == "go" && uci.parse_go(params.DEFAULT, words, Color.White, 0).infinite {
-            std.sys.Stdio.eprintln("info string give go a limit for both sides: this build cannot hear stop")
-            return
+        // `stop` and `ponderhit` could never arrive, and only they end such a search.
+        if !words.is_empty() && words[0] == "go" {
+            let go = uci.parse_go(params.DEFAULT, words, Color.White, 0)
+            if go.infinite || go.limits.ponder {
+                std.sys.Stdio.eprintln("info string give go a limit for both sides, without ponder: this build cannot hear stop")
+                return
+            }
         }
         let link = uci.Link.new()
         std.hot.with_box_mut<uci.Session, ()>(engine) { mut s => s.handle(line, link) }

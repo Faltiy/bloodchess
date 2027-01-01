@@ -14,6 +14,8 @@ priv struct Traffic {
     pending: Vec<str>
     /// The current search has no limit of its own.
     infinite: bool
+    /// The opponent has not moved yet, so the current search may not answer.
+    pondering: bool
     stop: bool
     quit: bool
     output: Writer
@@ -43,7 +45,7 @@ pub fn Link.new() -> Link {
     Link {
         inbox: std.sync.Channel.unbounded<str>()
         traffic: std.sync.Mutex.new(Traffic {
-            pending: [], infinite: false, stop: false, quit: false, output: Writer.new(), lost: .None
+            pending: [], infinite: false, pondering: false, stop: false, quit: false, output: Writer.new(), lost: .None
         })
     }
 }
@@ -81,16 +83,17 @@ pub fn Link.next(l: Link) -> Option<str> {
     .Some(line)
 }
 
-/// Call before each search. Forgets a `stop` meant for the last one.
-priv fn begin_search(l: Link, infinite: bool) {
+/// Call before each search. Forgets a `stop` or `ponderhit` meant for the last one.
+priv fn begin_search(l: Link, infinite: bool, pondering: bool) {
     l.traffic.with { mut t =>
         t.infinite = infinite
+        t.pondering = pondering
         t.stop = false
     }
 }
 
-/// Handles a line that arrives during a search. Anything but `stop`, `quit` and `isready`
-/// waits until the search is over.
+/// Handles a line that arrives during a search. Anything but `stop`, `ponderhit`,
+/// `quit` and `isready` waits until the search is over.
 priv fn Link.receive(l: Link, line: str) needs { std.sys.Stdio } {
     if line == "isready" {
         l.send("readyok\n")
@@ -98,7 +101,9 @@ priv fn Link.receive(l: Link, line: str) needs { std.sys.Stdio } {
     }
     l.traffic.with { mut t =>
         match line {
-            "stop" | "ponderhit" => { t.stop = true }
+            "stop" => { t.stop = true }
+            // Nothing else changes: a search without a limit still waits for `stop`.
+            "ponderhit" => { t.pondering = false }
             "quit" => {
                 t.stop = true
                 t.quit = true
@@ -108,8 +113,8 @@ priv fn Link.receive(l: Link, line: str) needs { std.sys.Stdio } {
     }
 }
 
-/// Whether the search should end: it was told to, nobody is listening any more, or it has no
-/// limit and input has ended, so nothing could ever stop it.
+/// Whether the search should end: it was told to, nobody is listening any more, or it waits
+/// for a command and input has ended, so nothing could ever stop it.
 priv fn should_stop(l: Link) -> bool needs { std.sys.Stdio } {
     let ended = false
     // Read no further than a `stop`: the next one belongs to a later search.
@@ -122,21 +127,29 @@ priv fn should_stop(l: Link) -> bool needs { std.sys.Stdio } {
             }
         }
     }
-    l.traffic.with { mut t => t.stop || t.lost.is_some() || ended && t.infinite }
+    l.traffic.with { mut t => t.stop || t.lost.is_some() || ended && (t.infinite || t.pondering) }
 }
 
-/// Holds back the answer to an infinite search that finished by itself.
-priv fn wait_for_stop(l: Link) needs { std.sys.Stdio } {
-    while !should_stop(l) {
+/// Whether UCI forbids an answer for now: to an infinite search before `stop`, and while pondering.
+priv fn must_wait(l: Link) -> bool { l.traffic.with { mut t => t.infinite || t.pondering } }
+
+/// Holds back the answer of a search that finished by itself too early. Does nothing, and reads
+/// nothing, if the answer may be given.
+priv fn wait_for_permission(l: Link) needs { std.sys.Stdio } {
+    while must_wait(l) && !should_stop(l) {
+        // `should_stop` may just have read `ponderhit`.
+        if !must_wait(l) { return }
         let line = l.inbox.recv() catch { std.sync.ChannelClosed { .. } => { return } }
         l.receive(line)
     }
 }
 
-/// Lets a search hear the GUI and report to it.
-priv layer Listening(link: Link): search.Control needs { std.sys.Stdio } {
+/// Lets a search hear the GUI and report to it. With `pieces`, the material on the board, it also
+/// shows the odds.
+priv layer Listening(link: Link, pieces: Option<i32>): search.Control needs { std.sys.Stdio } {
     fn stop_requested() -> bool { should_stop(link) }
-    fn report(p: search.Progress, line: [Move]) { link.send(info_line(p, line)) }
+    fn pondering() -> bool { link.traffic.with { mut t => t.pondering } }
+    fn report(p: search.Progress, line: [Move]) { link.send(info_line(p, line, pieces)) }
 }
 
 /// Puts lines from stdin into the queue until `quit`, the end of input or an error. Windows

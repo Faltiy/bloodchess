@@ -1,0 +1,60 @@
+// Copyright (C) 2026 Faltiy
+// SPDX-License-Identifier: GPL-3.0-only
+
+namespace wdl_fit
+
+/// Made-up positions whose results follow `c` exactly, apart from chance.
+priv fn drawn_from(c: wdl.Curve, seed: u64, n: u64) -> Part {
+    let rng = std.rand.seeded(seed)
+    let p = Part.new()
+    p.games = n
+    for _ in 0..n {
+        let value = rng.below(1201).to_i32() - 600
+        let pieces = rng.below(79).to_i32()
+        let (win, draw, _) = c.chances(value, pieces)
+        let x = rng.below(1_000_000).to_f64() / 1_000_000.0
+        p.samples.push(Sample { value, pieces, result: if x < win { 2 } else if x < win + draw { 1 } else { 0 } })
+    }
+    p
+}
+
+priv const TRUTH: wdl.Curve = wdl.Curve { even: [60.0, 90.0, 130.0, 160.0], width: [40.0, 60.0, 80.0, 100.0] }
+
+test "the fit finds the curve that made the results" {
+    let c = drawn_from(TRUTH, 93, 20_000).fit(false)
+    for i in 0..4 {
+        assert std.f64.abs(c.even[i] - TRUTH.even[i]) < 15.0
+        assert std.f64.abs(c.width[i] - TRUTH.width[i]) < 15.0
+    }
+    // On positions it has not seen it is as good as the truth, and better than a curve that
+    // ignores the material.
+    let other = drawn_from(TRUTH, 94, 20_000)
+    assert other.surprise(c) < other.surprise(TRUTH) + 0.002
+    assert other.surprise(c) + 0.005 < other.surprise(drawn_from(TRUTH, 93, 20_000).fit(true))
+}
+
+test "the calibration error is small for the truth and large for a wrong curve" {
+    let p = drawn_from(TRUTH, 95, 20_000)
+    let wrong = wdl.Curve { even: [300.0; 4], width: [60.0; 4] }
+    for result in 0..3 {
+        assert p.calibration(TRUTH, result).error() < 0.015
+        assert p.calibration(wrong, result).error() > 0.1
+    }
+}
+
+test "fit-wdl refuses files it cannot use, and changes nothing" {
+    provide { std.sys.Stdio.Capture, std.sys.MemFs } {
+        assert command([]) == 2
+        assert command(["missing.vf"]) == 2
+        std.sys.write_text("empty.vf", "")?
+        assert command(["empty.vf"]) == 2
+        std.sys.write_text("bad.vf", "this is not a file of games, and far too short")?
+        assert command(["bad.vf"]) == 2
+        assert std.sys.Stdio.Capture.stdout_text()? == ""
+        let said = std.sys.Stdio.Capture.stderr_text()?
+        assert said.contains("usage: bloodchess fit-wdl FILE")
+        assert said.contains("cannot read missing.vf")
+        assert said.contains("empty.vf has too few games")
+        assert said.contains("bad.vf is damaged")
+    }
+}

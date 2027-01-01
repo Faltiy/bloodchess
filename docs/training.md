@@ -124,7 +124,7 @@ So a compiled-in net costs its own size, about a second of building at width 256
 .\bloodchess.exe pack-net quantised.bin net1.net
 ```
 
-This works out the width from the size and adds a header with the format version, width, QA, QB, SCALE and a checksum (layout in `src/nnue.blood`). Widths are multiples of 16 up to 1,024. Then, over UCI:
+This works out the width from the size and adds a header with the format version, width, QA, QB, SCALE, a factor of 1 and a checksum (layout in `src/nnue.blood`). Widths are multiples of 16 up to 1,024. Then, over UCI:
 
 ```
 setoption name EvalFile value C:\nets\net1.net
@@ -135,6 +135,25 @@ The engine answers with an `info string`. If the file is missing, cut off, damag
 Files with weights larger than training can produce are refused too: 505 in the first layer, 127 in the second and 32,314 for the last bias. With these limits no sum can overflow, at any width up to 1,024.
 
 **A loaded net plays.** The search judges every position with it instead of the classical evaluation, and `eval` also shows its score, as `Net: ` and centipawns for the side to move. Loading or removing a net clears the hash table, because the two kinds of score do not mix. `bench` still uses the classical evaluation, and so does `datagen` without `--net` (see [Playing with a net](#playing-with-a-net)).
+
+## Keeping one scale
+
+The margins of the search are in centipawns. A net whose scores are 30% larger changes what all of them mean, so a good net can look bad. Before its matches, put every new net on the scale of the best one:
+
+```powershell
+.\bloodchess.exe scale-net net2.net net2-scaled.net --like net1-scaled.net
+```
+
+Without `--like` the scale is that of the classical evaluation. Use that for net 1, because today's margins belong to it.
+
+- **What it does:** both score the same 1,000 positions, and the new net gets the factor that makes the average absolute score the same. It then measures the result again. If that is more than 5% off, or the factor is not between 0.1 and 10, it writes nothing and exits with 2.
+- **The factor is stored in the net file,** in thousandths. The weights do not change. A factor in the `--like` net counts too, so the scale is handed on from net to net.
+- **Positions:** `src/scale_positions.blood`, two from each of our own games. Do not change them: factors measured on other positions cannot be compared.
+- **Mate scores:** the search limits every net score to 28,000 either way (`eval.adjust`), and mates start beyond that. A test searches with the highest and lowest scores any net can give, at the largest factor.
+- **Exactness:** `net_check.py` packs the net itself, with a factor of 1, so it still compares with bullet's own numbers.
+- **Search margins** are tuned again (#90) only after a net is accepted.
+
+**Not tested on trained nets.** There is none yet (#168). The tests use made-up nets, so the 5% between two real nets is still to be shown (#170).
 
 ## Following moves
 
@@ -230,7 +249,7 @@ Measured on 2026-12-31 on the dev PC under Linux (WSL), 5,000 nodes per move:
 
 - **Speed:** median and range of 4 alternating runs with seed 1, 15 games without and 25 with the net. Other programs were using the whole CPU, so this is CPU time, not the time on the clock as in the table further down. The two play different games, so this is not the cost of the net alone.
 - **Games ended early:** seeds 11 to 13, 50 games each. `datagen` now prints both counts with its progress, for the games of that run.
-- **The limits still have to be checked for a real net (#170):** 1,500 for a won game, 10 for a drawn one and 300 for an opening are in centipawns of the classical evaluation. A net has its own scale. If its share of games ended early is far from the classical one, look at these limits before making a large dataset.
+- **The limits still have to be checked for a real net (#170):** 1,500 for a won game, 10 for a drawn one and 300 for an opening are in centipawns of the classical evaluation. Put the net on that scale first with `scale-net` ([Keeping one scale](#keeping-one-scale)). If its share of games ended early is far from the classical one, look at these limits before making a large dataset.
 
 ### Several processes at once
 
@@ -332,7 +351,7 @@ Leave out `--old-net` to play against the classical evaluation. Both sides run t
 | 10,000 nodes per move | Does the net know more? | For information. It explains a loss on the clock |
 | `8+0.08` | Is it still better at its real speed? | **This one decides** |
 
-1. Before the matches, run `net_check.py` on the net (see [Checking the math](#checking-the-math)). A net that Blood scores differently from the trainer is not tested.
+1. Before the matches, run `net_check.py` on the net (see [Checking the math](#checking-the-math)). A net that Blood scores differently from the trainer is not tested. Then run `scale-net`, play with the file it writes, and log its factor.
 2. Use the match settings as they are: `--elo0 0 --elo1 10`, 5% error each way, 16 MB of hash. Choose the seed before the first game, and do not repeat a lost match with another one.
 3. Play the timed match on an idle PC, with no more games at once (`--concurrency`) than the CPU has cores. Losses on time (`time forfeit` in the output) mean the PC was too busy: play it again.
 4. The net is accepted only if the timed match ends with `ACCEPTED`. `UNDECIDED` is not enough.
@@ -348,6 +367,57 @@ What a result means:
 | Better | Not better | It knows more but is too slow. Make it faster or smaller |
 | Not better | Not better | Look at the exactness check, the dataset report, the amount of data, then the settings |
 | Not better | Better | Accept, but first check the speeds: the gain comes from there |
+
+After accepting a net or new evaluation weights, fit the win, draw and loss chances again (section 4.25 of `docs/writeup.md`).
+
+## After width 512
+
+The plan for the nets after #171 (BC-178, #267). Nothing here is built. Each step is one change and one net.
+
+**Where it leads.** Four strong engines have ended up with almost the same design. Read in their source on 2027-01-01:
+
+| Engine | King buckets | Other inputs | Width | Layers after it | Output buckets |
+|---|---|---|---|---|---|
+| [Obsidian](https://github.com/gab8192/Obsidian/blob/720614a61ed6201037516d555f0bd2f7e5aeae3c/src/nnue.h) | 13 | None | 1,536 | 16, 32 | 8 |
+| [Reckless](https://github.com/codedeliveryservice/Reckless/blob/01a2f98cbddfcb7b59e236678736174ad2afd624/src/nnue.rs) | 10 | Threats | 768 | 16, 32 | 8 |
+| [Caissa](https://github.com/Witek902/Caissa/blob/bb687ccc66d907baabf9410637685a49b54da76a/src/backend/PackedNeuralNetwork.hpp) | 32 | Threats, pawn pairs | 768 | 16, 32 | 8, each with and without queens |
+| [Viridithas](https://github.com/cosmobobak/viridithas/blob/54570e291018ecf3b9f3fee87c46a228f94e1a49/src/nnue/network.rs) | 16 | Threats, pawn pairs | 1,024 | 32, 32 | 8 |
+
+**The order:**
+
+| Step | Change | Needs first | Positions [Hobbes](https://github.com/kelseyde/hobbes-chess-engine/blob/d88f0038ea2c2bf7bfd1c6d39a59e0f739f9ecc6/network_history.txt) had for it |
+|---|---|---|---|
+| 1 | Finish #171: output buckets, mirrored king, width up to 512 | Net 1 (#168) | 115 million at width 128, 210 at 256, 310 at 384, 900 at 512 |
+| 2 | King input buckets, 4 at first | A Finny table ([nnue.md](nnue.md#king-buckets-and-finny-tables)) | 1.7 billion with 4 buckets at width 1,024. The net before, without buckets, had 1.2 billion |
+| 3 | Two small layers after the first, 16 and 32 wide | Step 4 planned with it, see below | About 28 billion, at width 1,280 |
+| 4 | Skip zeros in the first of these layers | Step 3. The net stays the same | None: a speedup, not a new net |
+| 5 | Threats, then pawn pairs, as two nets | The smaller weight limit in [nnue.md](nnue.md#threat-and-pawn-pair-inputs) | About 37.5 billion for its first net with threats (`hobbes-45`), about 40 billion for pawn pairs (`hobbes-47`) |
+
+**How to read the data column.** Hobbes trains only on its own games, as we do ([README](https://github.com/kelseyde/hobbes-chess-engine/blob/d88f0038ea2c2bf7bfd1c6d39a59e0f739f9ecc6/README.md)). The counts are what its log says it used, not the least that would have worked, and the log does not say whether they are before or after filtering. For steps 3 and 5 they are the sum of the sets listed for the first training stage. So they are a guide and no rule. We plan 20 to 50 million for net 1, less than half of what Hobbes had at the same width. If net 1 disappoints, try more data first.
+
+**Our own limit is making the data.** At the 1,100 positions per second under [Hardware and time](#hardware-and-time), with half surviving the filter, 900 million take about 19 days and 1.7 billion about 36. The 28 to 40 billion of steps 3 and 5 would take about 1.6 to 2.3 years on this PC. Those steps need many more positions per second, more PCs, or proof that less data is enough.
+
+**What to expect of step 3.** Hobbes logged 42.6 ± 11.6 Elo at 20,000 nodes and 9.0 ± 4.7 at `8+0.08` (`hobbes-39`). So most of the gain was lost again on the clock. The same net also got its first 8 output buckets and multiplied pairs of first-layer outputs, so the layers alone did not earn all of it. Later changes to the layers add to this number and are not in it.
+
+**Notes on the steps:**
+
+- **Step 2:** bullet's [`3_input_buckets.rs`](https://github.com/jw1912/bullet/blob/43e36092f8d659da15de82e9c7c2267bda48afdb/examples/progression/3_input_buckets.rs) has the training side: mirrored king buckets, and a shared set of input weights that is added to each bucket, so that rare buckets learn from all positions. Two weights are then added into one, so the trainer must clip both at 0.99 to stay within our limit of 505. The example does.
+- **Step 3:** the training side is [`4_multi_layer.rs`](https://github.com/jw1912/bullet/blob/43e36092f8d659da15de82e9c7c2267bda48afdb/examples/progression/4_multi_layer.rs), at width 1,024. It multiplies the first half of each player's outputs by the second half. The weights of the first small layer are `i8`, and the later layers are `f32`. The example says its file order is not the one for fast code.
+- **Overflow in step 3:** two products of a full `u8` (255) and an `i8` of 127 add up to 64,770, too much for `i16`. Reckless and Caissa shift the multiplied outputs right by 9 bits, so they are at most 127, and two products at most 32,258. Write the proof for our format before the code.
+- **`f32` in step 3:** "exactly the same score" then also depends on the order of the additions. Decide this in the format: a fixed order, or integers.
+- **Step 4 has not been measured here.** Section 4.17 of [writeup.md](writeup.md) found that skipping zeros does not pay, but for a layer with one output, where a skipped register saves a few instructions. Here each group of 4 inputs feeds 16 outputs or more, so a skipped group saves much more. All four engines above do it. How much it saves us depends on how many outputs of our net are 0. Count them on a trained net, then measure both kernels.
+- **Steps 3 and 4 belong together.** Train step 3 only when both kernels are ready and timed with made-up weights. Otherwise its timed match measures slow code.
+
+**For each change, in this order:**
+
+1. Write the format and the overflow proof in [nnue.md](nnue.md).
+2. Raise `VERSION` in `src/nnue.blood`. Extend `evaluate_plain` and `trainer/src/bin/reference.rs`.
+3. Get exact agreement from `net_check.py` with a made-up net.
+4. Only then train. Play both matches and add a row to the [net log](#net-log), also for a rejected net.
+
+**Stop when two steps in a row are not accepted at `8+0.08`.** Step 4 is not counted, because it has no net of its own.
+
+**Not verified:** how strong these designs would be for us, whether their authors chose them for the reasons given here, and the Elo numbers, which are from Hobbes' own log.
 
 ## Net log
 

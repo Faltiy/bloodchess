@@ -345,6 +345,7 @@ priv shareable service Seen { fn all() -> str; }
 priv layer Recorder: Control, Seen {
     let text: std.sync.Shared<std.sync.Mutex<str>> = std.sync.Shared.new_mutex<str>("")
     fn stop_requested() -> bool { false }
+    fn pondering() -> bool { false }
     fn report(p: Progress, line: [Move]) { if p.bound == tt.Bound.Exact { record(text, p, line) } }
     fn all() -> str { recorded(text) }
 }
@@ -382,6 +383,7 @@ test "each depth is reported with a line of legal moves" {
 priv layer Kinds: Control, Seen {
     let text: std.sync.Shared<std.sync.Mutex<str>> = std.sync.Shared.new_mutex<str>("")
     fn stop_requested() -> bool { false }
+    fn pondering() -> bool { false }
     fn report(p: Progress, line: [Move]) {
         let kind = match p.bound { .Exact => "exact", .Lower => "lower", .Upper => "upper", .None => "none" }
         std.sync.Shared.with_mutex(text) { mut t => t.push("${p.depth} $kind ${p.score} ${line.len()}\n") }
@@ -390,10 +392,10 @@ priv layer Kinds: Control, Seen {
 }
 
 test "a score outside the window is reported as a bound, and then exactly" {
-    // From self-play. A change to the search may move the jump to another depth; then pick others.
+    // Mostly from self-play. A change to the search may move the jump to another depth; then pick others.
     for (fen, kind) in [
         ("1r3rk1/p1qpn2p/2pb1p1P/n5p1/P2NPPQ1/2PB2PR/2P5/R1B1K3 b Q - 1 19", "upper"),
-        ("2r1kb2/Qb2ppp1/1pq2n2/8/8/2N5/PPPP1PPP/R1B1K1NR w KQ - 0 13", "upper"),
+        ("r1b1k2r/ppppnppp/2n2q2/2b5/3NP3/2P1B3/PP3PPP/RN1QKB1R w KQkq - 1 7", "upper"),
         ("rnb1kbnr/1p3ppp/8/q2p4/pp6/3P4/P1PNPPPP/R2QKBNR b KQkq - 1 10", "lower"),
         ("3rkb1r/pq1bpp2/5n1p/1BB1N1p1/Pp2P3/2P4P/1PQ2PP1/R4RK1 b k - 0 18", "lower"),
     ] {
@@ -565,7 +567,7 @@ test "the score always belongs to the move it is given with" {
             }
             last = found
         }
-        assert changes == 2
+        assert changes == 3
     }
 }
 
@@ -763,6 +765,7 @@ test "time limits" {
 
 priv layer StopAtOnce: Control {
     fn stop_requested() -> bool { true }
+    fn pondering() -> bool { false }
     fn report(_p: Progress, _line: [Move]) { () }
 }
 
@@ -1008,12 +1011,19 @@ test "a net changes the search, and without it everything is as before" {
 test "a net can never claim a mate" {
     provide { std.sys.Clock.Fixed, Control.Quiet } {
         let s = Searcher.new(1)
-        s.use_net(.Some(nnue.loudest_net()))
         let b = board.Board.startpos()
-        // Each side thinks it is winning by as much as possible, so the sign depends on the depth.
-        for depth in 1..=4 {
-            let value = s.run(mut b, Limits { depth }).score
-            assert value == score.MATE_BOUND || value == -score.MATE_BOUND
+        for (width, factor) in [(128u64, nnue.FACTOR_ONE), (1024, nnue.FACTOR_ONE), (1024, nnue.MAX_FACTOR)] {
+            for high in [true, false] {
+                s.use_net(.Some(nnue.loudest_net(width, factor, high)))
+                // No net can score higher or lower than these, so the limit holds for all of them.
+                let raw = s.net_score(b) ?? 0
+                assert score.is_mate(raw) && (raw > 0) == high
+                // Each side thinks the same of itself, so the sign depends on the depth.
+                for depth in 1..=4 {
+                    let value = s.run(mut b, Limits { depth }).score
+                    assert !score.is_mate(value) && value.abs() == score.MATE_BOUND
+                }
+            }
         }
     }
 }
@@ -1132,7 +1142,8 @@ test "the frame of a position says what the search found out about it" {
     provide { std.sys.Clock.Fixed, Control.Quiet } {
         let b = board.Board.startpos()
         let s = Searcher.new(1)
-        let found = s.run(mut b, Limits { depth: 4 })
+        // Deeper, the table may already know the position below and leave nothing to find out.
+        let found = s.run(mut b, Limits { depth: 2 })
         let root = s.stack.before(0, 0)
         // The root is never skipped over, so all its 20 moves were searched.
         assert root.move_count == 20 && root.tt_hit && !root.checked && root.static_eval == stack.NO_EVAL
@@ -1147,5 +1158,86 @@ test "the frame of a position says what the search found out about it" {
         let _ = s.run(mut c, Limits { depth: 2 })
         let checked = s.stack.before(0, 0)
         assert checked.checked && checked.move_count == 2 && checked.static_eval == stack.NO_EVAL
+    }
+}
+
+test "confirming a null move keeps what is known about the position" {
+    provide { std.sys.Clock.Fixed, Control.Quiet } {
+        let s = Searcher.new(1)
+        // White is a queen up, so passing looks fine, and at this depth that must be confirmed.
+        let b = board.Board.from_fen("4k3/pp6/8/8/8/8/PP6/3QK3 w - - 0 1")?
+        s.stack.frames[stack.slot(0)].played = Move.new(Square.new(0, 0), Square.new(0, 1), 0)
+        s.limits.nodes = 200_000
+        let value = eval.evaluate(b)
+        let beta = value - 500
+        s.stack.enter(1, false)
+        s.stack.frames[stack.slot(1)].static_eval = value
+        assert pass(mut s, mut b, params.DEFAULT.null_verify_depth.to_u64(), 1, beta, value, Node.Cut) >= beta
+        let f = s.stack.before(1, 0)
+        assert !s.stopped && f.static_eval == value && f.move_count == 0
+    }
+}
+
+/// The opponent moves after `looks` questions.
+priv layer PonderFor(looks: u64): Control {
+    let asked: std.sync.Shared<std.sync.Mutex<u64>> = std.sync.Shared.new_mutex<u64>(0)
+    fn stop_requested() -> bool { false }
+    fn pondering() -> bool { std.sync.Shared.with_mutex(asked) { mut n => { n += 1; n <= looks } } }
+    fn report(_p: Progress, _line: [Move]) { () }
+}
+
+test "while pondering no time limit counts, and then all of it is left" {
+    let b = board.Board.from_fen(KIWIPETE)?
+    for looks in [0u64, 1, 20] {
+        provide { std.sys.Clock.Test, PonderFor(looks) } {
+            std.sys.Clock.Test.set_step(std.time.millis(1))
+            let s = Searcher.new(1)
+            let hard = s.run(mut b, Limits { hard_ms: 10, ponder: true })
+            // Each look at the clock takes 1 ms, and there is another one after each depth.
+            assert hard.nodes > looks * 1024 && hard.nodes <= (looks + 11) * 1024
+        }
+        provide { std.sys.Clock.Test, PonderFor(looks) } {
+            std.sys.Clock.Test.set_step(std.time.millis(1))
+            let s = Searcher.new(1)
+            let soft = s.run(mut b, Limits { soft_ms: 0, ponder: true })
+            assert soft.nodes > looks * 1024
+        }
+    }
+}
+
+test "several lines: each is the best without the ones before" {
+    provide { std.sys.Clock.Fixed, Control.Quiet } {
+        for fen in [KIWIPETE, "8/2p5/3p4/KP5r/1R3p1k/8/4P1P1/8 w - - 0 1"] {
+            let b = board.Board.from_fen(fen)?
+            let s = Searcher.new(1)
+            // Without guesses, the value of a move does not depend on the order of the search.
+            s.trust_order = false
+            s.reuse_scores = false
+            let found = s.run(mut b, Limits { depth: 2, lines: 4, stop_at_mate: false })
+            assert s.choices.len() == 4 && found.best == s.choices[0].line[0] && found.score == s.choices[0].score
+            for i in 1..4 { assert s.choices[i - 1].score >= s.choices[i].score }
+            for i in 0..4 {
+                let alone = Searcher.new(1)
+                alone.trust_order = false
+                alone.reuse_scores = false
+                alone.only = [s.choices[i].line[0]]
+                assert alone.run(mut b, Limits { depth: 2, stop_at_mate: false }).score == s.choices[i].score
+            }
+            assert s.taken.is_empty() && b.to_fen() == fen
+        }
+    }
+}
+
+test "several lines, stopped anywhere, give a legal move" {
+    provide { std.sys.Clock.Fixed, Control.Quiet } {
+        let b = board.Board.from_fen(KIWIPETE)?
+        let s = Searcher.new(1)
+        let nodes: u64 = 1
+        while nodes < 20_000 {
+            let found = s.run(mut b, Limits { nodes, lines: 300 })
+            assert found.nodes == nodes && s.choices.len() == 48 && s.taken.is_empty()
+            assert movegen.parse_uci(b, found.best.to_uci())? == found.best && found.best == s.line[0]
+            nodes = nodes * 3 / 2 + 1
+        }
     }
 }
