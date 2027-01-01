@@ -288,7 +288,7 @@ Dev PC: Ryzen 5 5600X (6 cores), RTX 3060 12 GB, 32 GB RAM, about 960 GB free di
 .\bloodchess.exe tune games.vf
 ```
 
-This fits the weights in `src/eval.blood` to the results of training games, known as Texel tuning (BC-112). It only suggests: it writes `games.vf.weights.txt`, with every weight before and after, and changes nothing in the engine. New weights are a functional change and must win a match, see section 4.10 of `docs/writeup.md`. Files from `datagen` can be joined into one, since a file is just games one after another.
+This fits the evaluation weights (`src/params.blood`, and the piece-square tables in `src/eval.blood`) to the results of training games, known as Texel tuning (BC-112). It only suggests: it writes `games.vf.weights.txt`, with every weight before and after, and changes nothing in the engine. New weights are a functional change and must win a match, see section 4.10 of `docs/writeup.md`. Files from `datagen` can be joined into one, since a file is just games one after another.
 
 - **Positions** are those the trainer would keep, see [Checking a dataset](#checking-a-dataset).
 - **Split by game:** a fifth of the games are held back for validation and never fitted. The start position decides, so games from the same opening stay together, in any file and any order.
