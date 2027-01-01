@@ -38,20 +38,17 @@ pub fn captures(b: board.Board, mut out: MoveList) {
 }
 
 /// Exactly the legal moves.
-pub fn legal(b: board.Board, mut out: MoveList) { legal_part(b, .All, b.king_threats(b.side), mut out) }
+pub fn legal(b: board.Board, mut out: MoveList) { legal_part(b, .All, mut out) }
 
-/// The legal ones among `captures`. `threats` are those to the side to move.
-pub fn legal_tactical(b: board.Board, threats: board.KingThreats, mut out: MoveList) {
-    legal_part(b, .Tactical, threats, mut out)
-}
+/// The legal ones among `captures`.
+pub fn legal_tactical(b: board.Board, mut out: MoveList) { legal_part(b, .Tactical, mut out) }
 
 /// The legal moves that `legal_tactical` leaves out.
-pub fn legal_rest(b: board.Board, threats: board.KingThreats, mut out: MoveList) {
-    legal_part(b, .Rest, threats, mut out)
-}
+pub fn legal_rest(b: board.Board, mut out: MoveList) { legal_part(b, .Rest, mut out) }
 
-priv fn legal_part(b: board.Board, part: Part, threats: board.KingThreats, mut out: MoveList) {
+priv fn legal_part(b: board.Board, part: Part, mut out: MoveList) {
     let king = b.king_square(b.side)
+    let threats = b.king_threats(b.side)
     // Only the king can answer two checks at once.
     if std.u64.clear_lowest(threats.checkers) == 0 {
         generate(b, part, Restriction.new(king, threats), mut out)
@@ -108,13 +105,13 @@ pub fn parse_uci(b: board.Board, text: str) -> Move fails { MoveError } {
     fail .Illegal
 }
 
-/// Whether a pseudo-legal move keeps the mover's king out of check. `threats` are those to the
-/// side to move, so that one computation serves every move of a position.
-pub fn is_legal(b: board.Board, threats: board.KingThreats, m: Move) -> bool {
+/// Whether a pseudo-legal move keeps the mover's king out of check.
+pub fn is_legal(b: board.Board, m: Move) -> bool {
     if m.is_en_passant() { return b.ep_is_safe(m.from()) }
     let king = b.king_square(b.side)
     // Castling out of check or across an attacked square is not pseudo-legal to begin with.
     if m.from() == king { return is_safe_for_king(b, king, m.to()) }
+    let threats = b.king_threats(b.side)
     if std.u64.clear_lowest(threats.checkers) != 0 { return false }
     bitboard.has(Restriction.new(king, threats).allowed(m.from()), m.to())
 }
