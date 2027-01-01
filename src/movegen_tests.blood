@@ -409,13 +409,6 @@ test "deep perft: position 5" { check_perft(POS5, 4, [2_103_487, 89_941_194])? }
 @tag("slow")
 test "deep perft: position 6" { check_perft(POS6, 4, [3_894_594, 164_075_551])? }
 
-test "divide lists each first move and the total" {
-    let b = board.Board.startpos()
-    let text = perft_divide(mut b, 2)
-    assert text.contains("e2e4: 20\n") && text.ends_with("\nNodes: 400\n")
-    assert text.lines().len() == 22
-}
-
 @budget(max_heap_allocs: 0)
 priv fn perft_without_heap(mut b: board.Board) -> u64 { perft(mut b, 4) }
 

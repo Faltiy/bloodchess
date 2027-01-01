@@ -152,11 +152,11 @@ needs { std.sys.Stdio, std.sys.Clock, std.sys.Fs } {
             }
         }
         "go" => {
-            if is_perft(words) { s.perft(words[2], link) } else { s.go(words, link) }
+            if is_perft(words) { run_perft(mut s, words[2], link) } else { s.go(words, link) }
         }
-        "perft" if words.len() == 2 => s.perft(words[1], link)
+        "perft" if words.len() == 2 => run_perft(mut s, words[1], link)
         "bench" => {
-            if bench_reply(words) is .Some(text) { link.send(text) }
+            if stoppable_bench(words, link) is .Some(text) { link.send(text) }
         }
         "d" => {
             link.send(describe(s.board))
@@ -634,22 +634,75 @@ pub fn info_line(p: search.Progress, line: [Move], pieces: Option<i32>, setup: b
     out
 }
 
-/// Counts positions for debugging. Does not listen for `stop`.
 /// `go perft N` counts moves and is no search.
 priv fn is_perft(words: Vec<str>) -> bool { words.len() == 3 && words[1] == "perft" }
 
-priv fn Session.perft(mut s: Session, depth: str, link: Link) needs { std.sys.Stdio, std.sys.Clock } {
+/// How deep `perft` counts without listening: a few milliseconds of work at most, as a rule.
+priv const DEAF_DEPTH: u64 = 3
+
+/// `movegen.perft`, but `None` as soon as it is told to stop.
+priv fn count(mut b: board.Board, depth: u64, link: Link) -> Option<u64> needs { std.sys.Stdio } {
+    if should_stop(link) { return .None }
+    if depth <= DEAF_DEPTH { return .Some(movegen.perft(mut b, depth)) }
+    let moves = MoveList.new()
+    movegen.legal(b, mut moves)
+    let nodes: u64 = 0
+    for i in 0..moves.len() {
+        let m = moves.at(i)
+        b.make_move(m)
+        let below = count(mut b, depth - 1, link)
+        b.unmake_move(m)
+        let .Some(n) = below else { return .None }
+        nodes += n
+    }
+    .Some(nodes)
+}
+
+/// `perft` split by first move, one `e2e4: 20` per line and then the total. Comparing it with
+/// another engine's output shows which move a wrong count comes from. `None` if it was stopped.
+priv fn perft_divide(mut b: board.Board, depth: u64, link: Link) -> Option<str>
+needs { std.sys.Stdio } requires depth > 0 {
+    let moves = MoveList.new()
+    movegen.legal(b, mut moves)
+    let out = ""
+    let total: u64 = 0
+    for i in 0..moves.len() {
+        let m = moves.at(i)
+        b.make_move(m)
+        let below = count(mut b, depth - 1, link)
+        b.unmake_move(m)
+        let .Some(nodes) = below else { return .None }
+        out.push("${b.setup.to_uci(m)}: $nodes\n")
+        total += nodes
+    }
+    out.push("\nNodes: $total\n")
+    .Some(out)
+}
+
+/// Counts positions for debugging.
+priv fn run_perft(mut s: Session, depth: str, link: Link) needs { std.sys.Stdio, std.sys.Clock } {
     let .Some(n) = number(depth) else { return }
     if n == 0 || n > 20 { return }
     let start = std.sys.Clock.now()
-    link.send(movegen.perft_divide(mut s.board, n))
+    begin_search(link, false, false)
+    let .Some(text) = perft_divide(mut s.board, n, link) else {
+        link.send("info string perft was stopped, so the count is incomplete\n")
+        return
+    }
+    link.send(text)
     let ms = std.sys.Clock.now().saturating_sub(start) / 1_000_000
     link.send("Time: $ms ms\n")
 }
 
+/// `bench_reply` that listens to the GUI.
+priv fn stoppable_bench(words: Vec<str>, link: Link) -> Option<str> needs { std.sys.Stdio, std.sys.Clock } {
+    begin_search(link, false, false)
+    provide { Stoppable(link) } { bench_reply(words) }
+}
+
 /// Carries out `bench [depth]`, or returns `None` if the depth is not a number from 1 up. Leaves
-/// the game alone and does not listen for `stop`, since a partial count means nothing.
-pub fn bench_reply(words: Vec<str>) -> Option<str> needs { std.sys.Clock } {
+/// the game alone. A stopped one gives no numbers, since a partial count means nothing.
+pub fn bench_reply(words: Vec<str>) -> Option<str> needs { std.sys.Clock, search.Control } {
     let depth = bench.DEFAULT_DEPTH
     if words.len() > 2 { return .None }
     if words.len() == 2 {
@@ -658,7 +711,8 @@ pub fn bench_reply(words: Vec<str>) -> Option<str> needs { std.sys.Clock } {
         depth = n
     }
     match try bench.run(depth) {
-        .Ok(totals) => .Some(totals.to_text())
+        .Ok(.Some(totals)) => .Some(totals.to_text())
+        .Ok(.None) => .Some("info string bench was stopped, so there is no count\n")
         .Err(e) => .Some("info string bench has a bad position: $e\n")
     }
 }

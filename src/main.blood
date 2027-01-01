@@ -40,7 +40,8 @@ needs { std.sys.Stdio, std.sys.Clock, std.sys.Process, std.sys.Fs, std.tasks.Tas
         return 0
     }
     if !args.is_empty() && args[0] == "bench" {
-        let .Some(text) = uci.bench_reply(args) else {
+        let reply = provide { search.Control.Quiet } { uci.bench_reply(args) }
+        let .Some(text) = reply else {
             std.sys.Stdio.eprintln("usage: bloodchess bench [depth]")
             return 1
         }
