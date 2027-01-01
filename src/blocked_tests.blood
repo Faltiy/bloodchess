@@ -273,6 +273,7 @@ test "positions that only look blocked keep their score" {
 }
 
 @tag("slow")
+@timeout(ms: 120_000)
 test "the positions that only look blocked are won" {
     provide { std.sys.Clock.Fixed, search.Control.Quiet } {
         for fen in WON {
@@ -330,6 +331,7 @@ test "what is called blocked is a certain draw" {
 }
 
 @tag("slow")
+@timeout(ms: 120_000)
 test "what is called blocked is a certain draw, many positions" (seed: u64) {
     let (draws, known, wrong) = compare(seed, 300)
     std.test.assert_eq("wrong", wrong, "")

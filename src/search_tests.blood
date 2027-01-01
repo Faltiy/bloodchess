@@ -231,10 +231,12 @@ test "a high 50-move clock does not make endings much slower" {
     provide { std.sys.Clock.Fixed, Control.Quiet } {
         for placement in ["8/8/8/3k4/8/8/4R3/4K3", "4k3/8/8/8/8/2N5/1B6/4K3"] {
             let nodes: Vec<u64> = []
-            for clock in [0u64, 75, 80, 90] {
+            // Without entries of their own, the worst of these clocks takes more than 50 times as long.
+            // Deeper searches swing too much to tell: see BC-077 in section 7.1 of docs/writeup.md.
+            for clock in [0u64, 75, 78, 81, 84, 87, 90, 93, 96] {
                 let b = board.Board.from_fen("$placement w - - $clock 120")?
                 let s = Searcher.new(16)
-                nodes.push(s.run(mut b, Limits { depth: 12 }).nodes)
+                nodes.push(s.run(mut b, Limits { depth: 11 }).nodes)
             }
             for n in nodes { assert n <= nodes[0] * 10 }
         }

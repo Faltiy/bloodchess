@@ -39,6 +39,7 @@ import math
 import os
 import queue
 import random
+import signal
 import subprocess
 import sys
 import threading
@@ -520,21 +521,26 @@ def match(args, tc, saved):
             for e in engines:
                 e.close()
 
+    # Ctrl+C only leaves a note. As an exception, a second one could break off the cleanup after the
+    # first, and `timeout -s INT` sends two at once.
+    interrupted = threading.Event()
+    before = signal.signal(signal.SIGINT, lambda *_: interrupted.set())
     threads = [threading.Thread(target=worker) for _ in range(args.concurrency)]
     for t in threads:
         t.start()
     while any(t.is_alive() for t in threads):
-        try:
-            for t in threads:
-                # On Windows, Ctrl+C is only noticed between waits.
-                t.join(0.2)
-        except KeyboardInterrupt:
+        for t in threads:
+            # On Windows, Ctrl+C is only noticed between waits.
+            t.join(0.2)
+        if interrupted.is_set():
             with lock:
                 if not done.is_set():
                     args.stopped = True
                     done.set()
                     for e in running:
                         e.proc.kill()
+    if not args.stopped:
+        signal.signal(signal.SIGINT, before)
 
     if pairs:
         llr = report()
