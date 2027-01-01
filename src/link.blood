@@ -144,11 +144,12 @@ priv fn wait_for_permission(l: Link) needs { std.sys.Stdio } {
     }
 }
 
-/// Lets a search hear the GUI and report to it.
-priv layer Listening(link: Link): search.Control needs { std.sys.Stdio } {
+/// Lets a search hear the GUI and report to it. With `pieces`, the material on the board, it also
+/// shows the odds.
+priv layer Listening(link: Link, pieces: Option<i32>): search.Control needs { std.sys.Stdio } {
     fn stop_requested() -> bool { should_stop(link) }
     fn pondering() -> bool { link.traffic.with { mut t => t.pondering } }
-    fn report(p: search.Progress, line: [Move]) { link.send(info_line(p, line)) }
+    fn report(p: search.Progress, line: [Move]) { link.send(info_line(p, line, pieces)) }
 }
 
 /// Puts lines from stdin into the queue until `quit`, the end of input or an error. Windows

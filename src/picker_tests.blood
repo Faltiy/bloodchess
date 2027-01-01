@@ -1,0 +1,133 @@
+// Copyright (C) 2026 Faltiy
+// SPDX-License-Identifier: GPL-3.0-only
+
+namespace picker
+
+priv const FENS: [str; 8] = [
+    "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1"
+    "r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1"
+    "8/2p5/3p4/KP5r/1R3p1k/8/4P1P1/8 w - - 0 1"
+    "r3k2r/Pppp1ppp/1b3nbN/nP6/BBP1P3/q4N2/Pp1P2PP/R2Q1RK1 w kq - 0 1"
+    "rnbq1k1r/pp1Pbppp/2p5/8/2B5/8/PPP1NnPP/RNBQK2R w KQ - 1 8"
+    // In check, with en passant as one answer.
+    "8/8/8/2k5/3Pp3/8/8/4K3 b - d3 0 1"
+    // Checkmate and stalemate.
+    "R5k1/5ppp/8/8/8/8/8/4K3 b - - 0 1"
+    "7k/5Q2/6K1/8/8/8/8/8 b - - 0 1"
+]
+
+/// Everything a picker hands out. From the move numbered `skip_at` on, quiet moves that give no
+/// check are skipped.
+priv fn drain(b: board.Board, o: ordering.Ordering, hint: Move, killers: [Move; 2], counter: Move, skip_at: u64, mut out: MoveList) {
+    let moves = MoveList.new()
+    let scores = MoveScores.new()
+    let p = Picker.new(b, hint, killers, counter)
+    for i in 0..MAX_MOVES {
+        let m = p.next(b, o, mut moves, mut scores, i)
+        if i == skip_at && !m.is_none() && !p.skip_quiets(b, mut moves, mut scores, i) {
+            m = p.next(b, o, mut moves, mut scores, i)
+        }
+        if m.is_none() { break }
+        out.push(m)
+    }
+    // The list is what the search learns from, so it must hold the moves in the order tried.
+    assert moves.len() == out.len()
+    for i in 0..out.len() { assert moves.at(i) == out.at(i) }
+}
+
+priv fn has(l: MoveList, m: Move) -> bool {
+    for i in 0..l.len() { if l.at(i) == m { return true } }
+    false
+}
+
+/// A legal move, or often a move of another position, or none.
+priv fn any_move(mut random: zobrist.SplitMix64, here: MoveList, elsewhere: MoveList, quiet: bool) -> Move {
+    let from_here = random.next() % 4 != 0
+    let n = if from_here { here.len() } else { elsewhere.len() }
+    if n == 0 || random.next() % 8 == 0 { return MOVE_NONE }
+    let k = random.next() % n
+    let m = if from_here { here.at(k) } else { elsewhere.at(k) }
+    if quiet && !m.is_quiet() { MOVE_NONE } else { m }
+}
+
+test "every legal move comes exactly once, whatever is remembered" {
+    let random = zobrist.SplitMix64.new(74)
+    let o = ordering.Ordering.new()
+    let elsewhere = MoveList.new()
+    for game in 0..160u64 {
+        let b = board.Board.from_fen(FENS[game % 8])?
+        for _ in 0..40 {
+            let legal = MoveList.new()
+            movegen.legal(b, mut legal)
+            let hint = any_move(mut random, legal, elsewhere, false)
+            let first = any_move(mut random, legal, elsewhere, true)
+            let second = any_move(mut random, legal, elsewhere, true)
+            let counter = any_move(mut random, legal, elsewhere, true)
+            let out = MoveList.new()
+            drain(b, o, hint, [first, second], counter, MAX_MOVES, mut out)
+            // As many as there are, and each of them: so none twice.
+            assert out.len() == legal.len()
+            for i in 0..legal.len() { assert has(out, legal.at(i)) }
+            if has(legal, hint) { assert out.at(0) == hint }
+
+            // Skipping leaves what came before, and after that the checks and the other moves that
+            // are not quiet.
+            let skip_at = random.next() % 12
+            let some = MoveList.new()
+            drain(b, o, hint, [first, second], counter, skip_at, mut some)
+            let c = checks.Checks.of(b)
+            let n: u64 = 0
+            for i in 0..out.len() {
+                let m = out.at(i)
+                if i >= skip_at && m.is_quiet() && !c.given_by(b, m) { continue }
+                // Skipping may change the order of moves that are rated the same.
+                assert if i < skip_at { some.at(n) == m } else { has(some, m) }
+                n += 1
+            }
+            assert n == some.len()
+
+            if legal.is_empty() { break }
+            elsewhere.clear()
+            for i in 0..legal.len() { elsewhere.push(legal.at(i)) }
+            b.make_move(legal.at(random.next() % legal.len()))
+        }
+    }
+}
+
+test "moves come group by group" {
+    // White can win a rook on d5 or a knight on b8, promote on a8, or lose the queen on h6.
+    let b = board.Board.from_fen("1n2k3/P5p1/7p/3r4/4P3/2N5/3Q4/4K3 w - - 0 1")?
+    let o = ordering.Ordering.new()
+    let hint = movegen.parse_uci(b, "e1e2")?
+    let killers = [movegen.parse_uci(b, "e1f1")?, movegen.parse_uci(b, "d2e3")?]
+    let counter = movegen.parse_uci(b, "c3a4")?
+    let out = MoveList.new()
+    drain(b, o, hint, killers, counter, MAX_MOVES, mut out)
+    let n = out.len()
+    let losing = movegen.parse_uci(b, "d2h6")?
+    for i in 0..n {
+        let m = out.at(i)
+        if i == 0 { assert m == hint }
+        // Two promotions to a queen and three ways to take the rook.
+        if i >= 1 && i <= 5 { assert !m.is_quiet() && m != losing && (!m.is_promotion() || m.promotion_kind() == PieceType.Queen) }
+        if i == 6 { assert m == killers[0] }
+        if i == 7 { assert m == killers[1] }
+        if i == 8 { assert m == counter }
+        // Six promotions to lesser pieces come last, and the losing capture just before them.
+        if i >= 9 && i < n - 7 { assert m.is_quiet() }
+        if i == n - 7 { assert m == losing }
+        if i >= n - 6 { assert m.is_promotion() && m.promotion_kind() != PieceType.Queen }
+    }
+}
+
+test "quiet moves are not generated before their turn" {
+    let b = board.Board.from_fen(FENS[1])?
+    let o = ordering.Ordering.new()
+    let hint = movegen.parse_uci(b, "e1g1")?
+    let moves = MoveList.new()
+    let scores = MoveScores.new()
+    let p = Picker.new(b, hint, [MOVE_NONE; 2], MOVE_NONE)
+    assert p.next(b, o, mut moves, mut scores, 0) == hint && moves.len() == 1
+    assert p.next(b, o, mut moves, mut scores, 1).is_capture()
+    for i in 1..moves.len() { assert !moves.at(i).is_quiet() }
+}
