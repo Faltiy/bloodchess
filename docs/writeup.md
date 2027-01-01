@@ -42,7 +42,7 @@ Why Blood makes an interesting host for a chess engine:
 
 ### Non-Goals (for v1)
 - NNUE / machine-learned evaluation. The engine can already run a net given with `EvalFile`, but none comes with it. It follows once the classical search is strong enough to teach it: see [`training.md`](training.md).
-- Multi-threaded Lazy SMP search (keep v1 single-threaded and rock-solid; Blood's structured concurrency / `CachePadded<T>` makes SMP a clean v2 stretch goal).
+- Multi-threaded search was not a goal of the first version. It came later (section 4.29).
 - Endgame tablebases (Syzygy), or an opening book that comes with the engine. It can read one you supply: see `BookFile` in section 4.7.
 - Custom GUI (use standard UCI clients first; native `pkg/ui` or WebAssembly UI is an optional stretch goal).
 
@@ -84,7 +84,7 @@ Commit `7dac46b` of `main`. The project is still changing, and this is not a rel
 | Size | 45 source files in `src/` with 10,551 lines, and 44 test files with 8,570 |
 | Tests | 418, slow ones included, all passed on Linux |
 | `bench` | 193,921 nodes at depth 9 |
-| Search | One thread. Iterative deepening with aspiration windows, principal variation search, a transposition table that quiescence search uses too, null moves, late move reductions, and the pruning listed in section 7.1 |
+| Search | One thread, or several that share the table (section 4.29). Iterative deepening with aspiration windows, principal variation search, a transposition table that quiescence search uses too, null moves, late move reductions, and the pruning listed in section 7.1 |
 | Evaluation | The hand-written terms of section 4.5. A net only if the user gives one |
 | Perft and search speed | 26.4 M, 25.7 M and 2.45 M nodes per second for `startpos` perft 6, Kiwipete perft 5 and `bench 12`, on a busy PC: row "State of `main`" in section 7 |
 | Tactics, 100,000 nodes | 258 of 300 Lichess puzzles and 248 of 300 WAC positions (section 7.4) |
@@ -119,6 +119,7 @@ Commit `7dac46b` of `main`. The project is still changing, and this is not a rel
 | `src/stack.blood` | What the search remembers about each ply: move, killers, static value, check, counters | Empty frames on both sides, so looking back from the root needs no test and no bounds check |
 | `src/checks.blood` | Which quiet moves give check, told without making them | Tested against making every move |
 | `src/search.blood` | Iterative deepening, principal variation search with pruning and reductions, quiescence search | `needs { std.sys.Clock, Control }`, so tests can fake time and `stop` |
+| `src/helpers.blood` | Threads that search along and share the table (section 4.29) | `scope` / `fork`, `std.tasks.par_for_chunks_mut`, `std.sync.Mutex` |
 | `src/hidden.blood` | The `hidden` command: short mates and zugzwangs that pruning can hide, and the nodes to find each | Same count on every run and machine |
 | `src/bench.blood` | The `bench` command: 24 fixed positions and the node count that `bench.txt` records | Same count on every run and machine |
 | `src/stats.blood` | Counts of what the search does, for a build made with `scripts/build_stats.blood` (section 4.8) | A `const` switch, off in normal builds |
@@ -249,7 +250,7 @@ python scripts/match.py new.exe old.exe --nodes 100000 --save games.jsonl   # ca
 - **One `stop` per search:** a search reads no further than the first `stop`, so a later one still ends the search it was meant for. Before, quick `go infinite` / `stop` pairs could leave the engine thinking forever.
 - **Commands during a search:** `isready` is answered at once. Everything else except `stop`, `ponderhit` and `quit` waits until the search has given its move, then is carried out in order. So a second `go` starts a second search, and a `setoption` never changes a running one. `stop` without a search does nothing.
 - **Pondering and several lines:** see section 4.22.
-- **Threads:** always 1. The option is there because some GUIs and match runners always set it; any value is ignored.
+- **Threads:** 1 to 64, 1 unless set (section 4.29). The browser version has only 1.
 - **Chess960:** not supported, so `UCI_Chess960` is not offered, and setting it does nothing. A FEN with castling rights by file (`HAha`), or with rights for a king or rook that is not on its usual square, is refused with an `info string`. A castling move written as the king taking its own rook (`e1h1`) counts as illegal, so it is never played as something else.
 - **Hostile input:** `scripts/uci_fuzz.py` plays random scenarios with garbage, damaged FENs, impossible clocks, 1,000-ply games and broken pipes. It checks for crashes, silence over 2 seconds, illegal moves and wrong positions. Setting `Hash` to 1024 MB may take longer than that, because the table is cleared first.
 - **Shutting down:** `quit`, end of input, a closed stdout and Ctrl+C each end a running search in under 100 ms (`scripts/shutdown_test.py`). A closed stdout is noticed at the next write. Ctrl+C is left to the operating system: the engine has no files to save, so it needs no handler.
@@ -787,7 +788,7 @@ A look back at Blood 0.0.27 after the engine was built, as of 2027-01-01. It use
 
 ### 4.29 Several Threads
 
-Work on #64, in steps. So far only the table is ready: the search still runs on one thread.
+Work on #64, in steps. The shared table, the helper threads and the `Threads` option are done. What more threads gain in strength is not measured yet.
 
 **What Blood allows.** Plain memory has one writer or many readers, and the compiler refuses anything else. `std.sync.Atomic<T>` is the way around that in safe code: `load` and `store` only borrow the value, so a `Vec<Atomic<u64>>` can be written by every thread of a `scope` or `all` at once. `Vec.zeroed_atomic_u64` makes one. There are atomics for integers and `bool`, not for structs, so a 16-byte entry cannot be read or written in one piece.
 
@@ -799,7 +800,28 @@ Work on #64, in steps. So far only the table is ready: the search still runs on 
 
 **Tests.** One test puts mixed words into a slot by hand. Another lets two threads store in the same slot and read from it, with results whose parts all follow from one number, so a mixed one shows. With the plain hash as the second word this test fails, so torn entries do happen in it. It also passes with `blood test --tsan`.
 
-**Cost with one thread.** `bench` stays at 193,921 nodes. `bench 13` takes 3.076 billion instructions instead of 3.058 billion, 0.6% more (`perf stat`, 5 runs each, Linux). `scripts/speed.py` at depth 12 gave 1.034x by CPU cost (0.866 to 1.162) on a busy PC, which is too wide to show a difference this small.
+**Helper threads.** With `Threads` above 1, each further thread runs the same search from the same position, with its own history tables, killers and evaluation. They share only the transposition table, and a result that one stores saves the others work (Lazy SMP). `src/helpers.blood` has the code.
+
+- **The main thread decides.** It alone looks at the clock, writes `info` lines and gives the move. When it is done it sets a flag, which each helper reads every 1,024 positions, and `bestmove` comes after the last helper has ended. `stop`, `quit` and a closed stdin reach the main thread as before.
+- **Nodes:** `info nodes` and `go nodes` count all threads. Each helper counts in steps of 1,024, so the total can be up to 1,023 per helper too low.
+- **Not repeatable:** with two or more threads the node count and sometimes the move differ from run to run. `bench` always uses one.
+- **Memory:** every helper has its own copy of a net loaded with `EvalFile`.
+- **Blood:** a `fork` may only borrow what several tasks may use at once, and a searcher is not that. So the helpers go into one `std.sync.Mutex`, and a single task takes them out and starts the rest with `par_for_chunks_mut`. The table is an argument of the search functions, not a field they reach through the searcher.
+- **WebAssembly** has no threads. Blood runs a forked task there on the spot, and a helper would never end. So the maximum is 1, and the page calls `Session.handle_alone`, which cannot start any.
+
+`scripts/shutdown_test.py` runs every case with one and with two threads, and `scripts/uci_fuzz.py` sets two in about half of its runs. The first such run found that `go perft` started a search when there were helpers.
+
+**Still to measure,** on an idle PC with at least 6 cores, with one build `E.exe`. Nothing here has been run yet:
+
+```
+python scripts/match.py E.exe E.exe --new-threads 2 --tc 8+0.08 --hash 64 --concurrency 2
+python scripts/match.py E.exe E.exe --new-threads 4 --tc 8+0.08 --hash 64 --concurrency 1
+python scripts/match.py E.exe E.exe --new-threads 6 --tc 8+0.08 --hash 64 --concurrency 1
+```
+
+For the speed, send `setoption name Threads value N`, `position startpos` and `go movetime 10000` for N = 1, 2, 4 and 6, and compare the last `nps`. Do not use `--nodes` for these matches: it counts all threads, so it hides the gain.
+
+**Cost with one thread.** With only the shared table, `bench` stays at 193,921 nodes. `bench 13` takes 3.076 billion instructions instead of 3.058 billion, 0.6% more (`perf stat`, 5 runs each, Linux). `scripts/speed.py` at depth 12 gave 1.034x by CPU cost (0.866 to 1.162) on a busy PC, which is too wide to show a difference this small. With the helpers `bench` is still 193,921, and `bench 13` takes 3.124 billion instructions, 2.2% more than before both changes.
 
 **Three entries per 32 bytes (#77).** A slot of 10 bytes has no room for a second word, but the same idea fits. Of the four words in a cluster, each of the first three holds one result with 16 bits of its key, which makes 64 bits. The fourth holds 16 more key bits for each, XORed with the other parts of their result. A result is then never mixed in itself, and one that does not fit its part of the fourth word is not used.
 

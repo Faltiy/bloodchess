@@ -5,7 +5,7 @@
 
 Usage: python scripts/shutdown_test.py [path to the engine]
 
-Each case starts a search with no limit and then stops the engine in one way:
+Each case runs with one thread and with two. It starts a search with no limit and then stops the engine in one way:
 `quit`, end of input, a closed stdout, Ctrl+C, or a killed process.
 """
 
@@ -21,10 +21,10 @@ RUNS = 10
 STATUS_CONTROL_C_EXIT = 0xC000013A
 
 
-def start(engine):
+def start(engine, threads):
     """An engine that has begun an endless search."""
     p = subprocess.Popen([engine], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-    p.stdin.write(b"go infinite\n")
+    p.stdin.write(b"setoption name Threads value %d\ngo infinite\n" % threads)
     p.stdin.flush()
     if not p.stdout.readline().startswith(b"info depth 1 "):
         raise SystemExit("the search did not start")
@@ -73,10 +73,11 @@ CASES = [
 ]
 
 
-def run_case(engine, name, stop, want):
+def run_case(engine, threads, name, stop, want):
+    name = f"{name}, {threads} thread{'s' if threads > 1 else ''}"
     slowest = 0.0
     for _ in range(RUNS):
-        p = start(engine)
+        p = start(engine, threads)
         try:
             began = time.perf_counter()
             stop(p)
@@ -122,7 +123,7 @@ def main():
         ctypes.windll.kernel32.SetConsoleCtrlHandler(None, False)
         signal.signal(signal.SIGINT, lambda *_: None)
 
-    results = [run_case(engine, *case) for case in CASES]
+    results = [run_case(engine, threads, *case) for threads in (1, 2) for case in CASES]
     print("\n".join(results))
     return int(any(r.startswith("FAILED") for r in results))
 

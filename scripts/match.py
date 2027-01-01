@@ -55,7 +55,7 @@ class EngineError(Exception):
 
 
 class Engine:
-    def __init__(self, path, hash_mb, net=None):
+    def __init__(self, path, hash_mb, net=None, threads=1):
         self.path = path
         # Of all searches so far, without the last depth of each if it was not finished.
         self.searched, self.ms = 0, 0
@@ -69,6 +69,8 @@ class Engine:
         self.send("uci")
         self.until("uciok")
         self.send(f"setoption name Hash value {hash_mb}")
+        if threads > 1:
+            self.send(f"setoption name Threads value {threads}")
         if net:
             self.load(net)
         self.new_game()
@@ -318,6 +320,9 @@ class Saved:
             "elo0": args.elo0, "elo1": args.elo1, "alpha": args.alpha, "beta": args.beta,
             "opening_plies": args.opening_plies, "max_plies": args.max_plies,
         }
+        # Only if set, so that files from before this option can still be continued.
+        if (args.new_threads, args.old_threads) != (1, 1):
+            rules["threads"] = [args.new_threads, args.old_threads]
         first = json.dumps(rules).encode() + b"\n"
         try:
             self.file = open(path, "a+b")
@@ -384,6 +389,8 @@ def main():
     p.add_argument("--beta", type=float, default=0.05, help="chance of rejecting a change worth elo1")
     p.add_argument("--concurrency", type=int, default=4, help="games at once")
     p.add_argument("--hash", type=int, default=16, help="megabytes per engine")
+    p.add_argument("--new-threads", type=int, default=1, help="search threads of NEW; lower --concurrency to match")
+    p.add_argument("--old-threads", type=int, default=1, help="search threads of OLD")
     p.add_argument("--opening-plies", type=int, default=8)
     p.add_argument("--max-plies", type=int, default=600, help="then it is a draw")
     p.add_argument("--seed", type=int, default=1, help="picks the openings")
@@ -462,8 +469,8 @@ def match(args, tc, saved):
     def worker():
         engines = []
         try:
-            engines += [Engine(args.new, args.hash, args.new_net)]
-            engines += [Engine(args.old, args.hash, args.old_net)]
+            engines += [Engine(args.new, args.hash, args.new_net, args.new_threads)]
+            engines += [Engine(args.old, args.hash, args.old_net, args.old_threads)]
             new, old = engines
             with lock:
                 running.extend(engines)

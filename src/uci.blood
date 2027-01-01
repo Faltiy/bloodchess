@@ -45,8 +45,7 @@ pub fn banner() -> str {
     let out = "id name $ENGINE_NAME $ENGINE_VERSION\nid author $ENGINE_AUTHOR\n"
     out.push("option name Hash type spin default ${tt.DEFAULT_MB} min 1 max ${tt.MAX_MB}\n")
     out.push("option name Clear Hash type button\n")
-    // One thread is all there is, but some GUIs and match runners always set this option.
-    out.push("option name Threads type spin default 1 min 1 max 1\n")
+    out.push("option name Threads type spin default 1 min 1 max ${search.max_threads()}\n")
     out.push("option name Move Overhead type spin default $DEFAULT_OVERHEAD min 0 max $MAX_OVERHEAD\n")
     // Only tells the GUI that it may send `go ponder`. Nothing to set.
     out.push("option name Ponder type check default false\n")
@@ -73,6 +72,8 @@ priv const NO_FILE: str = "<empty>"
 pub struct Session {
     priv board: board.Board
     priv searcher: search.Searcher
+    /// One for each thread above the first.
+    priv helpers: Vec<search.Searcher>
     priv overhead_ms: u64
     /// How many lines to show, from `MultiPV`.
     priv lines: u64
@@ -86,6 +87,7 @@ pub fn Session.new() -> Session {
     Session {
         board: board.Board.startpos()
         searcher: search.Searcher.new(tt.DEFAULT_MB)
+        helpers: []
         overhead_ms: DEFAULT_OVERHEAD
         lines: 1
         show_odds: false
@@ -96,6 +98,21 @@ pub fn Session.new() -> Session {
 /// Carries out one command and answers through `link`. Commands and options it does not know
 /// are ignored, as UCI requires.
 pub fn Session.handle(mut s: Session, line: str, link: Link)
+needs { std.sys.Stdio, std.sys.Clock, std.sys.Fs, std.tasks.Tasks } {
+    let words = split_words(line)
+    if s.helpers.is_empty() || words.is_empty() || words[0] != "go" || is_perft(words) {
+        s.handle_alone(line, link)
+        return
+    }
+    let .Some(go) = s.prepare(words, link) else { return }
+    let answer = if s.may_move(go) { s.think_together(go.limits, link, search.Crew.new(s.helpers.len())) } else { no_move() }
+    wait_for_permission(link)
+    link.send("$answer\n")
+}
+
+/// `Session.handle` with one thread, whatever `Threads` says. For the browser, where an exported
+/// function cannot start any.
+pub fn Session.handle_alone(mut s: Session, line: str, link: Link)
 needs { std.sys.Stdio, std.sys.Clock, std.sys.Fs } {
     let words = split_words(line)
     if words.is_empty() { return }
@@ -105,6 +122,7 @@ needs { std.sys.Stdio, std.sys.Clock, std.sys.Fs } {
         "ucinewgame" => {
             s.board = board.Board.startpos()
             s.searcher.clear()
+            for i in 0..s.helpers.len() { s.helpers[i].clear() }
         }
         "position" => {
             if s.set_position(words) is .Some(problem) { link.send("info string $problem\n") }
@@ -119,7 +137,7 @@ needs { std.sys.Stdio, std.sys.Clock, std.sys.Fs } {
             }
         }
         "go" => {
-            if words.len() == 3 && words[1] == "perft" { s.perft(words[2], link) } else { s.go(words, link) }
+            if is_perft(words) { s.perft(words[2], link) } else { s.go(words, link) }
         }
         "perft" if words.len() == 2 => s.perft(words[1], link)
         "bench" => {
@@ -191,6 +209,11 @@ priv fn set_option(mut s: Session, words: Vec<str>) {
     match std.text.ascii_lower_str(name) {
         "hash" => { if number(value) is .Some(mb) { s.searcher.table.resize(mb) } }
         "clear hash" => s.searcher.table.clear()
+        "threads" => {
+            if number(value) is .Some(n) {
+                s.helpers = s.searcher.make_helpers(std.num.clamp(n, 1, search.max_threads()) - 1)
+            }
+        }
         "move overhead" => {
             if number(value) is .Some(n) { s.overhead_ms = std.num.min(n, MAX_OVERHEAD) }
         }
@@ -206,6 +229,7 @@ priv fn set_option(mut s: Session, words: Vec<str>) {
             // Changing a number forgets what was learned, so it also clears the hash table.
             if params.ENABLED && number(value) is .Some(n) && params.changed(s.searcher.tune(), name, n) is .Some(p) {
                 s.searcher.set_params(p)
+                s.helpers = s.searcher.make_helpers(s.helpers.len())
             }
         }
     }
@@ -225,6 +249,8 @@ priv fn file_option(line: str, words: Vec<str>, option: str) -> Option<str> {
 /// Loads the net in `path`, or drops the current one if there is no path. A bad file drops it too:
 /// going on with the old net would make a test of two nets compare the wrong ones.
 priv fn use_net(mut s: Session, path: str) -> str needs { std.sys.Fs } {
+    // Each helper has a copy of the net.
+    defer s.helpers = s.searcher.make_helpers(s.helpers.len())
     s.searcher.use_net(.None)
     if path.is_empty() || path == NO_FILE { return "EvalFile: no net, using the classical evaluation" }
     match nnue.load(path) {
@@ -388,7 +414,8 @@ priv fn hundredths(x: u64, part: i32) -> u64 {
     (x / 100).saturating_mul(part.to_u64()).saturating_add(x % 100 * part.to_u64() / 100)
 }
 
-priv fn Session.go(mut s: Session, words: Vec<str>, link: Link) needs { std.sys.Stdio, std.sys.Clock } {
+/// Reads a `go` and gets ready to search. `None` if the book has answered already.
+priv fn Session.prepare(mut s: Session, words: Vec<str>, link: Link) -> Option<Go> needs { std.sys.Stdio, std.sys.Clock } {
     let go = parse_go(s.searcher.tune(), words, s.board.side, s.overhead_ms)
     go.limits.lines = s.lines
     s.searcher.only.clear()
@@ -400,22 +427,46 @@ priv fn Session.go(mut s: Session, words: Vec<str>, link: Link) needs { std.sys.
     }
     if s.book_move(go) is .Some(m) {
         link.send("info string book move ${m.to_uci()}\nbestmove ${m.to_uci()}\n")
-        return
+        return .None
     }
-    let nothing_allowed = !go.searchmoves.is_empty() && s.searcher.only.is_empty()
-
     begin_search(link, go.infinite, go.limits.ponder)
-    let answer = "bestmove ${MOVE_NONE.to_uci()}"
-    if !nothing_allowed {
-        let pieces: Option<i32> = if s.show_odds { .Some(wdl.material(s.board)) } else { .None }
-        provide { Listening(link, pieces) } {
-            let found = s.searcher.run(mut s.board, go.limits)
-            answer = "bestmove ${found.best.to_uci()}"
-            if !found.ponder.is_none() { answer.push(" ponder ${found.ponder.to_uci()}") }
-        }
-    }
+    .Some(go)
+}
+
+/// Whether `searchmoves`, if given, names a legal move.
+priv fn Session.may_move(s: Session, go: Go) -> bool { go.searchmoves.is_empty() || !s.searcher.only.is_empty() }
+
+priv fn no_move() -> str { "bestmove ${MOVE_NONE.to_uci()}" }
+
+priv fn answer_of(found: search.Found) -> str {
+    let answer = "bestmove ${found.best.to_uci()}"
+    if !found.ponder.is_none() { answer.push(" ponder ${found.ponder.to_uci()}") }
+    answer
+}
+
+priv fn Session.go(mut s: Session, words: Vec<str>, link: Link) needs { std.sys.Stdio, std.sys.Clock } {
+    let .Some(go) = s.prepare(words, link) else { return }
+    let answer = if s.may_move(go) { s.think(go.limits, link, search.Crew.new(0)) } else { no_move() }
     wait_for_permission(link)
     link.send("$answer\n")
+}
+
+priv fn Session.odds_for(s: Session) -> Option<i32> { if s.show_odds { .Some(wdl.material(s.board)) } else { .None } }
+
+/// Searches with one thread, and gives the answer that is due.
+priv fn Session.think(mut s: Session, limits: search.Limits, link: Link, crew: search.Crew) -> str
+needs { std.sys.Stdio, std.sys.Clock } {
+    let pieces = s.odds_for()
+    provide { Listening(link, pieces, crew, limits.nodes) } { answer_of(s.searcher.run(mut s.board, limits)) }
+}
+
+/// The same with the helpers.
+priv fn Session.think_together(mut s: Session, limits: search.Limits, link: Link, crew: search.Crew) -> str
+needs { std.sys.Stdio, std.sys.Clock, std.tasks.Tasks } {
+    let pieces = s.odds_for()
+    provide { Listening(link, pieces, crew, limits.nodes) } {
+        answer_of(s.searcher.run_with(mut s.helpers, crew, mut s.board, limits))
+    }
 }
 
 /// A move from the book, if there is one and the GUI wants a move to play. Analysis, a search for
@@ -452,6 +503,9 @@ pub fn info_line(p: search.Progress, line: [Move], pieces: Option<i32>) -> str {
 }
 
 /// Counts positions for debugging. Does not listen for `stop`.
+/// `go perft N` counts moves and is no search.
+priv fn is_perft(words: Vec<str>) -> bool { words.len() == 3 && words[1] == "perft" }
+
 priv fn Session.perft(mut s: Session, depth: str, link: Link) needs { std.sys.Stdio, std.sys.Clock } {
     let .Some(n) = number(depth) else { return }
     if n == 0 || n > 20 { return }

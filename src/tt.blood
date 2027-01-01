@@ -98,6 +98,9 @@ pub struct Table {
 /// A size outside 1 to `MAX_MB` is moved into that range.
 pub fn Table.new(mb: u64) -> Table { Table { words: Vec.zeroed_atomic_u64(slots(mb) * 2), age: 0 } }
 
+/// Holds nothing and takes no memory. Only to stand in for a table that is in use elsewhere.
+pub fn Table.none() -> Table { Table { words: [], age: 0 } }
+
 priv fn slots(mb: u64) -> u64 { std.num.clamp(mb, 1, MAX_MB) * 65_536 }
 
 /// Changes the size and forgets everything. Frees the old table before making the new one.

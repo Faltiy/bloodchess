@@ -3,6 +3,32 @@
 
 namespace search
 
+// The parts of the search, each with the searcher's own table.
+
+priv fn try_negamax(mut s: Searcher, mut b: board.Board, asked: u64, ply: u64, alpha: i32, beta: i32, node: Node, checked: bool) -> i32
+needs { std.sys.Clock, Control } {
+    let table = std.mem.replace(mut s.table, tt.Table.none())
+    let value = negamax(mut s, table, mut b, asked, ply, alpha, beta, node, checked)
+    s.table = move table
+    value
+}
+
+priv fn try_pass(mut s: Searcher, mut b: board.Board, depth: u64, ply: u64, beta: i32, static_eval: i32, node: Node) -> i32
+needs { std.sys.Clock, Control } {
+    let table = std.mem.replace(mut s.table, tt.Table.none())
+    let value = pass(mut s, table, mut b, depth, ply, beta, static_eval, node)
+    s.table = move table
+    value
+}
+
+priv fn try_quiesce(mut s: Searcher, mut b: board.Board, ply: u64, alpha: i32, beta: i32, known_check: Option<bool>) -> i32
+needs { std.sys.Clock, Control } {
+    let table = std.mem.replace(mut s.table, tt.Table.none())
+    let value = quiesce(mut s, table, mut b, ply, alpha, beta, known_check)
+    s.table = move table
+    value
+}
+
 priv const STARTPOS: str = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1"
 priv const KIWIPETE: str = "r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1"
 
@@ -94,12 +120,12 @@ test "no search for mates longer than one already found" {
         let now = score.mated_at(4)
         for (alpha, beta, value) in [(soonest, soonest + 1, soonest), (now - 1, now, now)] {
             let before = s.nodes
-            assert negamax(mut s, mut b, 6, 4, alpha, beta, Node.Cut, false) == value
+            assert try_negamax(mut s, mut b, 6, 4, alpha, beta, Node.Cut, false) == value
             assert s.nodes == before + 1
         }
         // One step inside these limits the position has to be searched.
         let before = s.nodes
-        negamax(mut s, mut b, 6, 4, soonest - 1, soonest, Node.Cut, false)
+        try_negamax(mut s, mut b, 6, 4, soonest - 1, soonest, Node.Cut, false)
         assert s.nodes > before + 1
     }
 }
@@ -193,7 +219,7 @@ test "a stored draw by the 50-move rule does not leak to lower clocks" {
                 s.table.store(table_key(b), MOVE_NONE, score.DRAW, 50, tt.Bound.Exact, 2, clocked)
                 b.unmake_move(list.at(i))
             }
-            assert negamax(mut s, mut b, 4, 1, 50, 51, Node.Pv, false) == score.DRAW
+            assert try_negamax(mut s, mut b, 4, 1, 50, 51, Node.Pv, false) == score.DRAW
             let kept = s.table.probe(b.hash)
             assert kept is .Some(e) && e.score_at(1) == if clocked { score.INF } else { score.DRAW }
         }
@@ -287,7 +313,7 @@ test "passing proves no mate and leaves the board as it was" {
             // With `beta` far from the static value, one side would be so far ahead that the search
             // stops there and never sees the mate.
             let beta = eval.evaluate(b)
-            let value = pass(mut s, mut b, depth, 1, beta, beta, Node.Cut)
+            let value = try_pass(mut s, mut b, depth, 1, beta, beta, Node.Cut)
             assert value == beta && !s.verifying && b.to_fen() == fen
         }
     }
@@ -332,10 +358,10 @@ test "quiescence search sees mate when in check" {
     provide { std.sys.Clock.Fixed, Control.Quiet } {
         let s = Searcher.new(1)
         let mated = board.Board.from_fen("R5k1/5ppp/8/8/8/8/8/4K3 b - - 0 1")?
-        assert quiesce(mut s, mut mated, 6, -score.INF, score.INF, .None) == score.mated_at(6)
+        assert try_quiesce(mut s, mut mated, 6, -score.INF, score.INF, .None) == score.mated_at(6)
         // In check but not mated: it may not take the static value, which ignores the rook.
         let checked = board.Board.from_fen("4k3/8/8/8/8/8/4q3/R3K3 w - - 0 1")?
-        assert quiesce(mut s, mut checked, 6, -score.INF, score.INF, .None) > 400
+        assert try_quiesce(mut s, mut checked, 6, -score.INF, score.INF, .None) > 400
     }
 }
 
@@ -344,21 +370,21 @@ test "quiescence search answers from the table, but never for a deeper search" {
         // The rook can be taken.
         let b = board.Board.from_fen("4k3/8/8/3r4/4P3/8/8/4K3 w - - 0 1")?
         let s = Searcher.new(1)
-        let value = quiesce(mut s, mut b, 1, -score.INF, score.INF, .None)
+        let value = try_quiesce(mut s, mut b, 1, -score.INF, score.INF, .None)
         let .Some(e) = s.table.probe(b.hash) else { assert false; return }
         assert e.depth.to_u64() == tt.QUIET_DEPTH && e.bound == tt.Bound.Exact && e.score_at(1) == value
         assert e.best.to_uci() == "e4d5"
         // A wrong score shows where it is used: where the window already settles the question ...
         s.table.store(b.hash, e.best, 5_000, tt.QUIET_DEPTH, tt.Bound.Exact, 1)
-        assert quiesce(mut s, mut b, 1, 0, 1, .None) == 5_000
+        assert try_quiesce(mut s, mut b, 1, 0, 1, .None) == 5_000
         // ... but not inside the window, one ply deep, or for the same pieces with a high 50-move clock.
-        assert quiesce(mut s, mut b, 1, -score.INF, score.INF, .None) == value
+        assert try_quiesce(mut s, mut b, 1, -score.INF, score.INF, .None) == value
         s.table.store(b.hash, e.best, 5_000, tt.QUIET_DEPTH, tt.Bound.Exact, 1)
-        assert negamax(mut s, mut b, 1, 1, 0, 1, Node.Cut, false) < 5_000
+        assert try_negamax(mut s, mut b, 1, 1, 0, 1, Node.Cut, false) < 5_000
         let late = board.Board.from_fen("4k3/8/8/3r4/4P3/8/8/4K3 w - - 80 90")?
         s.clear()
         s.table.store(late.hash, e.best, 5_000, tt.QUIET_DEPTH, tt.Bound.Exact, 1)
-        assert quiesce(mut s, mut late, 1, 0, 1, .None) < 5_000
+        assert try_quiesce(mut s, mut late, 1, 0, 1, .None) < 5_000
     }
 }
 
@@ -369,7 +395,7 @@ test "quiescence search does not store results that depend on the last move" {
         let free = params.DEFAULT.free_captures.to_u64()
         for (ply, stored) in [(free - 1, true), (free, false)] {
             let s = Searcher.new(1)
-            let _ = quiesce(mut s, mut b, ply, -score.INF, score.INF, .None)
+            let _ = try_quiesce(mut s, mut b, ply, -score.INF, score.INF, .None)
             assert s.table.probe(b.hash).is_some() == stored
         }
     }
@@ -382,14 +408,14 @@ test "quiescence search marks what the 50-move rule decided, and keeps it to tha
         let s = Searcher.new(1)
         // Else the quiet moves are skipped once the capture is found.
         s.trust_order = false
-        let _ = quiesce(mut s, mut b, 1, -score.INF, score.INF, .None)
+        let _ = try_quiesce(mut s, mut b, 1, -score.INF, score.INF, .None)
         assert s.clock_draws > 0 && s.table.probe(b.hash).is_none()
         let .Some(e) = s.table.probe(table_key(b)) else { assert false; return }
         assert e.clocked
         // Whoever uses that score learns that it depends on the clock.
         s.table.store(table_key(b), e.best, 5_000, tt.QUIET_DEPTH, tt.Bound.Exact, 1, true)
         let before = s.clock_draws
-        assert quiesce(mut s, mut b, 1, 0, 1, .None) == 5_000 && s.clock_draws == before + 1
+        assert try_quiesce(mut s, mut b, 1, 0, 1, .None) == 5_000 && s.clock_draws == before + 1
     }
 }
 
@@ -651,7 +677,7 @@ needs { std.sys.Clock, Control } {
     let depth = if ply > 0 && asked <= params.DEFAULT.extend_depth.to_u64() && b.in_check(b.side) { asked + 1 } else { asked }
     if depth == 0 {
         s.leaf = ply
-        return quiesce(mut s, mut b, ply, alpha, beta, .None)
+        return try_quiesce(mut s, mut b, ply, alpha, beta, .None)
     }
     let list = MoveList.new()
     movegen.legal(b, mut list)
@@ -732,10 +758,10 @@ test "quiescence search returns sound bounds" {
         s.trust_order = false
         for fen in BOUND_FENS {
             let b = board.Board.from_fen(fen)?
-            let value = quiesce(mut s, mut b, 1, -score.INF, score.INF, .None)
+            let value = try_quiesce(mut s, mut b, 1, -score.INF, score.INF, .None)
             assert value >= -score.MATE && value <= score.MATE
             for (alpha, beta) in windows_near(value) {
-                let got = quiesce(mut s, mut b, 1, alpha, beta, .None)
+                let got = try_quiesce(mut s, mut b, 1, alpha, beta, .None)
                 std.test.assert_eq("$fen, $alpha to $beta: $got for $value", is_sound(got, value, alpha, beta), true)
             }
         }
@@ -748,7 +774,7 @@ test "quiescence search falls back on the static value when it skips every captu
         let b = board.Board.from_fen("4k3/2p5/3p4/8/8/8/3Q4/4K3 w - - 0 1")?
         let value = eval.evaluate(b)
         for (alpha, beta) in [(-score.INF, score.INF), (value, value + 1), (value + 2_000, value + 2_001)] {
-            let got = quiesce(mut Searcher.new(1), mut b, 1, alpha, beta, .None)
+            let got = try_quiesce(mut Searcher.new(1), mut b, 1, alpha, beta, .None)
             assert is_sound(got, value, alpha, beta) && got < value + 2_000
         }
     }
@@ -759,7 +785,7 @@ priv fn value_and_entry(mut s: Searcher, mut b: board.Board, depth: u64, alpha: 
 needs { std.sys.Clock, Control, std.test.Asserts } {
     s.clear()
     s.stack.frames[stack.slot(0)].played = Move.new(Square.new(0, 0), Square.new(0, 1), 0)
-    let got = negamax(mut s, mut b, depth, 1, alpha, beta, if beta - alpha > 1 { Node.Pv } else { Node.Cut }, b.in_check(b.side))
+    let got = try_negamax(mut s, mut b, depth, 1, alpha, beta, if beta - alpha > 1 { Node.Pv } else { Node.Cut }, b.in_check(b.side))
     let about = "${b.to_fen()}, depth $depth, $alpha to $beta: $got"
     std.test.assert_eq(about, got >= -score.MATE && got <= score.MATE, true)
     // Finished games are not stored.
@@ -941,7 +967,7 @@ test "a depth stopped when its score drops keeps the last depth's move" {
             let w = window_around(params.DEFAULT, before.score, params.DEFAULT.aspiration_depth.to_u64())
             s.nodes = 0
             s.limits = Limits {}
-            let value = negamax(mut s, mut b, params.DEFAULT.aspiration_depth.to_u64(), 0, w.low, w.high, Node.Root, b.in_check(b.side))
+            let value = try_negamax(mut s, mut b, params.DEFAULT.aspiration_depth.to_u64(), 0, w.low, w.high, Node.Root, b.in_check(b.side))
             assert value <= w.low && s.stack.before(0, 0).line_len == 0
             let first_pass = s.nodes
             // All through that pass, at its end, and just into the next one.
@@ -1008,7 +1034,7 @@ test "the deepest line fits on the stack" {
         // Without shortcuts, depth 127 dives straight to the last ply before anything else.
         s.verifying = true
         s.trust_order = false
-        let _ = negamax(mut s, mut b, score.MAX_PLY - 1, 0, -score.INF, score.INF, Node.Root, b.in_check(b.side))
+        let _ = try_negamax(mut s, mut b, score.MAX_PLY - 1, 0, -score.INF, score.INF, Node.Root, b.in_check(b.side))
         assert s.seldepth == score.MAX_PLY - 1 && b.to_fen() == KIWIPETE
     }
 }
@@ -1228,7 +1254,7 @@ test "confirming a null move keeps what is known about the position" {
         let beta = value - 500
         s.stack.enter(1, false)
         s.stack.frames[stack.slot(1)].static_eval = value
-        assert pass(mut s, mut b, params.DEFAULT.null_verify_depth.to_u64(), 1, beta, value, Node.Cut) >= beta
+        assert try_pass(mut s, mut b, params.DEFAULT.null_verify_depth.to_u64(), 1, beta, value, Node.Cut) >= beta
         let f = s.stack.before(1, 0)
         assert !s.stopped && f.static_eval == value && f.move_count == 0
     }
