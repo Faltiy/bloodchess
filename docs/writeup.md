@@ -150,7 +150,7 @@ Commit `7dac46b` of `main`. The project is still changing, and this is not a rel
 | `scripts/build_web.blood`, `web/` | Builds the engine and a board as one page for a browser (section 4.20) | WebAssembly in a Web Worker |
 | `scripts/check_repo.blood` | Fails on new code that is not Blood and on missing license headers | A `std`-only script; reads the file list from stdin |
 | `scripts/check_commits.blood` | Fails on commits that credit Claude as author, committer or co-author | A `std`-only script; reads `git log` from stdin |
-| `scripts/find_magics.blood`, `scripts/depth.blood`, `scripts/rating.blood` | Find the magic numbers, compare search depth, estimate the rating | `std`-only scripts |
+| `scripts/find_magics.blood`, `scripts/depth.blood`, `scripts/rating.blood`, `scripts/puzzles.blood` | Find the magic numbers, compare search depth, estimate the rating, choose puzzles by theme | `std`-only scripts |
 | `scripts/*.py`, `scripts/*.ps1` | The gate, matches, speed, fuzz and shutdown tests, from before the rule that new code is Blood | None, they are Python and PowerShell |
 | `trainer/` | Trains the nets with bullet, in Rust. Not part of the engine, see `docs/training.md` | None, it is Rust |
 | `src/*_tests.blood` | Perft suite, FEN round-trip tests, property tests, zero-alloc `@budget` tests, mocked UCI tests | `provide { ... }`, property shrinking |
@@ -418,10 +418,19 @@ Use it to choose the next term. A smaller error is a hint, not a reason to accep
 Counts the positions of an EPD file in which the engine plays a best move, and lists the others. The default is 100,000 nodes per move, which gives the same score on every run and machine; `--nodes`, `--depth` and `--movetime` change that. `--hash` sets the size of the table in megabytes. Each position is a new game. It runs any UCI engine, so old versions can be compared with new ones.
 
 - **`suites/lichess.epd`** has 300 hard puzzles from Lichess, which are free to use (CC0). Only the first move of the solution counts.
+- **`suites/themes.epd`** has 1,325 other Lichess puzzles, rated 2000 to 2600: 50 for each of 27 themes such as `fork`, `pin` and `quietMove`, but only 25 for `smotheredMate`, because no more pass the limits. For a file with themes, the command also prints the score of each, the worst first. Most puzzles have several themes and count only for the one they were chosen for, in the operation `theme`. With 50 puzzles, a theme's score can be off by 8 points or more, so small differences between themes mean nothing.
 - **"Win at Chess" (WAC) is not in the repository.** The positions come from a book by Fred Reinfeld, and we found no license for the usual file. For the Strategic Test Suite we found no terms from its authors, only an MIT license on someone else's copy. Anyone who has such a file can run it.
 - **A better score does not prove a stronger engine.** Use the suite to notice lost tactics, and a match (section 4.6) to accept a change.
 
 Log the score after a large change in section 7.4.
+
+To make the theme suite again, or another one with other limits (`--each`, `--min-rating` and so on), download the puzzle file from <https://database.lichess.org/#puzzles> and run:
+
+```bash
+zstd -dc lichess_db_puzzle.csv.zst | blood run --release scripts/puzzles.blood -- --skip suites/lichess.epd > suites/themes.epd
+```
+
+The same file and options always give the same suite. A newer file gives another one, because ratings change, so scores before and after that cannot be compared.
 
 ### 4.14 Design Notes
 
@@ -1208,6 +1217,30 @@ Solved positions with 100,000 nodes each (section 4.13).
 |---|---|---|---|---|
 | 2026-12-31 | `4f961a2` | 264 of 300 | 252 of 300 | The baseline. WAC is `tests/wacnew.epd` of Arasan, with corrected solutions, SHA-256 `9bfb7b42...` |
 | 2027-01-01 | `7dac46b` | 258 of 300 | 248 of 300 | The same WAC file. Fewer than the baseline on both suites, mostly because of BC-144 (see below). A match, not this, says which engine is stronger. |
+
+#### By theme (BC-185)
+
+Commit `7a46538`, `suites/themes.epd`, 100,000 nodes, the default table. Solved 1,237 of 1,325 (93.4%):
+
+| Solved | Themes |
+|---|---|
+| 37 of 50 | `sacrifice` |
+| 39 of 50 | `quietMove` |
+| 40 of 50 | `clearance` |
+| 43 of 50 | `advancedPawn` |
+| 44 of 50 | `attraction` |
+| 45 of 50 | `enPassant` |
+| 46 of 50 | `discoveredCheck`, `interference`, `backRankMate` |
+| 47 of 50 | `defensiveMove`, `kingsideAttack` |
+| 48 of 50 | `capturingDefender`, `xRayAttack`, `discoveredAttack`, `doubleCheck`, `pin`, `skewer` |
+| 49 of 50 | `intermezzo`, `exposedKing`, `fork`, `deflection`, `trappedPiece`, `zugzwang` |
+| 25 of 25 | `smotheredMate` |
+| 50 of 50 | `hangingPiece`, `promotion`, `underPromotion` |
+
+- **Three themes are clearly the weakest:** `sacrifice`, `quietMove` and `clearance`. The chance that a theme does this badly if it were as easy for the engine as all the others together is below 0.0001 for `sacrifice`, 0.00026 for `quietMove`, 0.0011 for `clearance` (Fisher's exact test, one-sided). With 27 themes, only values below 0.002 are clear on their own.
+- **A second sample agrees:** in 1,306 puzzles rated 2200 to 2800, chosen in the same way, the same three are among the worst four, with 37, 38 and 42 of 50. The two samples share some puzzles, so this is support and not proof.
+- **A likely cause, not tested:** the key move often gives something away or is quiet, and the parts of BC-144 below prune or reduce such moves. #322 has the follow-up.
+- **The other themes cannot be told apart** with 50 puzzles each.
 
 #### What each part of BC-144 costs (BC-183)
 
