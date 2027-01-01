@@ -199,6 +199,11 @@ requires kind.index() >= 1 && kind.index() <= 4 {
     Move.new(from, to, base + (kind.index() - 1).to_u16())
 }
 
+/// The move as a number, for storing it. `Move.from_bits` turns it back.
+pub fn Move.bits(m: Move) -> u16 { m.raw }
+
+pub fn Move.from_bits(bits: u16) -> Move { Move { raw: bits } }
+
 pub fn Move.from(m: Move) -> Square { Square { raw: (m.raw & 63).to_u8() } }
 
 pub fn Move.to(m: Move) -> Square { Square { raw: (m.raw >> 6 & 63).to_u8() } }
@@ -243,7 +248,7 @@ pub fn Move.to_uci(m: Move) -> str {
     out
 }
 
-/// What `make_move` cannot recompute, saved so `unmake_move` can restore it.
+/// What `unmake_move` cannot recompute, or only slowly, saved so `unmake_move` can restore it.
 @derive(Copy)
 pub struct UndoInfo {
     pub captured: Piece
@@ -254,6 +259,7 @@ pub struct UndoInfo {
     pub mg: i32
     pub eg: i32
     pub phase: i32
+    pub threats: board.KingThreats
 }
 
 /// No legal position has more than 218 moves, so 256 slots never fill up.

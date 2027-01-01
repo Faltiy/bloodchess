@@ -26,7 +26,7 @@ test "engine is silent without input" {
 
 test "handshake" {
     provide { FakeGui } {
-        let want = "id name bloodchess $ENGINE_VERSION\nid author Faltiy\noption name Hash type spin default 16 min 1 max 1024\noption name Clear Hash type button\noption name Threads type spin default 1 min 1 max 1\noption name Move Overhead type spin default 30 min 0 max 5000\noption name Ponder type check default false\noption name MultiPV type spin default 1 min 1 max 256\noption name UCI_ShowWDL type check default false\noption name EvalFile type string default <empty>\noption name BookFile type string default <empty>\nuciok\nreadyok\n"
+        let want = "id name bloodchess $ENGINE_VERSION\nid author Faltiy\noption name Hash type spin default 16 min 1 max 1024\noption name Clear Hash type button\noption name Threads type spin default 1 min 1 max 64\noption name Move Overhead type spin default 30 min 0 max 5000\noption name Ponder type check default false\noption name MultiPV type spin default 1 min 1 max 256\noption name UCI_ShowWDL type check default false\noption name EvalFile type string default <empty>\noption name BookFile type string default <empty>\noption name SyzygyPath type string default <empty>\nuciok\nreadyok\n"
         assert reply_to("uci\nisready\nquit\n")? == want
     }
 }
@@ -278,10 +278,19 @@ test "clocks below zero and beyond a u64 still give a move" {
     }
 }
 
-test "Threads is fixed at one" {
+test "two threads find a mate, count their nodes and stop" {
     provide { FakeGui } {
-        let set = "setoption name Threads value 1\nsetoption name Threads value 8\nsetoption name Threads value x\n"
-        assert reply_to("${set}isready\n")? == "readyok\n"
+        let text = reply_to("setoption name Threads value 2\nposition fen 6k1/5ppp/8/8/8/8/8/R5K1 w - - 0 1\ngo depth 6\n")?
+        assert text.contains("bestmove a1a8")
+        assert reply_to("setoption name Threads value 2\ngo nodes 20000\n")?.contains("bestmove ")
+        assert reply_to("setoption name Threads value 2\ngo infinite\nstop\nisready\n")?.contains("readyok\n")
+    }
+}
+
+test "go perft counts moves with two threads too" {
+    provide { FakeGui } {
+        let text = reply_to("setoption name Threads value 2\ngo perft 1\n")?
+        assert text.contains("e2e4: 1") && !text.contains("bestmove")
     }
 }
 
@@ -594,5 +603,37 @@ test "UCI_ShowWDL shows mates as certain, and can be turned off again" {
     }
     provide { FakeGui } {
         assert !reply_to("setoption name UCI_ShowWDL value true\nsetoption name UCI_ShowWDL value false\n$mate")?.contains("wdl")
+    }
+}
+
+test "endgame tables guide the root and the search" {
+    let load = "setoption name SyzygyPath value t\n"
+    let loaded = "info string SyzygyPath: 3 WDL and 1 DTZ tables, up to 4 men\n"
+    let queen = "position fen 8/8/8/8/8/2k5/8/K2Q4 w - - 0 1\n"
+    let pawns = "position fen 8/8/8/3pP3/8/8/8/K6k w - d6 0 1\n"
+    let chosen = "info string endgame tables:"
+    for (input, wanted, unwanted) in [
+        ("$load${queen}go depth 2", "$loaded$chosen won, ", "tbhits"),
+        ("$load${pawns}go depth 2", "$chosen won, 1 moves to choose from\n", "tbhits"),
+        // The score of a table win one ply away. It is no mate.
+        ("setoption name MultiPV value 2\n$load${pawns}go depth 2", "score cp 27499 ", "$chosen"),
+        ("$load${pawns}go depth 2 searchmoves a1a2", "bestmove a1a2", "bestmove e5d6"),
+        ("$load${queen}d", "Tables: WDL 2 DTZ 7\n", "unknown"),
+        ("${load}setoption name SyzygyPath value <empty>\n${pawns}go depth 2", "no endgame tables\n", "$chosen"),
+        ("setoption name SyzygyPath value nowhere\n${pawns}go depth 2", "SyzygyPath: nowhere cannot be read", "$chosen"),
+    ] {
+        provide { FakeGui } {
+            syzygy.write_test_tables()?
+            let reply = reply_to("$input\n")?
+            assert reply.contains(wanted) && !reply.contains(unwanted)
+        }
+        // A helper must not change any of this, whether it was there before the tables or not.
+        for with_helper in ["setoption name Threads value 2\n$input\n", "$input\nsetoption name Threads value 2\n${input}\n"] {
+            provide { FakeGui } {
+                syzygy.write_test_tables()?
+                let reply = reply_to(with_helper)?
+                assert reply.contains(wanted) && !reply.contains(unwanted)
+            }
+        }
     }
 }

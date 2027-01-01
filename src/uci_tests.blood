@@ -272,11 +272,19 @@ test "hash options" {
         ("setoption name HASH value 0", 1), ("setoption name Hash value", 1), ("setoption name Hash value x", 1),
     ] {
         set_option(mut s, split_words(line))
-        assert s.searcher.table.entries.len() == want * 65_536
+        assert s.searcher.table.words.len() == want * 131_072
     }
     s.searcher.table.store(5, MOVE_NONE, 1, 1, tt.Bound.Exact, 0)
     set_option(mut s, split_words("setoption  name\tclear   HASH"))
     assert s.searcher.table.probe(5).is_none()
+}
+
+test "Threads makes a helper for each thread above the first" {
+    let s = Session.new()
+    for (value, want) in [("1", 0u64), ("3", 2), ("x", 2), ("", 2), ("0", 0), ("2", 1), ("9999", 63), ("1", 0)] {
+        set_option(mut s, split_words("setoption name Threads value $value"))
+        assert s.helpers.len() == want
+    }
 }
 
 test "setoption" {

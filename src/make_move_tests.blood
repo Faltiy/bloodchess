@@ -282,3 +282,23 @@ test "random games stay consistent and undo exactly" (seed: u64, mut t: std.Tape
     }
     assert b.history_len == 0
 }
+
+test "the threats to the side to move follow moves, passes and undoing" {
+    let b = Board.from_fen("4r1k1/8/8/8/8/4N3/8/4K3 w - - 0 1")?
+    let pinned = b.king_threats(Color.White)
+    assert pinned.blockers == bitboard.of(sq("e3")) && pinned.pinners == bitboard.of(sq("e8"))
+    b.make_null_move()
+    assert b.broken_invariant() == Option.None && b.king_threats(Color.White) == pinned
+    b.unmake_null_move()
+    assert b.king_threats(Color.White) == pinned
+
+    let step = Move.new(sq("e1"), sq("d1"), FLAG_QUIET)
+    b.make_move(step)
+    assert b.king_threats(Color.White).blockers == 0 && !b.in_check(Color.Black)
+    let check = Move.new(sq("e8"), sq("d8"), FLAG_QUIET)
+    b.make_move(check)
+    assert b.in_check(Color.White) && b.king_threats(Color.White).checkers == bitboard.of(sq("d8"))
+    b.unmake_move(check)
+    b.unmake_move(step)
+    assert b.king_threats(Color.White) == pinned && b.broken_invariant() == Option.None
+}

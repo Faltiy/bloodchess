@@ -1,6 +1,6 @@
 # bloodchess
 
-A club-level UCI chess engine built from scratch in [Blood](https://github.com/anomalyco/blood) (`v0.0.27`).
+A club-level UCI chess engine built from scratch in [Blood](https://github.com/anomalyco/blood) (`v0.0.28`).
 
 > **Status:** Playable over UCI, and now being made stronger (Milestone 3). The search has a transposition table, null move pruning, futility pruning, late move pruning and late move reductions. The evaluation is classical. The engine can also run a neural net, but none is included yet.
 >
@@ -21,9 +21,9 @@ What works today:
 - **Search:** iterative deepening with aspiration windows, principal variation search, quiescence search and a transposition table
 - **Pruning and reductions:** null move, reverse futility, futility and late move pruning, razoring, static exchange evaluation, late move reductions
 - **Move ordering:** captures by value and history, killers, countermoves and quiet history
-- **Evaluation:** material and piece-square tables, mobility, passed and isolated pawns, rook files and king distance to passed pawns, tapered from middlegame to endgame
+- **Evaluation:** material and piece-square tables, mobility, passed and isolated pawns, rook files and king distance to passed pawns, tapered from middlegame to endgame, and driving a bare king to where it can be mated
 - **Neural nets:** set the `EvalFile` option to a net made with the trainer in `trainer/`, see [`docs/training.md`](docs/training.md). Without one, the classical evaluation is used
-- **UCI:** time management, `stop` during a search, pondering, `searchmoves`, and the options `Hash`, `Clear Hash`, `Move Overhead`, `MultiPV`, `UCI_ShowWDL`, `EvalFile` and `BookFile`
+- **UCI:** time management, `stop` during a search, pondering, `searchmoves`, and the options `Hash`, `Clear Hash`, `Threads`, `Move Overhead`, `MultiPV`, `UCI_ShowWDL`, `EvalFile`, `BookFile` and `SyzygyPath`
 - **Browser:** one page with the engine and a board, which needs no server, see [Play in a browser](#play-in-a-browser)
 - **Training games:** `bloodchess datagen` plays them and `bloodchess check-data` checks them
 - **Tests:** the UCI loop runs against fake input, output and clock, and `@budget(max_heap_allocs: 0)` tests keep the hot paths free of heap allocations
@@ -31,8 +31,6 @@ What works today:
 Planned, among others:
 
 - A first trained net ([#168](https://github.com/Faltiy/bloodchess/issues/168))
-- Search on several threads ([#64](https://github.com/Faltiy/bloodchess/issues/64))
-- Endgame tablebases ([#67](https://github.com/Faltiy/bloodchess/issues/67))
 
 See the [open issues](https://github.com/Faltiy/bloodchess/issues) for the rest.
 
@@ -67,6 +65,16 @@ setoption name BookFile value C:\path\to\book.bin
 
 Leave it unset when you test one version against another.
 
+## Endgame Tables
+
+With [Syzygy](https://syzygy-tables.info) files the engine plays endings with up to 5 men perfectly. None are included. Set the `SyzygyPath` option to the folder with the `.rtbw` and `.rtbz` files, or to several separated by `;`:
+
+```
+setoption name SyzygyPath value C:\path\to\syzygy
+```
+
+All `.rtbw` files are kept in memory. Files with 5 men are not tested yet, see section 4.30 of [`docs/writeup.md`](docs/writeup.md).
+
 ## Play in a Browser
 
 ```powershell
@@ -77,7 +85,7 @@ Then open `target/board.html`. It needs LLVM's `wasm-ld` to build. See [section 
 
 ## Development
 
-Requires Blood `v0.0.27` (Windows `x86_64-pc-windows-msvc` requires Clang 16+, `lld-link`, Visual Studio C++ Build Tools, and a Windows 10/11 SDK):
+Requires Blood `v0.0.28` (Windows `x86_64-pc-windows-msvc` requires Clang 16+, `lld-link`, Visual Studio C++ Build Tools, and a Windows 10/11 SDK):
 
 ```powershell
 blood test
@@ -100,7 +108,7 @@ blood run scripts/build_fast.blood -- bloodchess.exe "C:\Program Files\LLVM\bin\
 
 ### Release Build
 
-Needs Git, Clang and Blood `v0.0.27`: unpack its archive from the [release page](https://github.com/anomalyco/blood/releases/tag/v0.0.27) and put the folder with the `blood` program on the `PATH`. Windows also needs the tools listed above. Then, in a terminal:
+Needs Git, Clang and Blood `v0.0.28`: unpack its archive from the [release page](https://github.com/anomalyco/blood/releases/tag/v0.0.28) and put the folder with the `blood` program on the `PATH`. Windows also needs the tools listed above. Then, in a terminal:
 
 ```
 git clone https://github.com/Faltiy/bloodchess

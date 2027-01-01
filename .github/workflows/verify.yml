@@ -20,8 +20,8 @@ concurrency:
 
 env:
   # Change both together. The digest is in SHA256SUMS.txt of the Blood release.
-  BLOOD_VERSION: 0.0.27
-  BLOOD_SHA256: cf8ed8424b7a6bf28425c3464ba9f4d4c005bd0a3c424a14df612ece0e28878a
+  BLOOD_VERSION: 0.0.28
+  BLOOD_SHA256: 6722f48ec0407017595c0539682077132385607710f1657e3766884a6483365b
 
 jobs:
   linux:
@@ -117,6 +117,10 @@ jobs:
           test $code = 2  # four games decide nothing
           match --new-net made-up.bin
           test $code = 3  # not a net file, so there must be no match
+          match --new-option Hash=8 --old-option Hash=4
+          test $code = 2
+          match --new-option Nothing=1
+          test $code = 3  # no such option
       - name: Tactical suite
         run: |
           ./bloodchess tactics ./bloodchess suites/lichess.epd --nodes 1000 | tee tactics.txt

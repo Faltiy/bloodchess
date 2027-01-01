@@ -1,6 +1,6 @@
 # bloodchess
 
-Club-level UCI chess engine written from scratch in **Blood** (`v0.0.27`).
+Club-level UCI chess engine written from scratch in **Blood** (`v0.0.28`).
 
 ## Key Docs
 - Design & living writeup: [docs/writeup.md](docs/writeup.md)
@@ -8,7 +8,7 @@ Club-level UCI chess engine written from scratch in **Blood** (`v0.0.27`).
   - `guide/*.md` (also `blood guide TOPIC`), `skill/SKILL.md`, and every `std` signature in `skill/std.sig`
   - Online: `https://github.com/anomalyco/blood` (`skills/blood/SKILL.md`)
 
-## Blood v0.0.27 Conventions
+## Blood v0.0.28 Conventions
 - Explicit visibility: `pub` on exported items/fields, `priv` on hidden helpers.
 - `let` is mutable by default (do not write `let mut`). No trailing semicolons.
 - Bitwise-copy value types use `@derive(Copy)` / `@derive(Copy, Eq)`.
@@ -41,6 +41,7 @@ Club-level UCI chess engine written from scratch in **Blood** (`v0.0.27`).
 - Benchmarks are `pub fn bench_*(mut b: std.perf.Bencher) -> u64` in `src/benches.blood`, with no `needs`, `fails`, `requires` or type parameters. Run them with `blood bench`.
 - `blood run scripts/build_stats.blood -- stats.exe` builds an engine that prints search statistics after `bench` (section 4.8 of `docs/writeup.md`). Never use it in a match or a speed test.
 - `blood run scripts/build_tune.blood -- tune.exe` builds an engine with the search numbers of `src/params.blood` as UCI options (section 4.19 of `docs/writeup.md`). Never use it in a speed test or against a normal build. Put new search or evaluation numbers in `TuneParams`, not in the code that uses them.
+- `bloodchess.exe spsa tune.exe --log spsa.csv` tunes those numbers by playing games (section 4.21 of `docs/writeup.md`). Its result is only a suggestion: new values must win a match first.
 - `blood run scripts/build_web.blood -- target/board.html` tests the browser version and builds its page (section 4.20 of `docs/writeup.md`). CI only builds it: after changing `web/`, play a game in a browser.
 - `blood run --release scripts/depth.blood -- NEW.exe OLD.exe` shows how deep two builds get with 5,000 nodes. It must stay at a median of 7 for training data (`docs/training.md`), but deeper is not always stronger.
 - `blood run --release scripts/rating.blood -- ENGINE.exe --stockfish STOCKFISH.exe` estimates our rating and the nodes Stockfish needs to score 50% against us. Run it after a large change, on an idle machine, and log it in section 7.2 of `docs/writeup.md` (section 4.11).
@@ -57,7 +58,7 @@ Club-level UCI chess engine written from scratch in **Blood** (`v0.0.27`).
 - `bloodchess hidden` prints the nodes needed to find each mate in `src/hidden.blood`, and a test fails if one exceeds its limit. Do not raise a limit to get a pruning change through: see section 4.15 of `docs/writeup.md`.
 
 ## Blood Version
-Stay on `v0.0.27`, even if `blood update --check` offers a newer one. Upgrade only when asked, in a pull request of its own, and follow section 5.2 of `docs/writeup.md`. On Windows, installing another version changes it for every worktree and session. `bench.txt` must not change.
+Stay on `v0.0.28`, even if `blood update --check` offers a newer one. Upgrade only when asked, in a pull request of its own, and follow section 5.2 of `docs/writeup.md`. On Windows, installing another version changes it for every worktree and session. `bench.txt` must not change.
 
 ## Style
 - `blood-lint.json` turns off `unwired_export`, because a few tested functions wait for later issues, such as the pawn hash. Turn it on now and then to look for dead code.

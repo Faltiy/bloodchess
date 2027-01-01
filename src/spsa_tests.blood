@@ -1,0 +1,183 @@
+// Copyright (C) 2026 Faltiy
+// SPDX-License-Identifier: GPL-3.0-only
+
+namespace spsa
+
+priv fn plan(args: str) -> Plan {
+    let words: Vec<str> = ["tune.exe", "--log", "x.csv"]
+    if !args.is_empty() { for a in args.split(" ") { words.push(a.clone()) } }
+    settings(words) ?? Plan { engine: "", log: "" }
+}
+
+priv const NAMES: str = "RfpMargin,LmpBase,LmrScale,SeeQuiet"
+
+/// Where the made-up strength below is highest, in the order of `NAMES`.
+priv const BEST: [f64; 4] = [140.0, 6.0, 60.0, 30.0]
+
+/// A made-up strength in Elo, with a known best: each number costs 3 Elo one step away from it, and
+/// four times that at twice the distance.
+priv fn strength(knobs: [params.Knob], values: [f64]) -> f64 {
+    let elo = 0.0
+    for i in 0..knobs.len() {
+        let off = (values[i] - BEST[i]) / knobs[i].step.to_f64()
+        elo -= 3.0 * off * off
+    }
+    elo
+}
+
+/// Draws `games` results for an engine that is `elo` stronger. Three in ten are drawn.
+priv fn results(mut rng: std.rand.Rng, elo: f64, games: u64) -> Score {
+    let expected = 1.0 / (1.0 + std.f64.pow(10.0, -elo / 400.0))
+    let win = std.num.max(expected - 0.15, 0.0)
+    let s = Score { wins: 0, draws: 0, losses: 0 }
+    for _ in 0..games {
+        let x = rng.unit()
+        if x < win { s.wins += 1 } else if x < win + 0.3 { s.draws += 1 } else { s.losses += 1 }
+    }
+    s
+}
+
+priv fn whole(values: [i32]) -> Vec<f64> {
+    let out: Vec<f64> = []
+    for v in values { out.push(v.to_f64()) }
+    out
+}
+
+/// A whole run on the made-up strength, or with equal engines if `flat`.
+priv fn tuned(o: Plan, knobs: [params.Knob], flat: bool) -> Vec<f64> {
+    let rng = std.rand.seeded(o.seed + 1000)
+    let values = defaults(knobs)
+    for k in 0..o.iterations {
+        let lead = if flat { 0.0 } else {
+            strength(knobs, whole(played(knobs, values, o, k, 1.0))) - strength(knobs, whole(played(knobs, values, o, k, -1.0)))
+        }
+        let s = results(mut rng, lead, o.games)
+        values = learn(knobs, values, o, k, s)
+    }
+    values
+}
+
+test "finds the best numbers of a made-up strength through noisy games" {
+    let knobs = chosen(NAMES) ?? []
+    assert knobs.len() == 4
+    let before = strength(knobs, defaults(knobs))
+    assert before < -100.0
+    for seed in 1..11 {
+        let after = strength(knobs, tuned(plan("--seed $seed"), knobs, false))
+        assert after > -10.0
+    }
+}
+
+test "stays near the start when the numbers do not matter" {
+    let knobs = params.knobs()
+    let start = defaults(knobs)
+    let total = 0.0
+    for seed in 1..11 {
+        let end = tuned(plan("--seed $seed"), knobs, true)
+        for i in 0..knobs.len() {
+            let off = (end[i] - start[i]) / knobs[i].step.to_f64()
+            total += off * off
+        }
+    }
+    // The usual distance is less than two steps.
+    assert total / (10 * knobs.len()).to_f64() < 4.0
+}
+
+test "the two engines lie on both sides, inside the ranges, and always differ" {
+    let knobs = params.knobs()
+    let o = plan("")
+    let low: Vec<f64> = []
+    let high: Vec<f64> = []
+    for k in knobs {
+        low.push(k.min.to_f64())
+        high.push(k.max.to_f64())
+    }
+    for values in [defaults(knobs), low, high] {
+        for k in [0u64, 1, 500, 999] {
+            let up = played(knobs, values, o, k, 1.0)
+            let down = played(knobs, values, o, k, -1.0)
+            let sign = signs(o.seed, k, knobs.len())
+            for i in 0..knobs.len() {
+                assert knobs[i].min <= up[i] && up[i] <= knobs[i].max
+                assert knobs[i].min <= down[i] && down[i] <= knobs[i].max
+                assert if sign[i] > 0.0 { up[i] > down[i] } else { up[i] < down[i] }
+            }
+        }
+    }
+}
+
+test "goes towards the winner, and nowhere after a tie" {
+    let knobs = params.knobs()
+    let o = plan("")
+    let start = defaults(knobs)
+    let sign = signs(o.seed, 0, knobs.len())
+    let won = learn(knobs, start, o, 0, Score { wins: 20, draws: 6, losses: 6 })
+    let lost = learn(knobs, start, o, 0, Score { wins: 6, draws: 6, losses: 20 })
+    for i in 0..knobs.len() {
+        assert (won[i] - start[i]) * sign[i] >= 0.0 && (lost[i] - start[i]) * sign[i] <= 0.0
+        assert won[i] != lost[i]
+    }
+    assert learn(knobs, start, o, 0, Score { wins: 10, draws: 12, losses: 10 }) == start
+}
+
+test "later iterations try and learn less, and the signs vary" {
+    let knobs = params.knobs()
+    let o = plan("")
+    assert widths(knobs, 0)[0] == knobs[0].step.to_f64()
+    assert widths(knobs, 999)[0] < widths(knobs, 0)[0]
+    assert gain(o, 999) < gain(o, 0)
+    let up: u64 = 0
+    for k in 0..1000 { if signs(1, k, 1)[0] > 0.0 { up += 1 } }
+    assert 420 < up && up < 580
+    assert signs(1, 7, 25) == signs(1, 7, 25) && signs(1, 7, 25) != signs(2, 7, 25)
+}
+
+test "a run goes on from its log as if it had never stopped" {
+    let knobs = chosen(NAMES) ?? []
+    let o = plan("--iterations 50")
+    let s = Score { wins: 13, draws: 9, losses: 10 }
+    let start = log_start(o, knobs)
+    let log = start.clone()
+    let values = defaults(knobs)
+    for k in 0..20 {
+        values = learn(knobs, values, o, k, s)
+        log.push(log_row(k + 1, s, values))
+    }
+    let .Some(p) = progress(log, start, knobs) else { assert false }
+    assert p.done == 20 && p.values == values
+    let .Some(fresh) = progress(start, start, knobs) else { assert false }
+    assert fresh.done == 0 && fresh.values == defaults(knobs)
+
+    assert progress(log, log_start(plan("--iterations 51"), knobs), knobs).is_none()
+    assert progress(log[0..log.len() - 1], start, knobs).is_none()
+    assert progress("${log}22,13,9,10,80,3,100,60\n", start, knobs).is_none()
+    assert progress("${log}21,13,9,10,80,3,100\n", start, knobs).is_none()
+    assert progress("${log}21,13,9,10,80,3,100,x\n", start, knobs).is_none()
+    assert progress("${log}21,13,9,10,8000,3,100,60\n", start, knobs).is_none()
+    assert progress("", start, knobs).is_none()
+}
+
+test "reads the last score of a whole match only" {
+    let text = "50 games: +1 =48 -1  Elo +0 +/- 9  LLR 0.1 [-2.94, 2.94]\n32 games: +10 =14 -8  Elo +22 +/- 90  LLR 0.05 [-2.94, 2.94]\nended by: checkmate 18\nUNDECIDED\n"
+    let .Some(s) = score_in(text, 32) else { assert false }
+    assert s == Score { wins: 10, draws: 14, losses: 8 }
+    assert score_in(text, 64).is_none()
+    assert score_in("32 games: +10 =14 -9  Elo", 32).is_none()
+    assert score_in("FAILED: no games were played\n", 32).is_none()
+}
+
+test "refuses settings and names that make no sense" {
+    assert plan("--only RfpMargin --games 8 --rate 2.5").rate == 2.5
+    for bad in ["--games 7", "--games 100", "--games 0", "--iterations 0", "--rate 0", "--rate x", "--seed 0", "--nodes 0", "--what 1", "--nodes"] {
+        assert plan(bad).engine.is_empty()
+    }
+    assert settings(["tune.exe"]).is_none() && settings([]).is_none()
+    assert chosen("RfpMargin,Nothing").is_none() && chosen("RfpMargin,RfpMargin").is_none()
+}
+
+test "the summary names the match that has to confirm the values" {
+    let knobs = chosen("RfpMargin") ?? []
+    let text = summary(plan(""), knobs, [93.6])
+    assert text.contains("RfpMargin: 80 -> 94\n")
+    assert text.contains("scripts/match.py tune.exe --nodes 10000 --new-option RfpMargin=94\n")
+}
