@@ -411,6 +411,8 @@ needs { std.sys.Clock, Control } {
     s.enter(ply)
     if s.stopped { return 0 }
     if ply > 0 && s.is_draw(mut b, ply) { return score.DRAW }
+    // Repeating a position is at least a draw, and here a draw is enough.
+    if ply > 0 && beta <= score.DRAW && cycles.can_repeat(b, ply) { return score.DRAW }
     if ply >= score.MAX_PLY - 1 { return s.evaluate(b, ply) }
     // No line from here can end better than with mate on the next move, or worse than with being
     // mated now. If a mate already found beats that, nothing here matters.
@@ -787,6 +789,8 @@ needs { std.sys.Clock, Control } {
     if stats.ENABLED { s.stats.quiesce_nodes += 1 }
     if s.stopped { return 0 }
     if ply > 0 && s.is_draw(mut b, ply) { return score.DRAW }
+    // Repeating a position is at least a draw, and here a draw is enough.
+    if ply > 0 && beta <= score.DRAW && cycles.can_repeat(b, ply) { return score.DRAW }
     if ply >= score.MAX_PLY - 1 { return s.evaluate(b, ply) }
 
     let checked = if known_check is .Some(known) { known } else { b.in_check(b.side) }

@@ -76,6 +76,7 @@ flowchart LR
 | `src/fen.blood` | FEN reading with typed errors, and writing | `fails { FenError }` |
 | `src/movegen.blood` | Pseudo-legal & legal move generation, UCI move parsing, `perft` | Fixed stack buffers (zero heap alloc) |
 | `src/rules.blood` | Mate, stalemate and the draw rules | Exhaustive `match` |
+| `src/cycles.blood` | Whether one move repeats a position, without trying any move: a cuckoo hash table of all 3,668 moves that can be taken back | Compile-time `const` table |
 | `src/score.blood` | Score limits, mate distances, UCI score text | Overflow checks stay on |
 | `src/tt.blood` | Transposition table: 16-byte entries, one per slot, any size from 1 to 1024 MB | `std.u64.mul_hi` indexing (no `%`) |
 | `src/eval.blood` | Material, piece-square bonuses, mobility, passed and isolated pawns, rook files and king distance to passed pawns, tapered from middlegame to endgame | Pure `Copy` arithmetic |
