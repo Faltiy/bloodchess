@@ -20,3 +20,8 @@ seed-*.log
 Thumbs.db
 .vscode/
 .idea/
+
+# Net trainer: bullet-utils and checkpoints (target/ is above)
+/trainer/tools/
+checkpoints/
+*.net

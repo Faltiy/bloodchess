@@ -94,6 +94,7 @@ flowchart LR
 | `src/uci.blood` | UCI commands, options, output and time per move | `needs { std.sys.Stdio, std.sys.Clock, std.sys.Fs }` |
 | `src/link.blood` | Reads stdin on a second task, so commands are heard during a search | `scope` / `fork`, `std.sync.Channel` |
 | `src/main.blood` | Entry point. `provide { std.sys.Host }` is allowed only in roots (`main` and tests) and is lazy | `pub fn main() -> u8` |
+| `trainer/` | Trains the nets with bullet, in Rust. Not part of the engine, see `docs/training.md` | — |
 | `src/*_tests.blood` | Perft suite, FEN round-trip tests, property tests, zero-alloc `@budget` tests, mocked UCI tests | `provide { ... }`, property shrinking |
 
 ---

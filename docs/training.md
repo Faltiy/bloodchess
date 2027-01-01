@@ -42,6 +42,53 @@ Steps 5 and 6 need only a small test file, so they can run alongside steps 1 to 
 
 A Blood prototype of the SIMD output layer (`std.simd.i16x16`) matched plain code on 2,000 random inputs and on the worst case. Its speed has not been measured.
 
+## Training a net
+
+`trainer/` is a small Rust program that uses bullet at commit `43e36092f8d659da15de82e9c7c2267bda48afdb`, fixed in `trainer/Cargo.toml` and `Cargo.lock`. It is not part of the engine, and neither the gate nor CI builds it.
+
+**Setup on Windows**, once:
+
+```powershell
+winget install --id Rustlang.Rustup -e
+winget install --id Nvidia.CUDA -e --version 13.3
+```
+
+- The CUDA version must not be newer than the one the graphics driver supports, which `nvidia-smi` shows at the top right. Plain `winget install` takes the newest.
+- The Visual Studio C++ tools are needed too, as for the engine.
+- Open a new terminal afterwards, so that `CUDA_PATH` and `PATH` are set. `trainer/rust-toolchain.toml` picks the Rust version by itself.
+
+**Build and train**, in the folder `trainer`:
+
+```powershell
+cargo build --release --locked
+.\target\release\trainer.exe D:\data\set1\seed-1.vf D:\data\set1\seed-2.vf --name net1
+..\bloodchess.exe pack-net checkpoints\net1-40\quantised.bin net1.net
+```
+
+Without arguments the trainer lists its options. The defaults are those of bullet's example: 40 superbatches of 6,104 batches, each of 16,384 positions. Several files are mixed game by game.
+
+**To compare a data file with bullet's own reader**, build its tool and count. Games and positions must equal those of `check-data`:
+
+```powershell
+cargo install --locked --git https://github.com/jw1912/bullet --rev 43e36092f8d659da15de82e9c7c2267bda48afdb bullet-utils --root tools
+.\tools\bin\bullet-utils.exe viribinpack count D:\data\set1\seed-1.vf
+```
+
+**bullet cannot measure the loss on held-back games.** At this commit its `test_set` setting only prints a warning. Until that is solved (#168), the loss it shows is on the training data and cannot reveal overfitting.
+
+**Smoke test** on 2026-12-31, RTX 3060, other programs running: 900 games at 1,000 nodes per move, 113,625 positions of which 70,036 are kept. bullet counted the same games and positions as `check-data`.
+
+| | Result |
+|---|---|
+| Length | 10 superbatches of 1,024 batches, 168 million positions, 39 s |
+| Loss | 0.0036 in the first superbatch, 0.000027 in the last |
+| Speed | 3.7 to 6.6 million positions per second |
+| GPU memory | Less than 0.5 GB |
+| `quantised.bin` | 197,440 bytes, as expected for width 128. `pack-net` and `EvalFile` accept it |
+| Largest weight | 304 of at most 505 in the first layer, 41 of at most 127 in the second |
+
+A loss this low means the net has learned 70,036 positions by heart, so this net is not for playing. Still, worked out with a separate script, it gives both colors the same score in mirrored positions, about 860 for an extra queen and 410 for an extra knight. So pieces, colors and squares are in the order we expect.
+
 ## Loading a net
 
 **Decision (BC-148):** the net we ship is a `const` array inside the engine, so a release stays one file that needs nothing beside it. The UCI option `EvalFile` loads another net from a file, to test two nets without rebuilding.
@@ -123,7 +170,7 @@ A file is rejected for:
 - **A wrong result:** the last position is mate, stalemate or a draw by the rules, and the stored result differs. A game stopped earlier may have any result.
 - **Scores that do not point to the winner.** For each won game, the check asks whether most scores of at least 100 centipawns favored the winner. At least two thirds of the games must agree. White and Black to move are judged separately, because storing scores from the mover's side turns only Black's around. Fewer than 20 such games is too few to judge: the file passes, and the report says so.
 
-"Kept" positions follow the default filter of bullet's viriformat loader: from move 9 on, no mate scores, at least 4 pieces, no capture or promotion played, and not in check. If training (#164) uses another filter, change `skip_reason` in `src/dataset.blood` to match.
+"Kept" positions follow the default filter of bullet's viriformat loader: from move 9 on, no mate scores, at least 4 pieces, no capture or promotion played, and not in check. The trainer uses this filter too. If you change it in `trainer/src/main.rs`, change `skip_reason` in `src/dataset.blood` to match.
 
 Datasets stay outside git: `*.vf` and `*.report.txt` are ignored.
 
@@ -133,8 +180,8 @@ Dev PC: Ryzen 5 5600X (6 cores), RTX 3060 12 GB, 32 GB RAM, about 960 GB free di
 
 - **Data:** five processes make about 1,100 positions per second at 5,000 nodes per move (measured below). If half survive filtering, 50 million take roughly 25 hours, or 16 with ten processes. Stronger pruning or slower evaluation will change it.
 - **Disk:** about 4 bytes per move, so 100 million moves is about 0.4 GB.
-- **Training:** unknown until #164 measures it.
-- **Still to install:** Rust and the NVIDIA CUDA Toolkit.
+- **Training:** about 4 to 6 million positions per second, so the full default schedule of 4 billion positions should take 11 to 17 minutes (see [Training a net](#training-a-net)).
+- **Installed:** Rust 1.101.0 through rustup, and the NVIDIA CUDA Toolkit 13.3.
 
 ## Why not something else
 
