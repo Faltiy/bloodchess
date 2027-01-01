@@ -6,7 +6,9 @@
 //     bloodchess tactics ENGINE.exe suites/lichess.epd
 //     bloodchess tactics ENGINE.exe WAC.epd --movetime 1000
 //     bloodchess tactics ENGINE.exe suites/lichess.epd --nodes 10000 --hash 1
+//     bloodchess tactics ENGINE.exe suites/themes.epd
 //
+// If positions have a `theme`, as in the last file, it also prints the score of each theme.
 // Runs any UCI engine, so old versions can be compared with new ones. `epd.blood` reads the files.
 
 namespace tactics
@@ -111,9 +113,39 @@ priv fn report(o: Settings, records: [epd.Record], given: [str]) -> str {
             out.push("missed $name: ${given[i]}\n")
         }
     }
-    let permille = solved * 1000 / std.num.max(records.len(), 1)
+    out.push(by_theme(records, given))
     let table = if o.hash is .Some(mb) { " and Hash $mb" } else { "" }
-    out.push("Solved $solved of ${records.len()} (${permille / 10}.${permille % 10}%) with go ${o.limit}$table\n")
+    out.push("Solved $solved of ${records.len()} (${percent(solved, records.len())}) with go ${o.limit}$table\n")
+    out
+}
+
+priv fn percent(part: u64, whole: u64) -> str {
+    let permille = part * 1000 / std.num.max(whole, 1)
+    "${permille / 10}.${permille % 10}%"
+}
+
+/// How many positions of one theme there are, and how many are solved.
+priv struct Theme {
+    name: str
+    solved: u64
+    total: u64
+}
+
+/// One line for each `theme` in the file, the worst first. Empty if the file has none.
+priv fn by_theme(records: [epd.Record], given: [str]) -> str {
+    let themes: Vec<Theme> = []
+    for i in 0..records.len() {
+        let .Some(name) = records[i].other("theme") else { continue }
+        let at: u64 = 0
+        while at < themes.len() && themes[at].name != name { at += 1 }
+        if at == themes.len() { themes.push(Theme { name, solved: 0, total: 0 }) }
+        themes[at].total += 1
+        if solves(records[i], given[i]) { themes[at].solved += 1 }
+    }
+    // Compares the shares without dividing. Themes with the same share stay in the order of the file.
+    themes.sort_by() { a, b => (a.solved * b.total).cmp(b.solved * a.total) }
+    let out = ""
+    for t in themes { out.push("theme ${t.name}: ${t.solved} of ${t.total} (${percent(t.solved, t.total)})\n") }
     out
 }
 
