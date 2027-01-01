@@ -537,7 +537,7 @@ bloodchess.exe spsa tune.exe --log spsa.csv --only RfpMargin,LmrBase,LmrScale --
 - **The result is only a suggestion.** At the end it prints a match of the new values against the defaults (`--new-option` of `match.py`). If that is accepted, put the values in `DEFAULT`, and follow section 4.10 as for any functional change.
 - **Tested without games** in `src/spsa_tests.blood`: with a made-up strength whose best values are known, and drawn results, 1,000 iterations of 32 games bring four numbers from 154 Elo below the best to less than 3 below, with each of ten seeds. If the numbers do not matter, they end about one step from the start. Real numbers interact and matter less, so expect to need more games.
 
-No real tuning run has been made yet.
+So far only a run of 6 iterations with 8 games of 1,000 nodes each was made, to test the command: it was stopped after 2 iterations and went on from its log. It says nothing about the values. So short a run learns in large jumps, here up to three steps at once, because the slow start is a tenth of the run. A real tuning run is still to be made.
 
 ### 4.22 Pondering and MultiPV
 
