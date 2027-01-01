@@ -128,7 +128,7 @@ flowchart LR
   - Bits `0..=5`: `from` square (0–63)
   - Bits `6..=11`: `to` square (0–63)
   - Bits `12..=15`: flags (quiet, double pawn push, king/queen castle, capture, en passant, 4 promotion types, 4 capture-promotion types)
-- **Undo stack:** Fixed-size history array storing `captured_piece`, `castling`, `ep_square`, `halfmove_clock`, and `zobrist_hash` — zero allocation, instant `unmake_move`.
+- **Undo stack:** Fixed-size history array storing `captured_piece`, `castling`, `ep_square`, `halfmove_clock`, `zobrist_hash`, the evaluation sums and the king threats — zero allocation, instant `unmake_move`.
 - **Bitboard helpers:**
   - `pop_lsb`: `sq = bb.trailing_zeros()`, `bb = std.u64.clear_lowest(bb)`
   - Vertical flip (for Black PST indexing): `sq ^ 56` (or `bb.swap_bytes()` for whole bitboards)
