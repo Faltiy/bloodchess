@@ -119,15 +119,37 @@ pub struct Searcher {
     /// Cutoffs in `negamax`, and how many of them the first legal move caused.
     priv cutoffs: u64
     priv first_cutoffs: u64
-    // One entry per ply.
-    /// The move being searched.
-    priv played: Vec<Move>
+    priv stack: stack.SearchStack
+    // One entry per ply. Too large for the frames of `stack`.
     priv moves: Vec<MoveList>
     priv scores: Vec<MoveScores>
-    /// Row `ply` is the best line from there, `pv_len[ply]` moves long.
+    /// Row `ply` is the best line from there, as long as `Frame.line_len` says.
     priv pv: Vec<Move>
-    priv pv_len: Vec<u64>
 }
+
+/// What part a position plays in the search.
+///
+/// Only the first two are searched with an open window, since their exact value matters. All
+/// others are searched with `beta == alpha + 1`, which only asks which side of it they are on.
+@derive(Copy, Eq, Show)
+priv enum Node {
+    Root
+    /// May be on the best line.
+    Pv
+    /// Expected to reach beta: one good move is enough.
+    Cut
+    /// Expected to stay at or below alpha, so that every move has to be tried.
+    All
+}
+
+priv fn is_pv(n: Node) -> bool { n == Node.Root || n == Node.Pv }
+
+/// What a move leads to when it is only asked whether it beats the best one so far. After a good
+/// move the opponent has no good answer, and after any other there is one.
+priv fn narrow_child(n: Node) -> Node { if n == Node.Cut { .All } else { .Cut } }
+
+/// What the first move leads to.
+priv fn first_child(n: Node) -> Node { if is_pv(n) { .Pv } else { narrow_child(n) } }
 
 /// Uses a table of `hash_mb` megabytes.
 pub fn Searcher.new(hash_mb: u64) -> Searcher {
@@ -159,11 +181,10 @@ pub fn Searcher.new(hash_mb: u64) -> Searcher {
         leaf: 0
         cutoffs: 0
         first_cutoffs: 0
-        played: Vec.filled(score.MAX_PLY, MOVE_NONE)
+        stack: stack.SearchStack.new()
         moves
         scores
         pv: Vec.filled(score.MAX_PLY * score.MAX_PLY, MOVE_NONE)
-        pv_len: Vec.filled(score.MAX_PLY, 0)
     }
 }
 
@@ -171,6 +192,7 @@ pub fn Searcher.new(hash_mb: u64) -> Searcher {
 pub fn Searcher.clear(mut s: Searcher) {
     s.table.clear()
     s.ordering.clear()
+    s.stack.clear()
 }
 
 /// Judges positions with `net` from now on, or with the classical evaluation if it is `None`.
@@ -206,6 +228,7 @@ needs { std.sys.Clock, Control } {
     s.first_cutoffs = 0
     s.table.new_search()
     s.ordering.new_search()
+    s.stack.clear()
     if s.tracker.is_on() { s.tracker.start(b) }
 
     let legal = MoveList.new()
@@ -230,13 +253,14 @@ needs { std.sys.Clock, Control } {
     for depth in 1..=last {
         let window = window_around(found.score, depth)
         loop {
-            let value = negamax(mut s, mut b, depth, 0, window.low, window.high, true, checked)
+            let value = negamax(mut s, mut b, depth, 0, window.low, window.high, Node.Root, checked)
             // An unfinished depth still counts if it got through at least one move. The previous
             // best goes first, so the result is that move or one found to be better. A search
             // that finds every move too bad has no line, and leaves the last one in place.
-            if s.pv_len[0] > 0 {
+            let line_len = s.stack.before(0, 0).line_len
+            if line_len > 0 {
                 s.line.clear()
-                for i in 0..s.pv_len[0] { s.line.push(s.pv[i]) }
+                for i in 0..line_len { s.line.push(s.pv[i]) }
                 found.best = s.line[0]
                 found.score = s.root_score
             }
@@ -324,7 +348,7 @@ priv fn Searcher.elapsed_ms(s: Searcher) -> u64 needs { std.sys.Clock } {
 
 /// Plays `m` from `ply`. To undo it, `Board.unmake_move` is enough.
 priv fn Searcher.make(mut s: Searcher, mut b: board.Board, ply: u64, m: Move) {
-    s.played[ply] = m
+    s.stack.frames[stack.slot(ply)].played = m
     if s.tracker.is_on() { s.tracker.moving(b, m, ply + 1) }
     b.make_move(m)
 }
@@ -365,12 +389,11 @@ priv fn Searcher.is_draw(mut s: Searcher, mut b: board.Board, ply: u64) -> bool 
 /// The value of the position for the side to move, `asked` plies deep. At most `alpha` means
 /// "no better than this", at least `beta` means "at least this good".
 ///
-/// `is_pv` says that the position may be on the best line, so its exact value matters. All
-/// others are searched with `beta == alpha + 1`, which only asks which side of it they are on.
+/// `node` is `Node.Root` exactly at ply 0.
 ///
 /// `checked` says whether the side to move is in check. The caller often needs to know that too, so
 /// it is tested only once.
-priv fn negamax(mut s: Searcher, mut b: board.Board, asked: u64, ply: u64, alpha: i32, beta: i32, is_pv: bool, checked: bool) -> i32
+priv fn negamax(mut s: Searcher, mut b: board.Board, asked: u64, ply: u64, alpha: i32, beta: i32, node: Node, checked: bool) -> i32
 needs { std.sys.Clock, Control } {
     // Near the leaves, a check is searched one ply deeper: there are few ways out of it, and stopping
     // there can hide what it leads to. Further from them the search sees that anyway. The depth still never grows from one ply to the next, and repetitions and
@@ -380,35 +403,39 @@ needs { std.sys.Clock, Control } {
         s.leaf = ply
         return quiesce(mut s, mut b, ply, alpha, beta, .Some(checked))
     }
-    s.pv_len[ply] = 0
+    s.stack.enter(ply, checked)
     s.enter(ply)
     if s.stopped { return 0 }
     if ply > 0 && s.is_draw(mut b, ply) { return score.DRAW }
     if ply >= score.MAX_PLY - 1 { return s.evaluate(b, ply) }
 
+    let at_root = node == Node.Root
+    let has_window = is_pv(node)
     let hint = MOVE_NONE
     if s.table.probe(table_key(b)) is .Some(known) {
         hint = known.best
-        if ply > 0 && known.depth.to_u64() >= depth && settles(known, ply, alpha, beta) && s.reuse_scores {
+        s.stack.frames[stack.slot(ply)].tt_hit = true
+        if !at_root && known.depth.to_u64() >= depth && settles(known, ply, alpha, beta) && s.reuse_scores {
             // Positions before this one may have a lower clock, and must not keep this score.
             if known.clocked { s.clock_draws += 1 }
             return known.score_at(ply)
         }
     }
     // The last depth's best line is a better guide at the root than the table.
-    if ply == 0 { hint = s.line[0] }
+    if at_root { hint = s.line[0] }
 
     // Without a move to try first, the search here is slow and its result less use. The next time
     // round there will be one.
-    if depth >= MIN_UNGUIDED_DEPTH && hint.is_none() && ply > 0 && s.trust_order { depth -= 1 }
+    if depth >= MIN_UNGUIDED_DEPTH && hint.is_none() && !at_root && s.trust_order { depth -= 1 }
 
     // Whether late quiet moves may be skipped, and what the best of them could hope for.
     let may_skip = false
     let hope = score.INF
     // Whether moves that lose material may be skipped.
     let may_drop = false
-    if !is_pv && !checked && !s.verifying && !score.is_mate(beta) {
+    if !has_window && !checked && !s.verifying && !score.is_mate(beta) {
         let static_eval = s.evaluate(b, ply)
+        s.stack.frames[stack.slot(ply)].static_eval = static_eval
         may_skip = depth <= MAX_SKIP_DEPTH && s.trust_order
         may_drop = may_skip
         hope = static_eval + HOPE_BASE + HOPE_MARGIN * depth.to_i32()
@@ -423,7 +450,7 @@ needs { std.sys.Clock, Control } {
         // So far ahead that a few more plies are unlikely to lose it all.
         if depth <= MAX_STANDING_DEPTH && static_eval - STANDING_MARGIN * depth.to_i32() >= beta { return static_eval }
         if depth >= MIN_NULL_DEPTH && static_eval >= beta && may_pass(s, b, ply) {
-            let value = pass(mut s, mut b, depth, ply, beta, static_eval)
+            let value = pass(mut s, mut b, depth, ply, beta, static_eval, node)
             if s.stopped { return 0 }
             if value >= beta { return value }
         }
@@ -453,10 +480,11 @@ needs { std.sys.Clock, Control } {
             if i >= s.moves[ply].len() { break }
             m = s.next_move(b, ply, i)
         }
-        if ply == 0 && !s.allows(m) { continue }
+        if at_root && !s.allows(m) { continue }
         // Near the leaves, a move that gives material away has no time to show what it is for.
         // Checks stay, for the same reason as above.
         if may_drop && loses_too_much(mut b, m, depth, best) { continue }
+        s.stack.frames[stack.slot(ply)].move_count += 1
         s.make(mut b, ply, m)
         let gives_check = b.in_check(b.side)
         let first = best == -score.INF
@@ -464,30 +492,32 @@ needs { std.sys.Clock, Control } {
         // are no better is quicker than to find out how good they are. Quiet moves far down the
         // list are not even searched to the full depth, unless that makes them look good.
         let value = if first {
-            -negamax(mut s, mut b, depth - 1, ply + 1, -beta, -low, is_pv, gives_check)
+            -negamax(mut s, mut b, depth - 1, ply + 1, -beta, -low, first_child(node), gives_check)
         } else {
             let less = if checked || !s.trust_order || !m.is_quiet() || gives_check { 0 } else {
-                let usual = reduction(depth, i, s.scores[ply].at(i), is_pv)
+                let usual = reduction(depth, i, s.scores[ply].at(i), has_window)
                 // Where a capture is best, quiet moves seldom are.
                 let extra = if depth > 3 && !hint.is_none() && !hint.is_quiet() { 1 } else { 0 }
                 // A root move keeps half its depth, or a quiet sacrifice that mates could stay hidden.
-                let most = if ply == 0 { (depth - 1) / 2 } else { depth.saturating_sub(2) }
+                let most = if at_root { (depth - 1) / 2 } else { depth.saturating_sub(2) }
                 std.num.min(usual + extra, most)
             }
-            let v = -negamax(mut s, mut b, depth - 1 - less, ply + 1, -low - 1, -low, false, gives_check)
+            // A reduced move is expected to fail, whatever this position is.
+            let child = if less > 0 { Node.Cut } else { narrow_child(node) }
+            let v = -negamax(mut s, mut b, depth - 1 - less, ply + 1, -low - 1, -low, child, gives_check)
             if less > 0 && v > low && !s.stopped {
-                v = -negamax(mut s, mut b, depth - 1, ply + 1, -low - 1, -low, false, gives_check)
+                v = -negamax(mut s, mut b, depth - 1, ply + 1, -low - 1, -low, narrow_child(node), gives_check)
             }
             v
         }
         // This one is better after all, so its value matters.
-        if !first && is_pv && !s.stopped && value > low && value < beta {
-            if ply == 0 {
+        if !first && has_window && !s.stopped && value > low && value < beta {
+            if at_root {
                 s.rising = m
                 s.rising_score = value
             }
-            value = -negamax(mut s, mut b, depth - 1, ply + 1, -beta, -low, true, gives_check)
-            if ply == 0 && !s.stopped { s.rising = MOVE_NONE }
+            value = -negamax(mut s, mut b, depth - 1, ply + 1, -beta, -low, Node.Pv, gives_check)
+            if at_root && !s.stopped { s.rising = MOVE_NONE }
         }
         b.unmake_move(m)
         if s.stopped { return 0 }
@@ -497,11 +527,13 @@ needs { std.sys.Clock, Control } {
                 low = value
                 best_move = m
                 s.extend_line(ply, m)
-                if ply == 0 { s.root_score = value }
+                if at_root { s.root_score = value }
                 if low >= beta {
                     s.cutoffs += 1
                     if first { s.first_cutoffs += 1 }
-                    s.ordering.learn(b, s.moves[ply], i, ply, depth, s.last_move(ply))
+                    s.stack.frames[stack.slot(ply)].cutoffs += 1
+                    if m.is_quiet() { s.stack.add_killer(ply, m) }
+                    s.ordering.learn(b, s.moves[ply], i, depth, s.last_move(ply))
                     break
                 }
             }
@@ -509,7 +541,7 @@ needs { std.sys.Clock, Control } {
     }
     let bound = if best >= beta { tt.Bound.Lower } else if best > alpha { tt.Bound.Exact } else { tt.Bound.Upper }
     // With `searchmoves` the root's result is not the position's true value.
-    if ply > 0 || s.only.is_empty() {
+    if !at_root || s.only.is_empty() {
         if s.clock_draws == clock_draws || b.halfmove_clock >= NEAR_FIFTY {
             s.table.store(table_key(b), best_move, best, depth, bound, ply, s.clock_draws != clock_draws)
         } else {
@@ -627,22 +659,22 @@ priv fn may_pass(s: Searcher, b: board.Board, ply: u64) -> bool {
 
 /// Null move pruning: lets the opponent move twice and searches less deep. If that still scores
 /// at least `beta`, a real move would too. Otherwise the result is below `beta` and says nothing.
-priv fn pass(mut s: Searcher, mut b: board.Board, depth: u64, ply: u64, beta: i32, static_eval: i32) -> i32
+priv fn pass(mut s: Searcher, mut b: board.Board, depth: u64, ply: u64, beta: i32, static_eval: i32, node: Node) -> i32
 needs { std.sys.Clock, Control } {
     let extra = std.num.min((static_eval - beta) / 200, 3).to_u64()
     let left = depth.saturating_sub(3 + depth / 4 + extra)
-    s.played[ply] = MOVE_NONE
+    s.stack.frames[stack.slot(ply)].played = MOVE_NONE
     if s.tracker.is_on() { s.tracker.passing(ply + 1) }
     b.make_null_move()
     // Neither side is in check: this one may not pass in check, and the other has just moved.
-    let value = -negamax(mut s, mut b, left, ply + 1, -beta, -beta + 1, false, false)
+    let value = -negamax(mut s, mut b, left, ply + 1, -beta, -beta + 1, narrow_child(node), false)
     b.unmake_null_move()
     if s.stopped || value < beta { return value }
     // A mate found after passing is not proven with a real move.
     if score.is_mate(value) { value = beta }
     if depth < VERIFIED_DEPTH { return value }
     s.verifying = true
-    let confirmed = negamax(mut s, mut b, left, ply, beta - 1, beta, false, false)
+    let confirmed = negamax(mut s, mut b, left, ply, beta - 1, beta, Node.All, false)
     s.verifying = false
     if confirmed >= beta { value } else { confirmed }
 }
@@ -687,7 +719,7 @@ priv const DELTA_MARGIN: i32 = 120
 /// the table has no answer.
 priv fn quiesce(mut s: Searcher, mut b: board.Board, ply: u64, alpha: i32, beta: i32, known_check: Option<bool>) -> i32
 needs { std.sys.Clock, Control } {
-    s.pv_len[ply] = 0
+    s.stack.frames[stack.slot(ply)].line_len = 0
     s.enter(ply)
     if s.stopped { return 0 }
     if ply > 0 && s.is_draw(mut b, ply) { return score.DRAW }
@@ -757,20 +789,20 @@ needs { std.sys.Clock, Control } {
 priv fn Searcher.extend_line(mut s: Searcher, ply: u64, m: Move) {
     let row = ply * score.MAX_PLY
     let next = row + score.MAX_PLY
-    let n = s.pv_len[ply + 1]
+    let n = s.stack.frames[stack.slot(ply + 1)].line_len
     s.pv[row] = m
     for i in 0..n { s.pv[row + 1 + i] = s.pv[next + i] }
-    s.pv_len[ply] = n + 1
+    s.stack.frames[stack.slot(ply)].line_len = n + 1
 }
 
 /// Gives every move of this ply a score to be tried by, `hint` first if it is among them.
 priv fn Searcher.rate_moves(mut s: Searcher, b: board.Board, ply: u64, hint: Move) {
     let counter = s.ordering.counter(b, s.last_move(ply))
-    s.ordering.rate_all(b, s.moves[ply], ply, hint, counter, mut s.scores[ply])
+    s.ordering.rate_all(b, s.moves[ply], s.stack.before(ply, 0).killers, hint, counter, mut s.scores[ply])
 }
 
 /// The move that led to this ply, or `MOVE_NONE` at the root.
-priv fn Searcher.last_move(s: Searcher, ply: u64) -> Move { if ply == 0 { MOVE_NONE } else { s.played[ply - 1] } }
+priv fn Searcher.last_move(s: Searcher, ply: u64) -> Move { s.stack.before(ply, 1).played }
 
 /// Like `best_left`, but puts off captures that lose material until the quiet moves are done.
 /// Judging a capture takes time, so it waits until the capture's turn comes.
