@@ -31,9 +31,6 @@ pub struct Counts {
     /// Null move pruning: how often it was tried, and how often that ended the search of a position.
     pub null_tries: u64 = 0
     pub null_cutoffs: u64 = 0
-    /// ProbCut: the same two.
-    pub probcut_tries: u64 = 0
-    pub probcut_cutoffs: u64 = 0
     /// Positions ended by reverse futility pruning and by razoring.
     pub standing_cutoffs: u64 = 0
     pub razor_cutoffs: u64 = 0
@@ -62,7 +59,6 @@ pub fn Counts.to_text(c: Counts, nodes: u64) -> str {
     push_row(mut out, "Quiet moves not played", c.quiets_made - c.quiets_played, c.quiets_made, "generated")
     push_row(mut out, "Quiescence nodes", c.quiesce_nodes, nodes, "nodes")
     push_row(mut out, "Null move cutoffs", c.null_cutoffs, c.null_tries, "tries")
-    push_row(mut out, "ProbCut cutoffs", c.probcut_cutoffs, c.probcut_tries, "tries")
     push_row(mut out, "Reductions searched again", c.researched, c.reduced, "reduced moves")
     push_count(mut out, "Reverse futility cutoffs", c.standing_cutoffs)
     push_count(mut out, "Razoring cutoffs", c.razor_cutoffs)

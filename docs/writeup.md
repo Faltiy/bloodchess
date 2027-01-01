@@ -291,7 +291,7 @@ After the node count, it prints a table: how often the first move causes the cut
 
 - The switch is the constant `ENABLED` in `src/stats.blood`, because Blood has no build flags. The script turns it on in a copy of the source. In normal builds it is off, and the compiler leaves every count out.
 - **Counting something new:** add a field to `stats.Counts`, a line to `to_text`, and `if stats.ENABLED { s.stats.NAME += 1 }` where it happens. A new kind of pruning or extension should get a count.
-- There are no lines for singular extensions and multi-cut, because the search has neither.
+- There are no lines for ProbCut, singular extensions and multi-cut, because the search has none of them.
 - "Quiet moves not played" counts what generating moves in stages (`src/picker.blood`) still wastes. On `bench`, the stages cut the quiet moves generated from 1,056,138 to 322,826.
 
 ### 4.9 Comparing Speed
@@ -469,8 +469,8 @@ Sizes and alignments in bytes, from `std.mem.size_of` and `align_of` on x86-64 L
 | `stack.SearchStack` | 3,264 | 8 | 136 frames, inside `Searcher` |
 | A slot of `tt.Table` | 16 | 8 | Two `Atomic<u64>` (section 4.29). No `TTCluster`: a position has one slot, and four slots fill a line |
 | `tt.Table` | 32 | 8 | The slots are on the heap |
-| `ordering.Ordering` | 568 | 8 | 492 of it is a copy of `TuneParams`, which only a tuning build reads. Heap tables: counters 1,536, history 131,072, captures 18,432 |
-| `search.Searcher` | 5,176 | 8 | One per search, with two copies of `TuneParams` |
+| `ordering.Ordering` | 552 | 8 | 476 of it is a copy of `TuneParams`, which only a tuning build reads. Heap tables: counters 1,536, history 131,072, captures 18,432 |
+| `search.Searcher` | 4,944 | 8 | One per search, with two copies of `TuneParams` |
 
 - **Padding:** Blood orders fields itself, so sorting them by hand saves nothing: `{ u8, u64, u8 }` takes 16 bytes, not the 24 of C.
 - **Alignment:** `@align(64)` works, also for the elements of a `Vec`. We do not use it.
@@ -1119,7 +1119,6 @@ One row per tested change, rejected ones included. All matches use `scripts/matc
 | 2027-01-01 | Continuation history, rewritten: quiet moves also rated by what the last two moves were, for ordering and for reductions (BC-082, retest for BC-172) | The same build without it (`4f961a2`) | 100,000 nodes, 105,000 for the old build | 8,250 | 2554 / 3205 / 2491 | +3 ± 5 | Rejected | Seed 82261, chosen before the first game. Anything from -2 to +8 Elo fits, less than the test asks for. 1.05 times the CPU time per node (0.99 to 1.07). `bench` goes from 210,088 to 219,617. The first move tried causes as many of the cutoffs as before (91.76%, 91.75% without it), so the ordering did not get better where it matters most. Stopped three times and continued with `--save`, as one test. Played before BC-125 and BC-074 were merged. Only one weight for the new tables was tried. The code is on branch `bc-082-continuation-history`. |
 | 2027-01-01 | Quiet history kept apart by whether the enemy attacks the square a move starts on and the one it ends on (BC-098) | The same build without it (`098cd70`) | 10,000 nodes, 10,500 for the old build | 6,672 | 2386 / 1930 / 2356 | +2 ± 7 | Rejected at 10,000 nodes | Seed 98, limits and seed chosen before the first game. 1.045 times the CPU time per node (median of 30 alternating runs, the middle half from 1.032 to 1.066). `bench` goes from 189,549 to 180,273, and at depth 13 from 1,169,631 to 1,041,420, but the first move causes 92.2% of the cutoffs with and without it. Solves 262 of 300 tactical positions at 100,000 nodes, against 258. Only attacks by any piece were tried, not by less valuable ones, and not as a term added to the plain history. Accepted with longer searches, see the next row. |
 | 2027-01-01 | The same, with longer searches (BC-098) | The same build without it (`098cd70`) | 100,000 nodes, 105,000 for the old build | 496 | 188 / 181 / 127 | +43 ± 23 | Accepted | Seed 9800, chosen before the first game. The same two builds as in the row above. The match stopped early, so it overstates the gain. At 10,000 nodes the scores, split four ways, may be learned too slowly to help; that was not tested. Merged for this result, which is nearer to a real game. |
-| 2027-01-01 | ProbCut from depth 5, 200 centipawns above beta and 4 plies shallower, rewritten for moves generated in stages (BC-081) | The same build without it (`7a46538`) | 10,000 nodes each | 4,432 | 1579 / 1271 / 1582 | 0 ± 8 | Rejected at 10,000 nodes | Seed 81010. The CPU time per node is the same (0.99, medians of 5 alternating runs of `bench 15`). On `bench`, 22.5% of 1,062 tries cut off. A match at 100,000 nodes (seed 81100), on top of BC-098, is still playing. |
 
 #### Gains of the accepted changes
 

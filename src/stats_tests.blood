@@ -30,7 +30,6 @@ test "a normal build counts nothing, and one with statistics counts consistently
         // The moves pruned late or as futile are quiet moves never played.
         assert c.quiets_played + c.futile_moves + c.late_moves <= c.quiets_made
         assert c.null_cutoffs > 0 && c.null_cutoffs <= c.null_tries
-        assert c.probcut_cutoffs > 0 && c.probcut_cutoffs <= c.probcut_tries
         assert c.reduced > 0 && c.researched <= c.reduced
         assert c.standing_cutoffs > 0 && c.late_moves > 0 && c.losing_moves > 0 && c.check_extensions > 0
     }

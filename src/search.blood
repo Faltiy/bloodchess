@@ -607,16 +607,9 @@ needs { std.sys.Clock, Control } {
     let at_root = node == Node.Root
     let has_window = is_pv(node)
     let hint = MOVE_NONE
-    // The most the position can be worth by a search `most_depth` deep, if the table knows.
-    let most = score.INF
-    let most_depth: u64 = 0
     if stats.ENABLED { s.count_probe(shared, table_key(b)) }
     if shared.table.probe(table_key(b)) is .Some(known) {
         hint = known.best
-        if known.bound == tt.Bound.Upper || known.bound == tt.Bound.Exact {
-            most = known.score_at(ply)
-            most_depth = known.depth.to_u64()
-        }
         s.stack.frames[stack.slot(ply)].tt_hit = true
         if !at_root && known.depth.to_u64() >= depth && settles(known, ply, alpha, beta) && s.reuse_scores {
             // Positions before this one may have a lower clock, and must not keep this score.
@@ -670,17 +663,6 @@ needs { std.sys.Clock, Control } {
                 if value >= beta { s.stats.null_cutoffs += 1 }
             }
             if value >= beta { return value }
-        }
-        let raised = beta + s.tune().probcut_margin
-        if depth >= s.tune().probcut_depth.to_u64() && s.trust_order && !score.is_proven(raised)
-            && (most >= raised || most_depth < probcut_worth(s.params, depth)) {
-            let value = probcut(mut s, shared, mut b, depth, ply, raised, static_eval, hint, node)
-            if s.stopped { return 0 }
-            if stats.ENABLED {
-                s.stats.probcut_tries += 1
-                if value >= raised { s.stats.probcut_cutoffs += 1 }
-            }
-            if value >= raised { return value }
         }
     }
 
@@ -937,46 +919,6 @@ needs { std.sys.Clock, Control } {
     s.stack.frames[stack.slot(ply)].tt_hit = known
     s.stack.frames[stack.slot(ply)].static_eval = static_eval
     if confirmed >= beta { value } else { confirmed }
-}
-
-/// How deep a position counts as searched after `probcut` at `depth`: the move and what followed it.
-@inline
-priv fn probcut_worth(p: params.TuneParams, depth: u64) -> u64 { depth + 1 - params.live(p).probcut_less.to_u64() }
-
-/// ProbCut: looks for a capture or queen promotion that reaches `raised`, well above beta, in a much
-/// shallower search. One that does will hardly fall below beta in the full one. Quiescence search
-/// goes first, because it refutes most of them at little cost. Otherwise the result is below `raised`
-/// and says nothing.
-///
-/// Uses this ply's move list. The side to move must not be in check.
-priv fn probcut(mut s: Searcher, shared: Shared, mut b: board.Board, depth: u64, ply: u64, raised: i32, static_eval: i32, hint: Move, node: Node) -> i32
-needs { std.sys.Clock, Control } {
-    let clock_draws = s.clock_draws
-    s.moves[ply].clear()
-    movegen.legal_tactical(b, mut s.moves[ply])
-    s.ordering.rate_all(b, s.moves[ply], s.stack.before(ply, 0).killers, hint, MOVE_NONE, mut s.scores[ply])
-    for i in 0..s.moves[ply].len() {
-        let m = picker.best_left(mut s.moves[ply], mut s.scores[ply], i)
-        if !see.at_least(b, m, raised - static_eval) { continue }
-        s.make(mut b, ply, m)
-        let gives_check = b.in_check(b.side)
-        s.leaf = ply + 1
-        let value = -quiesce(mut s, shared, mut b, ply + 1, -raised, -raised + 1, .Some(gives_check))
-        if !s.stopped && value >= raised {
-            let left = depth - params.live(s.params).probcut_less.to_u64()
-            value = -negamax(mut s, shared, mut b, left, ply + 1, -raised, -raised + 1, narrow_child(node), gives_check)
-        }
-        b.unmake_move(m)
-        if s.stopped { return 0 }
-        if value >= raised {
-            // As at the end of `negamax`.
-            if s.clock_draws == clock_draws || b.halfmove_clock >= NEAR_FIFTY {
-                shared.table.store(table_key(b), m, value, probcut_worth(s.params, depth), tt.Bound.Lower, ply, s.clock_draws != clock_draws)
-            }
-            return value
-        }
-    }
-    -score.INF
 }
 
 /// From this clock on, each value of the clock has its own table entries, because the 50-move rule is

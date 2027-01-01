@@ -29,14 +29,6 @@ needs { std.sys.Clock, Control } {
     value
 }
 
-priv fn try_probcut(mut s: Searcher, mut b: board.Board, depth: u64, raised: i32, static_eval: i32) -> i32
-needs { std.sys.Clock, Control } {
-    let shared = Shared { table: std.mem.replace(mut s.table, tt.Table.none()), tables: syzygy.Tables.none() }
-    let value = probcut(mut s, shared, mut b, depth, 1, raised, static_eval, MOVE_NONE, Node.Cut)
-    s.table = move shared.table
-    value
-}
-
 priv const STARTPOS: str = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1"
 priv const KIWIPETE: str = "r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1"
 
@@ -1309,36 +1301,6 @@ test "confirming a null move keeps what is known about the position" {
         assert try_pass(mut s, mut b, params.DEFAULT.null_verify_depth.to_u64(), 1, beta, value, Node.Cut) >= beta
         let f = s.stack.before(1, 0)
         assert !s.stopped && f.static_eval == value && f.move_count == 0
-    }
-}
-
-test "ProbCut trusts a capture that wins enough, and stores it less deep than asked" {
-    provide { std.sys.Clock.Fixed, Control.Quiet } {
-        // White takes a queen that nothing protects.
-        let b = board.Board.from_fen("4k3/pp6/8/3q4/8/2N5/PP6/4K3 w - - 0 1")?
-        let value = eval.evaluate(b)
-        let s = Searcher.new(1)
-        assert try_probcut(mut s, mut b, 6, value + 500, value) >= value + 500
-        assert b.to_fen() == "4k3/pp6/8/3q4/8/2N5/PP6/4K3 w - - 0 1"
-        let .Some(e) = s.table.probe(table_key(b)) else { assert false; return }
-        assert e.best.to_uci() == "c3d5" && e.bound == tt.Bound.Lower
-        assert e.depth.to_u64() == probcut_worth(params.DEFAULT, 6) && e.depth < 6
-        // No capture wins this much, so nothing is known and nothing is stored.
-        let t = Searcher.new(1)
-        assert try_probcut(mut t, mut b, 6, value + 2_000, value) == -score.INF
-        assert t.table.probe(table_key(b)) is .None && t.nodes == 0
-    }
-}
-
-test "ProbCut needs a capture that holds up, not only one that wins material" {
-    provide { std.sys.Clock.Fixed, Control.Quiet } {
-        // Taking the rook leaves the back rank, and Black mates.
-        let b = board.Board.from_fen("3r2k1/5ppp/8/8/8/1r6/5PPP/1R4K1 w - - 0 1")?
-        let s = Searcher.new(1)
-        let value = eval.evaluate(b)
-        assert see.at_least(b, Move.new(Square.new(1, 0), Square.new(1, 2), FLAG_CAPTURE), 400)
-        assert try_probcut(mut s, mut b, 6, value + 400, value) == -score.INF
-        assert s.nodes > 0
     }
 }
 
