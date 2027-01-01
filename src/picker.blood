@@ -38,6 +38,8 @@ pub struct Picker {
     priv counter: Move
     /// Leaves out quiet moves that give no check. See `skip_quiets`.
     priv only_checks: bool
+    /// What `threats` found, once it was asked.
+    priv attacked: Option<u64>
     /// Quiet moves put in the list, each once, and those left out by `skip_quiets`. Only counted if
     /// `stats.ENABLED`, and set back to 0 by the search.
     pub quiets_made: u64
@@ -47,9 +49,18 @@ pub struct Picker {
 /// `killers` and `counter` must be quiet or `MOVE_NONE`. They and `hint` may be impossible here.
 pub fn Picker.new(hint: Move, killers: [Move; 2], counter: Move) -> Picker {
     Picker {
-        stage: .Hint, hint, killers, counter, only_checks: false
+        stage: .Hint, hint, killers, counter, only_checks: false, attacked: .None
         quiets_made: 0, quiets_skipped: 0
     }
+}
+
+/// The squares attacked by the side not to move. Worked out at most once, and only for positions
+/// that come to rating quiet moves or learning from one.
+pub fn Picker.threats(mut p: Picker, b: board.Board) -> u64 {
+    if p.attacked is .Some(known) { return known }
+    let found = ordering.threats(b)
+    p.attacked = .Some(found)
+    found
 }
 
 /// The next move, which is then number `i` of `moves`, or `MOVE_NONE` if there are no more. Start
@@ -135,6 +146,7 @@ priv fn Picker.take_in(mut p: Picker, b: board.Board, o: ordering.Ordering, mut 
     let second = p.killers[1]
     // In check, the killers and the countermove get no stage of their own.
     let had_killers = p.stage == Stage.Rest
+    let attacked = if p.stage == Stage.Tactical { 0 } else { p.threats(b) }
     let c: Option<checks.Checks> = if p.only_checks { .Some(checks.Checks.of(b)) } else { .None }
     let kept = from
     for j in from..moves.len() {
@@ -146,7 +158,7 @@ priv fn Picker.take_in(mut p: Picker, b: board.Board, o: ordering.Ordering, mut 
             continue
         }
         moves.swap(kept, j)
-        scores.set(kept, o.rate(b, m, first, second, MOVE_NONE, p.counter))
+        scores.set(kept, o.rate(b, m, first, second, MOVE_NONE, p.counter, attacked))
         kept += 1
     }
     moves.truncate(kept)
