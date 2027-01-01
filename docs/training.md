@@ -29,6 +29,19 @@ Steps 5 and 6 need only a small test file, so they can run alongside steps 1 to 
 
 **Why step 1 is first.** On 2026-12-30 (`4000e37`), over 180 positions, 5,000 nodes reached a median depth of only 3, and 41 positions got no further than depth 2. A net trained on that would learn from weak answers.
 
+**Step 1 is done (BC-144, 2026-12-31).** `blood run --release scripts/depth.blood -- bloodchess.exe` measures it: 180 positions after 8 to 40 random moves, and 180 from the engine's own games, each with an empty table.
+
+| Engine | Nodes | Random positions: median, mean | Own games: median, mean |
+|---|---|---|---|
+| `0aa64a2`, before | 5,000 | 5, 4.95 | 5, 4.92 |
+| BC-144 | 5,000 | **7**, 6.67 | 6, 6.40 |
+| `0aa64a2`, before | 20,000 | 7, 7.12 | 7, 7.07 |
+| BC-144 | 20,000 | 10, 9.80 | 10, 9.88 |
+
+The goal of 7 is for the random positions, as in the first measurement. Real games are about a quarter of a ply harder and still have a median of 6. The 7 also held on two sets of 400 other random positions (`--seed 2` and `3`), and every position finished depth 1. The few that stop at depth 2 have a forced mate, which ends the search.
+
+Depth alone proves little: several changes that searched deeper lost games. Measure depth and play a match, see the log in section 7.1 of `docs/writeup.md`.
+
 ## Net 1
 
 | | Choice | Reason |
