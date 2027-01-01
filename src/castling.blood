@@ -135,10 +135,12 @@ priv fn Board.castles_safely(b: Board, kingside: bool) -> bool {
 pub fn Board.write_chess960(mut b: Board) { b.setup.chess960 = true }
 
 /// The castling field of a Chess960 FEN. Takes the file of the rook (`HAha`, as Shredder writes
-/// it), and `KQkq` for the outermost rook on that side of the king (X-FEN).
-priv fn read_castling_960(mut b: Board, text: str) fails { FenError } {
+/// it), and `KQkq` for the outermost rook on that side of the king (X-FEN). With `may_drop`, leaves
+/// out the rights without their king or rook. Returns whether it kept all of them.
+priv fn read_castling_960(mut b: Board, text: str, may_drop: bool) -> bool fails { FenError } {
+    let kept_all = true
     b.setup = no_setup(true)
-    if text == "-" { return }
+    if text == "-" { return true }
     for i in 0..text.len() {
         let c = text.byte(i)
         let us = if c >= 'a' { Color.Black } else { Color.White }
@@ -157,16 +159,21 @@ priv fn read_castling_960(mut b: Board, text: str) fails { FenError } {
                     break
                 }
             }
-            if rook.is_none() || (rook.file() > king.file()) != kingside { fail .CastlingImpossible }
+            if !rook.is_none() && (rook.file() > king.file()) != kingside { rook = NO_SQUARE }
         } else {
             fail .BadCastling
         }
-        if king.rank() != rank || b.piece_at(rook) != Piece.new(us, PieceType.Rook) { fail .CastlingImpossible }
+        if rook.is_none() || king.rank() != rank || b.piece_at(rook) != Piece.new(us, PieceType.Rook) {
+            if !may_drop { fail .CastlingImpossible }
+            kept_all = false
+            continue
+        }
         let right = castling_right(us, rook.file() > king.file())
         if b.castling.has(right) { fail .BadCastling }
         b.castling = b.castling.with(right)
         allow(mut b.setup, us, king, rook)
     }
+    kept_all
 }
 
 /// The castling field of `to_fen`.
