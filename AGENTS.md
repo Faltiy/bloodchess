@@ -30,6 +30,7 @@ Club-level UCI chess engine written from scratch in **Blood** (`v0.0.27`).
 - Property tests use the built-in tape, `test "name" (seed: u64, mut t: std.Tape)`, which shrinks failures. `pkg/verify` is not a dependency.
 - Benchmarks are `pub fn bench_*(mut b: std.perf.Bencher) -> u64` in `src/benches.blood`, with no `needs`, `fails`, `requires` or type parameters. Run them with `blood bench`.
 - Build both engines of a comparison with the same flags, `--opt 3 --lto full`.
+- Measure a speedup that keeps the node count with `python scripts/speed.py NEW.exe OLD.exe` (section 4.9 of `docs/writeup.md`).
 - Measure a search or evaluation change with `python scripts/match.py NEW.exe OLD.exe --nodes 10000`, and log the result, good or bad, in section 7.1 of `docs/writeup.md`. New evaluation terms must also follow section 4.5.
 
 - `bloodchess bench` must print the node count in `bench.txt`; the gate and CI check it. A refactor or speedup keeps the number. A change to the search or evaluation moves it: put the new number in `bench.txt` in the same commit. After merging `main` into such a branch, run `bench` again instead of picking a side.

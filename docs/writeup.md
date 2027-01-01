@@ -209,6 +209,20 @@ python scripts/match.py new.exe old.exe --tc 8+0.08          # needs an idle one
 
 Each position gets a new 16 MB table and new search state, whatever `Hash` is set to. The same count does not prove that nothing changed: a rare case may not come up in these positions. The time covers only the searches, not creating the tables. `bench` does not listen for `stop`.
 
+### 4.9 Comparing Speed
+
+```powershell
+python scripts/speed.py new.exe old.exe              # about 30 seconds
+python scripts/speed.py new.exe old.exe --core 8     # both on one logical processor
+```
+
+For changes that keep the node count. Build both engines with the same flags. After one discarded run each, the script runs `bench` on both in turn, 15 times, and compares each run with the one beside it. It prints nodes per second, CPU cost, peak memory and two ratios with a 95% range for the median. It stops if the node counts differ.
+
+- **Go by the CPU cost**, which is in cycles on Windows. Time spent waiting for a busy computer does not count. It covers the whole process, with startup and table creation, so it slightly understates a gain in the search. At depth 5 most of the cost is startup, so stay at depth 9 or more. Builds from before BC-166 also count table creation in their wall time.
+- **A gain is real only if its whole range is above 1**, and a small one only if a second run agrees.
+- **How repeatable it is:** on 2026-12-31, with 94% of the other cores busy, an engine against a copy of itself gave 0.994x (0.989 to 1.016) by CPU cost, and 1.000x (0.984 to 1.007) on one core. By wall time the ranges were 0.983 to 1.055 and 0.934 to 1.071. So do not claim less than about 2% from a busy computer. The script warns when other programs use more than 20% of the other cores.
+- `--core` is the same as starting with `start /affinity`. It did not narrow the range on a busy computer, where other programs use that core too.
+
 ## 5. Development Environment & Toolchain
 
 Primary target is **native Windows 10/11 x86-64** (`x86_64-pc-windows-msvc`, experimental in Blood `0.x`):
