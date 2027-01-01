@@ -50,7 +50,7 @@ $steps = @(
     @{ Name = 'check'; Args = 'check' }
     @{ Name = 'lint';  Args = 'lint' }
     @{ Name = 'test';  Args = $testArgs }
-    @{ Name = 'build'; Args = 'build main -o bloodchess.exe' }
+    @{ Name = 'build'; Args = 'build main --opt 3 --lto full -o bloodchess.exe' }
 )
 
 $logs = Join-Path ([IO.Path]::GetTempPath()) "bloodchess-verify-$(Get-Date -Format yyyyMMdd-HHmmss)-$PID"
