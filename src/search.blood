@@ -89,7 +89,8 @@ pub struct Searcher {
     pub table: tt.Table
     /// Off only in tests: which stored scores get used depends on the order moves are searched in.
     priv reuse_scores: bool
-    /// Off only in tests: which moves come late also depends on that order.
+    /// Off only in tests: turns off the guesses that depend on that order or on the window, such as
+    /// that late moves are bad.
     priv trust_order: bool
     /// The net that judges positions. Off for the classical evaluation. See `use_net`.
     priv tracker: nnue.Tracker
@@ -111,6 +112,8 @@ pub struct Searcher {
     priv rising_score: i32
     /// While a null move cutoff is being confirmed. See `pass`.
     priv verifying: bool
+    /// The ply at which the current quiescence search began.
+    priv leaf: u64
     /// Cutoffs in `negamax`, and how many of them the first legal move caused.
     priv cutoffs: u64
     priv first_cutoffs: u64
@@ -150,6 +153,7 @@ pub fn Searcher.new(hash_mb: u64) -> Searcher {
         rising: MOVE_NONE
         rising_score: score.DRAW
         verifying: false
+        leaf: 0
         cutoffs: 0
         first_cutoffs: 0
         played: Vec.filled(score.MAX_PLY, MOVE_NONE)
@@ -278,7 +282,7 @@ priv struct Window {
 }
 
 /// Scores of shallower depths jump around too much to go by.
-priv const NARROW_FROM: u64 = 5
+priv const NARROW_FROM: u64 = 3
 priv const FIRST_MARGIN: i32 = 25
 /// Beyond this, guessing again costs more than it saves.
 priv const LAST_MARGIN: i32 = 400
@@ -361,12 +365,15 @@ priv fn Searcher.is_draw(mut s: Searcher, mut b: board.Board, ply: u64) -> bool 
 /// others are searched with `beta == alpha + 1`, which only asks which side of it they are on.
 priv fn negamax(mut s: Searcher, mut b: board.Board, asked: u64, ply: u64, alpha: i32, beta: i32, is_pv: bool) -> i32
 needs { std.sys.Clock, Control } {
-    // A check is searched one ply deeper: there are few ways out of it, and stopping there can hide
-    // what it leads to. The depth still never grows from one ply to the next, and repetitions and
+    // Near the leaves, a check is searched one ply deeper: there are few ways out of it, and stopping
+    // there can hide what it leads to. Further from them the search sees that anyway. The depth still never grows from one ply to the next, and repetitions and
     // `MAX_PLY` end long series of checks.
     let checked = b.in_check(b.side)
-    let depth = if checked && ply > 0 { asked + 1 } else { asked }
-    if depth == 0 { return quiesce(mut s, mut b, ply, alpha, beta) }
+    let depth = if checked && ply > 0 && asked <= MAX_EXTENDED_DEPTH { asked + 1 } else { asked }
+    if depth == 0 {
+        s.leaf = ply
+        return quiesce(mut s, mut b, ply, alpha, beta)
+    }
     s.pv_len[ply] = 0
     s.enter(ply)
     if s.stopped { return 0 }
@@ -384,6 +391,10 @@ needs { std.sys.Clock, Control } {
     // The last depth's best line is a better guide at the root than the table.
     if ply == 0 { hint = s.line[0] }
 
+    // Without a move to try first, the search here is slow and its result less use. The next time
+    // round there will be one.
+    if depth >= MIN_UNGUIDED_DEPTH && hint.is_none() && ply > 0 && s.trust_order { depth -= 1 }
+
     // Whether late quiet moves may be skipped, and what the best of them could hope for.
     let may_skip = false
     let hope = score.INF
@@ -391,6 +402,14 @@ needs { std.sys.Clock, Control } {
         let static_eval = s.evaluate(b, ply)
         may_skip = depth <= MAX_SKIP_DEPTH && s.trust_order
         hope = static_eval + HOPE_BASE + HOPE_MARGIN * depth.to_i32()
+        // So far behind that only captures or checks could help. If there is no check to give and
+        // the captures do not, nothing will.
+        if depth <= MAX_HOPELESS_DEPTH && s.trust_order && static_eval + HOPELESS_MARGIN * (depth.to_i32() + 1) < alpha
+            && !has_quiet_check(mut s, b, ply) {
+            s.leaf = ply
+            let value = quiesce(mut s, mut b, ply, alpha, beta)
+            if s.stopped || value <= alpha { return value }
+        }
         // So far ahead that a few more plies are unlikely to lose it all.
         if depth <= MAX_STANDING_DEPTH && static_eval - STANDING_MARGIN * depth.to_i32() >= beta { return static_eval }
         if depth >= MIN_NULL_DEPTH && static_eval >= beta && may_pass(s, b, ply) {
@@ -434,7 +453,12 @@ needs { std.sys.Clock, Control } {
             -negamax(mut s, mut b, depth - 1, ply + 1, -beta, -low, is_pv)
         } else {
             let less = if checked || !s.trust_order || !m.is_quiet() || b.in_check(b.side) { 0 } else {
-                reduction(depth, i, s.scores[ply].at(i), is_pv)
+                let usual = reduction(depth, i, s.scores[ply].at(i), is_pv)
+                // Where a capture is best, quiet moves seldom are.
+                let extra = if depth > 3 && !hint.is_none() && !hint.is_quiet() { 1 } else { 0 }
+                // A root move keeps half its depth, or a quiet sacrifice that mates could stay hidden.
+                let most = if ply == 0 { (depth - 1) / 2 } else { depth.saturating_sub(2) }
+                std.num.min(usual + extra, most)
             }
             let v = -negamax(mut s, mut b, depth - 1 - less, ply + 1, -low - 1, -low, false)
             if less > 0 && v > low && !s.stopped {
@@ -483,6 +507,18 @@ needs { std.sys.Clock, Control } {
     best
 }
 
+/// Whether a quiet move gives check here. Uses this ply's move list.
+priv fn has_quiet_check(mut s: Searcher, b: board.Board, ply: u64) -> bool {
+    let c = checks.Checks.of(b)
+    s.moves[ply].clear()
+    movegen.legal(b, mut s.moves[ply])
+    for i in 0..s.moves[ply].len() {
+        let m = s.moves[ply].at(i)
+        if m.is_quiet() && c.given_by(b, m) { return true }
+    }
+    false
+}
+
 /// Takes the quiet moves that give no check, from position `from` on, off this ply's list.
 priv fn Searcher.drop_quiets(mut s: Searcher, b: board.Board, ply: u64, from: u64) {
     let c = checks.Checks.of(b)
@@ -504,7 +540,7 @@ priv fn reduction_table() -> [[u8; 64]; 64] {
     let t: [[u8; 64]; 64] = [[0; 64]; 64]
     for depth in 1..64 {
         for tried in 1..64 {
-            t[depth][tried] = (0.75 + std.f64.ln(depth.to_f64()) * std.f64.ln(tried.to_f64()) / 2.25).to_u8()
+            t[depth][tried] = (1.5 + std.f64.ln(depth.to_f64()) * std.f64.ln(tried.to_f64())).to_u8()
         }
     }
     t
@@ -520,6 +556,16 @@ priv fn reduction(depth: u64, tried: u64, rating: i32, is_pv: bool) -> u64 {
     less -= if ordering.is_refutation(rating) { 1 } else { rating / 8_192 }
     std.num.clamp(less, 0, depth.to_i32() - 2).to_u64()
 }
+
+/// Checks are extended up to this depth.
+priv const MAX_EXTENDED_DEPTH: u64 = 2
+
+/// Internal iterative reduction: from this depth on, positions without a hint lose a ply.
+priv const MIN_UNGUIDED_DEPTH: u64 = 3
+
+// Razoring: centipawns per ply, and one ply more, that the side to move must be behind alpha.
+priv const MAX_HOPELESS_DEPTH: u64 = 3
+priv const HOPELESS_MARGIN: i32 = 150
 
 // Futility pruning and late move pruning.
 priv const MAX_SKIP_DEPTH: u64 = 6
@@ -581,9 +627,16 @@ priv fn settles(e: tt.Entry, ply: u64, alpha: i32, beta: i32) -> bool {
     }
 }
 
+/// After this many plies, quiescence search only takes back on the square of the last move. Else a
+/// position full of hanging pieces can use up the whole search before depth 1 is done.
+priv const MAX_FREE_CAPTURES: u64 = 4
+
+/// Delta pruning: centipawns that a capture may win besides the piece it takes.
+priv const DELTA_MARGIN: i32 = 120
+
 /// Follows captures and queen promotions until the position is quiet. The side to move may
-/// also stop here and take the static value, unless it is in check: then every way out is
-/// searched, and having none is mate.
+/// also stop here and take the static value, unless it is in check: then it must find a way out,
+/// and having none is mate. Once one way out holds, only captures are tried as others.
 priv fn quiesce(mut s: Searcher, mut b: board.Board, ply: u64, alpha: i32, beta: i32) -> i32
 needs { std.sys.Clock, Control } {
     s.pv_len[ply] = 0
@@ -606,9 +659,24 @@ needs { std.sys.Clock, Control } {
         movegen.captures(b, mut s.moves[ply])
     }
     s.rate_moves(b, ply, MOVE_NONE)
+    let static_eval = best
 
     for i in 0..s.moves[ply].len() {
         let m = if checked { s.next_move(b, ply, i) } else { s.best_left(ply, i) }
+        if checked {
+            if s.trust_order && best > -score.MATE_BOUND && m.is_quiet() { continue }
+        } else {
+            if ply >= s.leaf + MAX_FREE_CAPTURES && m.to() != s.last_move(ply).to() { continue }
+            // Even winning the piece for nothing would not be enough.
+            if s.trust_order && !m.is_promotion() {
+                let taken = if m.is_en_passant() { PieceType.Pawn } else { b.piece_at(m.to()).kind() }
+                let most = static_eval + eval.VALUES[taken.index()] + DELTA_MARGIN
+                if most <= low {
+                    if most > best { best = most }
+                    continue
+                }
+            }
+        }
         // A capture that loses material is unlikely to beat stopping here.
         if !checked && !see.at_least(b, m, 0) { continue }
         s.make(mut b, ply, m)
