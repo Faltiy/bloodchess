@@ -48,8 +48,12 @@ pub fn banner() -> str {
     // One thread is all there is, but some GUIs and match runners always set this option.
     out.push("option name Threads type spin default 1 min 1 max 1\n")
     out.push("option name Move Overhead type spin default $DEFAULT_OVERHEAD min 0 max $MAX_OVERHEAD\n")
+    // Only tells the GUI that it may send `go ponder`. Nothing to set.
+    out.push("option name Ponder type check default false\n")
+    out.push("option name MultiPV type spin default 1 min 1 max $MAX_LINES\n")
     out.push("option name EvalFile type string default $NO_FILE\n")
     out.push("option name BookFile type string default $NO_FILE\n")
+    if params.ENABLED { out.push(params.options()) }
     out.push("uciok\n")
     out
 }
@@ -57,6 +61,9 @@ pub fn banner() -> str {
 /// Milliseconds kept back from every move for the GUI and the connection.
 priv const DEFAULT_OVERHEAD: u64 = 30
 priv const MAX_OVERHEAD: u64 = 5000
+
+/// The most lines `MultiPV` may ask for: more than any position has moves.
+priv const MAX_LINES: u64 = 256
 
 /// How UCI writes a text option that is not set.
 priv const NO_FILE: str = "<empty>"
@@ -66,6 +73,8 @@ pub struct Session {
     priv board: board.Board
     priv searcher: search.Searcher
     priv overhead_ms: u64
+    /// How many lines to show, from `MultiPV`.
+    priv lines: u64
     /// The opening book from `BookFile`.
     priv book: Option<polyglot.Book>
 }
@@ -75,6 +84,7 @@ pub fn Session.new() -> Session {
         board: board.Board.startpos()
         searcher: search.Searcher.new(tt.DEFAULT_MB)
         overhead_ms: DEFAULT_OVERHEAD
+        lines: 1
         book: .None
     }
 }
@@ -112,6 +122,7 @@ needs { std.sys.Stdio, std.sys.Clock, std.sys.Fs } {
             if bench_reply(words) is .Some(text) { link.send(text) }
         }
         "d" => link.send(describe(s.board))
+        "knobs" if params.ENABLED => link.send(params.table())
         "eval" => {
             link.send(eval.trace(s.board).to_text())
             if s.searcher.net_score(s.board) is .Some(n) { link.send("Net: $n\n") }
@@ -179,7 +190,13 @@ priv fn set_option(mut s: Session, words: Vec<str>) {
         "move overhead" => {
             if number(value) is .Some(n) { s.overhead_ms = std.num.min(n, MAX_OVERHEAD) }
         }
-        _ => {}
+        "multipv" => { if number(value) is .Some(n) { s.lines = std.num.clamp(n, 1, MAX_LINES) } }
+        _ => {
+            // Changing a number forgets what was learned, so it also clears the hash table.
+            if params.ENABLED && number(value) is .Some(n) && params.changed(s.searcher.tune(), name, n) is .Some(p) {
+                s.searcher.set_params(p)
+            }
+        }
     }
 }
 
@@ -202,8 +219,9 @@ priv fn use_net(mut s: Session, path: str) -> str needs { std.sys.Fs } {
     match nnue.load(path) {
         .Ok(net) => {
             let width = net.width
+            let factor = net_scale.factor_text(net.factor)
             s.searcher.use_net(.Some(net))
-            "EvalFile: using $path, a net of width $width"
+            "EvalFile: using $path, a net of width $width, its scores times $factor"
         }
         .Err(why) => "EvalFile: cannot use $path: $why. Using the classical evaluation"
     }
@@ -245,7 +263,7 @@ priv fn number(text: str) -> Option<u64> {
 /// What a `go` command asks for.
 pub struct Go {
     pub limits: search.Limits
-    /// Answer only after `stop`: `infinite`, `ponder`, or no limit at all.
+    /// Answer only after `stop`: `infinite`, or no limit at all. `limits.ponder` is separate.
     pub infinite: bool
     pub searchmoves: Vec<str>
 }
@@ -259,7 +277,7 @@ priv fn is_go_keyword(word: str) -> bool {
 }
 
 /// Reads the words after `go`. A limit without a usable number is ignored.
-pub fn parse_go(words: Vec<str>, side: Color, overhead_ms: u64) -> Go {
+pub fn parse_go(p: params.TuneParams, words: Vec<str>, side: Color, overhead_ms: u64) -> Go {
     let go = Go { limits: search.Limits {}, infinite: false, searchmoves: [] }
     let clock: Option<u64> = .None
     let increment: u64 = 0
@@ -270,8 +288,12 @@ pub fn parse_go(words: Vec<str>, side: Color, overhead_ms: u64) -> Go {
         let key = words[i].clone()
         i += 1
         match key {
-            "infinite" | "ponder" => {
+            "infinite" => {
                 go.infinite = true
+                continue
+            }
+            "ponder" => {
+                go.limits.ponder = true
                 continue
             }
             "searchmoves" => {
@@ -315,7 +337,7 @@ pub fn parse_go(words: Vec<str>, side: Color, overhead_ms: u64) -> Go {
         }
     }
     if clock is .Some(left) {
-        let (soft, hard) = share_of_clock(left, increment, moves_to_go, overhead_ms)
+        let (soft, hard) = share_of_clock(p, left, increment, moves_to_go, overhead_ms)
         go.limits.soft_ms = std.num.min(go.limits.soft_ms, soft)
         go.limits.hard_ms = std.num.min(go.limits.hard_ms, hard)
         limited = true
@@ -335,17 +357,29 @@ pub fn parse_go(words: Vec<str>, side: Color, overhead_ms: u64) -> Go {
 /// If new time comes after a given number of moves, a new depth starts only in the first half of
 /// the share: what one move takes too much is then missing at the end, where a plan for 30 more
 /// moves would shrink. Nothing needs to be kept for later, so the last move may use most of it.
-pub fn share_of_clock(left: u64, increment: u64, moves_to_go: u64, overhead_ms: u64) -> (u64, u64) {
+pub fn share_of_clock(p: params.TuneParams, left: u64, increment: u64, moves_to_go: u64, overhead_ms: u64) -> (u64, u64) {
     let usable = left.saturating_sub(overhead_ms)
-    let moves = if moves_to_go == 0 { 30 } else { std.num.min(moves_to_go, 30) }
-    let share = (usable / moves).saturating_add(increment / 4 * 3)
-    let (soft, most) = if moves_to_go == 0 { (share, usable / 4) } else { (share / 2, usable / 5 * 4) }
-    let hard = std.num.min(share.saturating_mul(3), most)
+    let t = params.live(p)
+    let planned = t.time_moves.to_u64()
+    let moves = if moves_to_go == 0 { planned } else { std.num.min(moves_to_go, planned) }
+    let share = (usable / moves).saturating_add(increment / 4 * t.time_increment.to_u64())
+    let (soft, most) = if moves_to_go == 0 {
+        (hundredths(share, t.time_soft), usable / t.time_most.to_u64())
+    } else {
+        (share / t.time_to_go_soft.to_u64(), usable / 5 * t.time_to_go_most.to_u64())
+    }
+    let hard = std.num.min(hundredths(share, t.time_hard), most)
     (std.num.min(soft, hard), hard)
 }
 
+/// `part` hundredths of `x`, rounded down, or the largest number if that is too large.
+priv fn hundredths(x: u64, part: i32) -> u64 {
+    (x / 100).saturating_mul(part.to_u64()).saturating_add(x % 100 * part.to_u64() / 100)
+}
+
 priv fn Session.go(mut s: Session, words: Vec<str>, link: Link) needs { std.sys.Stdio, std.sys.Clock } {
-    let go = parse_go(words, s.board.side, s.overhead_ms)
+    let go = parse_go(s.searcher.tune(), words, s.board.side, s.overhead_ms)
+    go.limits.lines = s.lines
     s.searcher.only.clear()
     for text in go.searchmoves {
         match try movegen.parse_uci(s.board, text) {
@@ -359,20 +393,23 @@ priv fn Session.go(mut s: Session, words: Vec<str>, link: Link) needs { std.sys.
     }
     let nothing_allowed = !go.searchmoves.is_empty() && s.searcher.only.is_empty()
 
-    begin_search(link, go.infinite)
-    let best = MOVE_NONE
+    begin_search(link, go.infinite, go.limits.ponder)
+    let answer = "bestmove ${MOVE_NONE.to_uci()}"
     if !nothing_allowed {
-        provide { Listening(link) } { best = s.searcher.run(mut s.board, go.limits).best }
+        provide { Listening(link) } {
+            let found = s.searcher.run(mut s.board, go.limits)
+            answer = "bestmove ${found.best.to_uci()}"
+            if !found.ponder.is_none() { answer.push(" ponder ${found.ponder.to_uci()}") }
+        }
     }
-    // UCI forbids answering an infinite search before it is told to stop.
-    if go.infinite { wait_for_stop(link) }
-    link.send("bestmove ${best.to_uci()}\n")
+    wait_for_permission(link)
+    link.send("$answer\n")
 }
 
 /// A move from the book, if there is one and the GUI wants a move to play. Analysis, a search for
 /// mate and a choice between given moves ask for a search.
 priv fn Session.book_move(s: Session, go: Go) -> Option<Move> needs { std.sys.Clock } {
-    if go.infinite || go.limits.mate > 0 || !go.searchmoves.is_empty() { return .None }
+    if go.infinite || go.limits.ponder || go.limits.mate > 0 || !go.searchmoves.is_empty() { return .None }
     match s.book {
         .Some(book) => {
             // The time differs from game to game, so the openings do too.
@@ -386,7 +423,9 @@ priv fn Session.book_move(s: Session, go: Go) -> Option<Move> needs { std.sys.Cl
 /// The `info` line for a finished depth, or for one that must be searched again.
 pub fn info_line(p: search.Progress, line: [Move]) -> str {
     let nps = p.nodes.saturating_mul(1000) / std.num.max(p.time_ms, 1)
-    let out = "info depth ${p.depth} seldepth ${p.seldepth} score ${score.to_uci(p.score)}"
+    let out = "info depth ${p.depth} seldepth ${p.seldepth}"
+    if p.rank > 0 { out.push(" multipv ${p.rank}") }
+    out.push(" score ${score.to_uci(p.score)}")
     match p.bound {
         .Lower => out.push(" lowerbound")
         .Upper => out.push(" upperbound")

@@ -1,0 +1,121 @@
+// Copyright (C) 2026 Faltiy
+// SPDX-License-Identifier: GPL-3.0-only
+
+// The `scale-net` command: puts a net's scores on the scale of another net or of the classical
+// evaluation.
+//
+// The margins of the search are in centipawns. A net whose scores are 30% larger changes what every
+// one of them means, and could lose its match for that alone. So both score the same positions
+// (`scale_positions.blood`), and the net gets one factor that makes its average size the same.
+
+namespace net_scale
+
+/// How far apart the averages may be afterwards, in percent.
+priv const MAX_OFF: f64 = 5.0
+
+/// What judges the positions.
+pub enum Judge {
+    Classical
+    OfNet(nnue.Net)
+}
+
+/// The average distance from zero of the scores, in centipawns. The scores are limited as in the
+/// search.
+pub fn average(j: Judge, fens: [str]) -> f64 fails { board.FenError } requires fens.len > 0 {
+    let sum: i64 = 0
+    for fen in fens {
+        let b = board.Board.from_fen(fen)?
+        let value = match j {
+            .Classical => eval.evaluate(b)
+            .OfNet(net) => eval.adjust(net.evaluate(b))
+        }
+        sum += value.abs().to_i64()
+    }
+    sum.to_f64() / fens.len.to_f64()
+}
+
+/// How far `got` is from `want`, in percent.
+priv fn percent_off(got: f64, want: f64) -> f64 { (got / want - 1.0) * 100.0 }
+
+/// The factor that turns an average of `got` at a factor of 1 into `want`, in thousandths, or `None`
+/// if a net cannot have it.
+pub fn factor_for(got: f64, want: f64) -> Option<u64> {
+    if got <= 0.0 || want <= 0.0 { return .None }
+    let factor = want / got * nnue.FACTOR_ONE.to_f64() + 0.5
+    if factor < nnue.MIN_FACTOR.to_f64() || factor >= nnue.MAX_FACTOR.to_f64() + 1.0 { return .None }
+    .Some(factor.to_u64())
+}
+
+/// A factor as text: 1234 is `1.234`.
+pub fn factor_text(factor: u64) -> str {
+    let rest = "${factor % 1000}"
+    while rest.len() < 3 { rest = "0$rest" }
+    "${factor / 1000}.$rest"
+}
+
+/// With one decimal.
+priv fn one(x: f64) -> str { std.text.fmt_f64_fixed(x, 1) }
+
+/// Gives the net in `path` its factor and writes it to `out`. Returns the report.
+priv fn scale(path: str, out: str, like: Option<str>) -> Result<str, str> needs { std.sys.Fs } fails { board.FenError } {
+    let net = match nnue.load(path) {
+        .Ok(n) => n
+        .Err(why) => { return .Err("cannot use $path: $why") }
+    }
+    let (model, name) = match like {
+        .None => (Judge.Classical, "classical evaluation")
+        .Some(p) => {
+            match nnue.load(p) {
+                .Ok(n) => (Judge.OfNet(n), p.clone())
+                .Err(why) => { return .Err("cannot use $p: $why") }
+            }
+        }
+    }
+    let want = average(model, scale_positions.POSITIONS)?
+    let before = net.factor
+    // Measured from a factor of 1, so a net that already has one can be measured again.
+    net.factor = nnue.FACTOR_ONE
+    let judge = Judge.OfNet(net)
+    let got = average(judge, scale_positions.POSITIONS)?
+    let .Some(factor) = factor_for(got, want) else {
+        return .Err("no factor fits: $path averages ${one(got)} centipawns and $name ${one(want)}")
+    }
+    let raw = std.bytes.Bytes.new()
+    std.sys.Fs.read_into(path, mut raw) catch { std.sys.IoError { kind, .. } => { return .Err("cannot read $path: $kind") } }
+    let file = match try nnue.with_factor(raw.view_of(), factor) {
+        .Ok(f) => f
+        .Err(e) => { return .Err("cannot use $path: ${e.to_text()}") }
+    }
+    // Measured again with the file that is written: scores at the limit do not follow the factor.
+    let scaled = match try nnue.Net.parse(file.view_of()) {
+        .Ok(n) => average(Judge.OfNet(n), scale_positions.POSITIONS)?
+        .Err(e) => { return .Err("cannot use $path: ${e.to_text()}") }
+    }
+    let off = percent_off(scaled, want)
+    if off.abs() > MAX_OFF { return .Err("factor ${factor_text(factor)} leaves the scores ${one(off)}% off") }
+    std.sys.Fs.write(out, file.view_of().to_vec()) catch { std.sys.IoError { kind, .. } => { return .Err("cannot write $out: $kind") } }
+    .Ok("Average size of the score on ${scale_positions.POSITIONS.len} positions, in centipawns:
+  $name: ${one(want)}
+  $path, factor 1.000: ${one(got)}
+  $out, factor ${factor_text(factor)}: ${one(scaled)} (${one(off)}% off)
+The factor was ${factor_text(before)} before.
+")
+}
+
+/// `scale-net NET OUT [--like OTHER]`. Returns 0 if `OUT` was written and 2 if not.
+pub fn command(args: [str]) -> u8 needs { std.sys.Stdio, std.sys.Fs } {
+    if (args.len != 2 && args.len != 4) || (args.len == 4 && args[2] != "--like") {
+        std.sys.Stdio.eprintln("usage: bloodchess scale-net NET OUT [--like OTHER]")
+        std.sys.Stdio.eprintln("The nets are from pack-net. Without --like, the scale is that of the classical evaluation")
+        return 2
+    }
+    let like: Option<str> = if args.len == 4 { .Some(args[3].clone()) } else { .None }
+    let done = scale(args[0], args[1], like) catch { _ => .Err("a built-in position is damaged") }
+    match done {
+        .Ok(text) => if (try std.sys.Stdio.write_out(text)).is_err() { 2 } else { 0 }
+        .Err(why) => {
+            std.sys.Stdio.eprintln("bloodchess: $why")
+            2
+        }
+    }
+}
