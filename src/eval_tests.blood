@@ -37,6 +37,8 @@ test "a mirrored position scores exactly the same" {
         "r3k2r/Pppp1ppp/1b3nbN/nP6/BBP1P3/q4N2/Pp1P2PP/R2Q1RK1 w kq - 0 1",
         "rnbq1k1r/pp1Pbppp/2p5/8/2B5/8/PPP1NnPP/RNBQK2R w KQ - 1 8",
         "4k3/8/8/3pP3/8/8/8/4K3 w - d6 0 1",
+        // Passed pawns far enough for the kings to matter, one for each side.
+        "8/1k6/3P4/8/2p5/8/8/6K1 w - - 0 1",
     ] {
         assert eval_of(mirror(fen))? == eval_of(fen)?
         assert mirror(mirror(fen)) == fen
@@ -53,9 +55,9 @@ test "the score is for the side to move" {
 
 test "the tables are the right way up" {
     // Only kings and pawns, so these are endgame values. a7 against a2, for both colors: 165
-    // from the table and 90 for a passed pawn.
-    assert eval_of("4k3/P7/8/8/8/8/8/4K3 w - - 0 1")? == eval_of("4k3/8/8/8/8/8/P7/4K3 w - - 0 1")? + 165 + 90
-    assert eval_of("4k3/8/8/8/8/8/p7/4K3 b - - 0 1")? == eval_of("4k3/p7/8/8/8/8/8/4K3 b - - 0 1")? + 165 + 90
+    // from the table, 90 for a passed pawn and 45 because the kings are 5 and 4 steps from a8.
+    assert eval_of("4k3/P7/8/8/8/8/8/4K3 w - - 0 1")? == eval_of("4k3/8/8/8/8/8/P7/4K3 w - - 0 1")? + 165 + 90 + 45
+    assert eval_of("4k3/8/8/8/8/8/p7/4K3 b - - 0 1")? == eval_of("4k3/p7/8/8/8/8/8/4K3 b - - 0 1")? + 165 + 90 + 45
     // e1 is -28, g1 is -24 and e4 is 27.
     assert eval_of("4k3/8/8/8/8/8/8/6K1 w - - 0 1")? == eval_of("4k3/8/8/8/8/8/8/4K3 w - - 0 1")? + 4
     assert eval_of("4k3/8/8/8/4K3/8/8/8 w - - 0 1")? == eval_of("4k3/8/8/8/8/8/8/4K3 w - - 0 1")? + 55
@@ -167,6 +169,30 @@ test "passed pawns pay by rank, and half when blocked" {
     assert passed_score(black, Color.Black) == (35, 70)
     assert passed_score(board.Board.from_fen("4k3/n7/P7/8/8/8/8/4K3 w - - 0 1")?, Color.White) == (17, 35)
     assert passed_score(board.Board.from_fen("4k3/N7/P7/8/8/8/8/4K3 w - - 0 1")?, Color.White) == (17, 35)
+}
+
+test "king steps are counted diagonally and stop at five" {
+    let a1 = Square.new(0, 0)
+    assert king_steps(a1, a1) == 0 && king_steps(a1, Square.new(1, 1)) == 1
+    assert king_steps(a1, Square.new(3, 2)) == 3 && king_steps(Square.new(3, 2), a1) == 3
+    assert king_steps(a1, Square.new(7, 0)) == 5
+}
+
+priv fn race_of(fen: str, color: Color) -> i32 fails { board.FenError } {
+    king_race(board.Board.from_fen(fen)?, color)
+}
+
+test "a passed pawn wants its own king near and the enemy's far away" {
+    // White's king is 1 step from d7 and Black's 5: (25 - 2) * 6 / 2 for a pawn on the 6th rank.
+    assert race_of("8/8/2KP4/8/8/8/8/7k w - - 0 1", Color.White)? == 69
+    // The kings the other way around: (5 - 10) * 6 / 2.
+    assert race_of("8/8/2kP4/8/8/8/8/7K w - - 0 1", Color.White)? == -15
+    // The same for Black's pawns, and nothing for the side without one.
+    assert race_of("7K/8/8/8/8/2kp4/8/8 w - - 0 1", Color.Black)? == 69
+    assert race_of("7K/8/8/8/8/2kp4/8/8 w - - 0 1", Color.White)? == 0
+    // Too far back to matter, and stopped by an enemy pawn.
+    assert race_of("7k/8/8/8/8/2KP4/8/8 w - - 0 1", Color.White)? == 0
+    assert race_of("8/3p4/2KP4/8/8/8/8/7k w - - 0 1", Color.White)? == 0
 }
 
 priv fn isolated_of(fen: str, color: Color) -> u64 fails { board.FenError } {

@@ -40,6 +40,8 @@ test "each term is in its own row, for its own side" {
     assert t.pieces[2] == row("Passed pawns", (35, 70), (0, 10))
     assert t.pieces[3] == row("Isolated pawns", (-8, -12), (-8, -12))
     assert t.pieces[4] == row("Rook files", (20, 10), (0, 0))
+    // The kings are 5 and 4 steps from a7: (20 - 10) * 6 / 2. The d-pawn has not moved yet.
+    assert t.pieces[5] == row("King distance", (0, 30), (0, 0))
     // The rook has 7 squares up the file, and g1 and f1: two more than usual.
     assert t.mobility == row("Mobility", (4, 8), (0, 0))
     assert t.phase == 2 && t.tempo == -TEMPO
@@ -55,6 +57,7 @@ test "the printed table" {
         "Passed pawns   |     0     0 |     0     0 |     0     0",
         "Isolated pawns |     0     0 |     0     0 |     0     0",
         "Rook files     |     0     0 |     0     0 |     0     0",
+        "King distance  |     0     0 |     0     0 |     0     0",
         "Mobility       |   112   112 |     0     0 |   112   112",
         "",
         "Phase          | 10 of 24 (24 is all MG, 0 all EG)",
