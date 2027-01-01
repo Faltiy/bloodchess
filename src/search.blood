@@ -61,6 +61,9 @@ pub struct Limits {
     pub mate: u64 = 0
     /// Start without the time limits. They count from when `Control.pondering` first says no.
     pub ponder: bool = false
+    /// For play by the clock: `soft_ms` is only a plan, and a hard choice may take more, up to `hard_ms`.
+    /// See `timing.blood`. Without effect if `lines` is above 1.
+    pub adapt: bool = false
     /// How many best moves to find, each with its line. More than one slows the search down.
     pub lines: u64 = 1
     /// Ask the endgame tables, if there are any.
@@ -131,6 +134,10 @@ pub struct Searcher {
     priv params: params.TuneParams
     priv limits: Limits
     priv start_ns: u64
+    /// How long the opponent was still thinking. The time limits count from then.
+    priv pondered_ms: u64
+    /// Which root moves the work went into.
+    priv pace: timing.Pace
     priv nodes: u64
     priv seldepth: u64
     priv stopped: bool
@@ -240,6 +247,8 @@ pub fn Searcher.with_table(move table: tt.Table) -> Searcher {
         params: params.DEFAULT
         limits: Limits {}
         start_ns: 0
+        pondered_ms: 0
+        pace: timing.Pace.new()
         nodes: 0
         seldepth: 0
         stopped: false
@@ -318,6 +327,8 @@ pub fn Searcher.search(mut s: Searcher, shared: Shared, mut b: board.Board, limi
 needs { std.sys.Clock, Control } {
     s.limits = limits
     s.start_ns = std.sys.Clock.now()
+    s.pondered_ms = 0
+    s.pace.start()
     s.nodes = 0
     s.table_men = if limits.use_tables { shared.tables.largest } else { 0 }
     s.table_hits = 0
@@ -364,8 +375,8 @@ needs { std.sys.Clock, Control } {
         if s.stopped { break }
         found.depth = depth
         let time_ms = if limits.lines < 2 { s.report(shared, depth, found.score, tt.Bound.Exact, 0) } else { s.report_all(shared, depth) }
-        // `is_late` moves the limit in `s.limits` when pondering ends.
-        if !s.limits.ponder && time_ms >= s.limits.soft_ms || s.nodes >= limits.soft_nodes { break }
+        // `is_late` changes `s.limits` when pondering ends.
+        if !s.limits.ponder && time_ms.saturating_sub(s.pondered_ms) >= s.planned_ms(found.best) || s.nodes >= limits.soft_nodes { break }
         if limits.lines < 2 {
             if is_settled(limits, found.score, depth) { break }
         } else if s.choices.all({ c => is_settled(limits, c.score, depth) }) { break }
@@ -373,6 +384,12 @@ needs { std.sys.Clock, Control } {
     found.nodes = s.nodes
     found.ponder = answer_in(mut b, s.line)
     found
+}
+
+/// After how much time of our own no further depth is worth starting, if `best` is the best move so far.
+priv fn Searcher.planned_ms(s: Searcher, best: Move) -> u64 {
+    if !s.limits.adapt || s.limits.lines > 1 { return s.limits.soft_ms }
+    std.num.min(s.limits.soft_ms.saturating_mul(s.pace.percent(s.params, best)) / 100, s.limits.hard_ms)
 }
 
 /// The second move of `line`, if it is legal after the first.
@@ -567,10 +584,9 @@ priv fn Searcher.is_late(mut s: Searcher) -> bool needs { std.sys.Clock, Control
     if s.limits.ponder {
         if Control.pondering() { return false }
         s.limits.ponder = false
-        s.limits.soft_ms = s.limits.soft_ms.saturating_add(time_ms)
-        s.limits.hard_ms = s.limits.hard_ms.saturating_add(time_ms)
+        s.pondered_ms = time_ms
     }
-    time_ms >= s.limits.hard_ms
+    time_ms.saturating_sub(s.pondered_ms) >= s.limits.hard_ms
 }
 
 /// Whether the position is a draw by rule or known to be one. Only for positions after the root, which is
@@ -760,6 +776,7 @@ needs { std.sys.Clock, Control } {
         }
         b.unmake_move(m)
         if s.stopped { return 0 }
+        if at_root { s.pace.finish(m, s.nodes) }
         if value > best {
             best = value
             if value > low {
