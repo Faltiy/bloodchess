@@ -352,7 +352,7 @@ Use it to choose the next term. A smaller error is a hint, not a reason to accep
 ./bloodchess.exe tactics ./bloodchess.exe WAC.epd --movetime 1000
 ```
 
-Counts the positions of an EPD file in which the engine plays a best move, and lists the others. The default is 100,000 nodes per move, which gives the same score on every run and machine; `--nodes`, `--depth` and `--movetime` change that. Each position is a new game. It runs any UCI engine, so old versions can be compared with new ones.
+Counts the positions of an EPD file in which the engine plays a best move, and lists the others. The default is 100,000 nodes per move, which gives the same score on every run and machine; `--nodes`, `--depth` and `--movetime` change that. `--hash` sets the size of the table in megabytes. Each position is a new game. It runs any UCI engine, so old versions can be compared with new ones.
 
 - **`suites/lichess.epd`** has 300 hard puzzles from Lichess, which are free to use (CC0). Only the first move of the solution counts.
 - **"Win at Chess" (WAC) is not in the repository.** The positions come from a book by Fred Reinfeld, and we found no license for the usual file. For the Strategic Test Suite we found no terms from its authors, only an MIT license on someone else's copy. Anyone who has such a file can run it.
@@ -450,6 +450,31 @@ Below 1 is faster. These are the medians of 15 runs of `blood bench -k bench_out
 - **Not measured:** how many inputs of a trained net are 0, and how they are spread.
 - **Assembly:** `blood profile main --release --fn sparse.dense --asm`, in a small program that calls it, shows AVX2: `vpmullw`, `vpmulhw` and `vpmaddwd` on `ymm` registers. With `BLOOD_CPU=generic` it uses only `xmm`. `plain` uses neither.
 - **Without AVX2:** all four agree with `BLOOD_CPU=generic`, and on one input in a `wasm32-wasip1` build.
+
+### 4.18 Low-Node Profile
+
+How well the engine plays with few nodes and little memory, as in a browser or on a phone (BC-116). Speed does not count: every limit is a number of nodes.
+
+| Profile | Nodes per move | `Hash` |
+|---|---|---|
+| Small | 10,000 | 1 MB |
+| Large | 50,000 | 4 MB |
+
+```powershell
+# Tactics: the same score on every run and machine
+./bloodchess.exe tactics ./bloodchess.exe suites/lichess.epd --nodes 10000 --hash 1
+./bloodchess.exe tactics ./bloodchess.exe suites/lichess.epd --nodes 50000 --hash 4
+
+# Self-play: 400 games against the reference build, commit 0aa64a2
+python scripts/match.py bloodchess.exe reference.exe --nodes 10000 --hash 1 --games 400 --seed 116 --alpha 1e-9 --beta 1e-9
+python scripts/match.py bloodchess.exe reference.exe --nodes 50000 --hash 4 --games 400 --seed 1160 --alpha 1e-9 --beta 1e-9
+```
+
+- **The reference** is always `0aa64a2` (BC-150), built with `--opt 3 --lto full`, so that later commits are measured against the same opponent. Both sides get the same nodes and the same table.
+- **All 400 games are played.** The tiny `--alpha` and `--beta` keep the test from stopping early, which would overstate the gain. The script then ends with `UNDECIDED`, which means nothing here: read the Elo and its margin.
+- **This is a measurement, not a test.** Two commits whose margins overlap may be equally strong. To accept a change, play it against the build without it, by the rules of section 4.10. Add the nodes and `--hash` of a profile to test it for that profile.
+
+Log both parts in section 7.5.
 
 ---
 
@@ -689,3 +714,27 @@ Solved positions with 100,000 nodes each (section 4.13).
 | Date | Commit | `suites/lichess.epd` | WAC | Notes |
 |---|---|---|---|---|
 | 2026-12-31 | `4f961a2` | 264 of 300 | 252 of 300 | The baseline. WAC is `tests/wacnew.epd` of Arasan, with corrected solutions, SHA-256 `9bfb7b42...` |
+
+### 7.5 Low-Node Log
+
+The profiles of section 4.18. Elo is against the reference build `0aa64a2`, with a 95% margin.
+
+| Date | Commit | Profile | `suites/lichess.epd` | WAC | Games | + = − | Elo | Notes |
+|---|---|---|---|---|---|---|---|---|
+| 2027-01-01 | `0aa64a2` | 10,000 nodes, 1 MB | 228 of 300 | 227 of 300 | — | — | — | The reference. |
+| 2027-01-01 | `0aa64a2` | 50,000 nodes, 4 MB | 256 of 300 | 258 of 300 | — | — | — | The reference. |
+| 2027-01-01 | `e7e348a` | 10,000 nodes, 1 MB | 230 of 300 | 202 of 300 | 400 | 210 / 96 / 94 | +104 ± 31 | Seed 116. |
+| 2027-01-01 | `e7e348a` | 50,000 nodes, 4 MB | 255 of 300 | 238 of 300 | 400 | 186 / 129 / 85 | +90 ± 29 | Seed 1160. |
+
+WAC is the file of section 7.4. With both profiles, `e7e348a` solves about 20 fewer of its positions than the older reference, but about as many of the Lichess ones. Which change lost them was not looked into.
+
+The size of the table hardly matters for the suites, where each position is a new game. `e7e348a` solves:
+
+| Nodes | Suite | 1 MB | 2 MB | 4 MB | 16 MB |
+|---|---|---|---|---|---|
+| 10,000 | Lichess | 230 | 229 | 229 | 229 |
+| 10,000 | WAC | 202 | 203 | 203 | 203 |
+| 50,000 | Lichess | 257 | 257 | 255 | 256 |
+| 50,000 | WAC | 238 | 240 | 238 | 239 |
+
+In a game the table also keeps what earlier moves found, so this does not show that a small table costs no strength there.
