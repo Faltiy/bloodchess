@@ -195,6 +195,58 @@ priv fn check_legal(mut b: board.Board) needs { std.test.Asserts } {
     }
     if fast.len() != found { std.test.assert_eq(b.to_fen(), fast.len(), found) }
     if has_legal_move(b) != (found > 0) { std.test.assert_eq("has_legal_move", b.to_fen(), "$found moves") }
+    check_split(b, fast)
+}
+
+/// `legal_tactical` and `legal_quiets` must split `fast`, the legal moves, between them.
+priv fn check_split(b: board.Board, fast: MoveList) needs { std.test.Asserts } {
+    let threats = b.king_threats(b.side)
+    let tactical = MoveList.new()
+    legal_tactical(b, threats, mut tactical)
+    let quiets = MoveList.new()
+    legal_quiets(b, threats, mut quiets)
+    let (t, q) = (0u64, 0u64)
+    // Each keeps the order of the full list.
+    for i in 0..fast.len() {
+        let m = fast.at(i)
+        let ok = if m.is_quiet() { q < quiets.len() && quiets.at(q) == m } else { t < tactical.len() && tactical.at(t) == m }
+        if !ok { std.test.assert_eq("split", "${b.to_fen()} ${m.to_uci()}", "missing or out of order") }
+        if m.is_quiet() { q += 1 } else { t += 1 }
+    }
+    if t != tactical.len() || q != quiets.len() { std.test.assert_eq("split", b.to_fen(), "too many moves") }
+}
+
+/// Compares `is_pseudo_legal` with `pseudo_legal` for every one of the 65,536 possible moves.
+priv fn check_remembered(b: board.Board) needs { std.test.Asserts } {
+    let all = MoveList.new()
+    pseudo_legal(b, mut all)
+    let found: u64 = 0
+    for from in 0..64u64 {
+        for to in 0..64u64 {
+            for flags in 0..16u16 {
+                if is_pseudo_legal(b, Move.new(Square.from_index(from), Square.from_index(to), flags)) { found += 1 }
+            }
+        }
+    }
+    // As many in all, and every listed one among them, so the two agree on each.
+    if found != all.len() { std.test.assert_eq("is_pseudo_legal", "${b.to_fen()} $found", "${all.len()}") }
+    for i in 0..all.len() {
+        if !is_pseudo_legal(b, all.at(i)) { std.test.assert_eq("is_pseudo_legal", "${b.to_fen()} ${all.at(i).to_uci()}", "true") }
+    }
+}
+
+test "a remembered move is pseudo-legal exactly if it would be listed" {
+    let random = zobrist.SplitMix64.new(740)
+    for fen in [STARTPOS, KIWIPETE, POS3, POS4, POS4_MIRROR, POS5, POS6, "4k3/8/8/3pP3/2K5/8/8/8 w - d6 0 1"] {
+        let b = board.Board.from_fen(fen)?
+        for _ in 0..20 {
+            check_remembered(b)
+            let list = MoveList.new()
+            legal(b, mut list)
+            if list.is_empty() { break }
+            b.make_move(list.at(random.next() % list.len()))
+        }
+    }
 }
 
 /// `check_legal` for every position within `depth` moves.

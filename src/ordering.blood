@@ -83,12 +83,12 @@ pub fn Ordering.counter(o: Ordering, b: board.Board, last: Move) -> Move {
     match counter_slot(b, last) { .Some(i) => o.counters[i], .None => MOVE_NONE }
 }
 
-/// Rates every move of a position: the higher, the earlier it should be tried. `killers` comes
-/// from `stack.Frame`, and `counter` from `Ordering.counter`.
-pub fn Ordering.rate_all(o: Ordering, b: board.Board, moves: MoveList, killers: [Move; 2], hint: Move, counter: Move, mut out: MoveScores) {
+/// Rates the moves from position `start` on: the higher, the earlier they should be tried. `killers`
+/// comes from `stack.Frame`, and `counter` from `Ordering.counter`.
+pub fn Ordering.rate_from(o: Ordering, b: board.Board, moves: MoveList, start: u64, killers: [Move; 2], hint: Move, counter: Move, mut out: MoveScores) {
     let first = killers[0]
     let second = killers[1]
-    for i in 0..moves.len() { out.set(i, o.rate(b, moves.at(i), first, second, hint, counter)) }
+    for i in start..moves.len() { out.set(i, o.rate(b, moves.at(i), first, second, hint, counter)) }
 }
 
 @inline

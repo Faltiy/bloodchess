@@ -344,7 +344,7 @@ test "a score outside the window is reported as a bound, and then exactly" {
     // From self-play. A change to the search may move the jump to another depth; then pick others.
     for (fen, kind) in [
         ("1r3rk1/p1qpn2p/2pb1p1P/n5p1/P2NPPQ1/2PB2PR/2P5/R1B1K3 b Q - 1 19", "upper"),
-        ("2r1kb2/Qb2ppp1/1pq2n2/8/8/2N5/PPPP1PPP/R1B1K1NR w KQ - 0 13", "upper"),
+        ("r4rk1/1pp2ppp/p7/5b2/1n1P4/1P3N2/3K1PPP/R4B1R b - - 1 16", "upper"),
         ("rnb1kbnr/1p3ppp/8/q2p4/pp6/3P4/P1PNPPPP/R2QKBNR b KQkq - 1 10", "lower"),
         ("3rkb1r/pq1bpp2/5n1p/1BB1N1p1/Pp2P3/2P4P/1PQ2PP1/R4RK1 b k - 0 18", "lower"),
     ] {
@@ -516,7 +516,7 @@ test "the score always belongs to the move it is given with" {
             }
             last = found
         }
-        assert changes == 2
+        assert changes == 3
     }
 }
 
@@ -1083,7 +1083,7 @@ test "the frame of a position says what the search found out about it" {
     provide { std.sys.Clock.Fixed, Control.Quiet } {
         let b = board.Board.startpos()
         let s = Searcher.new(1)
-        let found = s.run(mut b, Limits { depth: 4 })
+        let found = s.run(mut b, Limits { depth: 6 })
         let root = s.stack.before(0, 0)
         // The root is never skipped over, so all its 20 moves were searched.
         assert root.move_count == 20 && root.tt_hit && !root.checked && root.static_eval == stack.NO_EVAL

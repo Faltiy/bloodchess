@@ -481,34 +481,32 @@ needs { std.sys.Clock, Control } {
     }
 
     s.moves[ply].clear()
-    movegen.legal(b, mut s.moves[ply])
-    if s.moves[ply].is_empty() { return if checked { score.mated_at(ply) } else { score.DRAW } }
-    if stats.ENABLED { s.count_quiets(ply) }
-    s.rate_moves(b, ply, hint)
-
+    let counter = s.ordering.counter(b, s.last_move(ply))
+    let waiting = picker.Picker.new(b, hint, s.stack.before(ply, 0).killers, counter)
     let best = -score.INF
     let best_move = MOVE_NONE
     let low = alpha
     let clock_draws = s.clock_draws
-    for i in 0..s.moves[ply].len() {
-        // `drop_quiets` may have made the list shorter.
-        if i >= s.moves[ply].len() { break }
-        let m = s.next_move(b, ply, i)
+    for i in 0..MAX_MOVES {
         // Near the leaves, quiet moves are not worth a look if the position is far too bad for
         // them to help, or if many better-looking moves have failed. Checks stay: without them
         // even a mate in two can be missed. The first move is always searched, so skipping
         // cannot make a position look like mate.
-        if may_skip && best > -score.MATE_BOUND && m.is_quiet() && (hope <= alpha || i >= MANY_BASE + depth * depth) {
+        if may_skip && best > -score.MATE_BOUND && (hope <= alpha || i >= MANY_BASE + depth * depth) {
             if hope <= alpha && hope > best { best = hope }
-            let before = if stats.ENABLED { s.moves[ply].len() } else { 0 }
-            s.drop_quiets(b, ply, i)
-            if stats.ENABLED {
-                let dropped = before - s.moves[ply].len()
-                if hope <= alpha { s.stats.futile_moves += dropped } else { s.stats.late_moves += dropped }
-            }
+            waiting.skip_quiets(b, mut s.moves[ply], mut s.scores[ply], i)
             may_skip = false
-            if i >= s.moves[ply].len() { break }
-            m = s.next_move(b, ply, i)
+        }
+        let before = if stats.ENABLED { s.quiets_left(ply, i) + waiting.skipped } else { 0 }
+        let m = waiting.next(b, s.ordering, mut s.moves[ply], mut s.scores[ply], i)
+        if stats.ENABLED {
+            s.stats.quiets_made += s.quiets_left(ply, i) + waiting.skipped - before
+            if hope <= alpha { s.stats.futile_moves += waiting.skipped } else { s.stats.late_moves += waiting.skipped }
+            waiting.skipped = 0
+        }
+        if m.is_none() {
+            if i == 0 { return if checked { score.mated_at(ply) } else { score.DRAW } }
+            break
         }
         if at_root && !s.allows(m) { continue }
         // Near the leaves, a move that gives material away has no time to show what it is for.
@@ -608,11 +606,13 @@ priv fn Searcher.count_probe(mut s: Searcher, hash: u64) {
     }
 }
 
-/// For `stats`: the quiet moves in this ply's list.
-priv fn Searcher.count_quiets(mut s: Searcher, ply: u64) {
-    for i in 0..s.moves[ply].len() {
-        if s.moves[ply].at(i).is_quiet() { s.stats.quiets_made += 1 }
+/// For `stats`: the quiet moves in this ply's list from position `from` on.
+priv fn Searcher.quiets_left(s: Searcher, ply: u64, from: u64) -> u64 {
+    let n: u64 = 0
+    for i in from..s.moves[ply].len() {
+        if s.moves[ply].at(i).is_quiet() { n += 1 }
     }
+    n
 }
 
 /// Whether a quiet move gives check here. Uses this ply's move list.
@@ -645,20 +645,6 @@ priv fn loses_too_much(mut b: board.Board, m: Move, depth: u64, best: i32) -> bo
 /// The centipawns that a move may lose without being skipped.
 priv fn max_loss(depth: u64, m: Move) -> i32 {
     depth.to_i32() * if m.is_quiet() { QUIET_LOSS } else { CAPTURE_LOSS }
-}
-
-/// Takes the quiet moves that give no check, from position `from` on, off this ply's list.
-priv fn Searcher.drop_quiets(mut s: Searcher, b: board.Board, ply: u64, from: u64) {
-    let c = checks.Checks.of(b)
-    let kept = from
-    for i in from..s.moves[ply].len() {
-        let m = s.moves[ply].at(i)
-        if m.is_quiet() && !c.given_by(b, m) { continue }
-        s.moves[ply].swap(kept, i)
-        s.scores[ply].swap(kept, i)
-        kept += 1
-    }
-    s.moves[ply].truncate(kept)
 }
 
 /// Late move reductions: plies to take off, by depth and by how many moves came before.
@@ -792,7 +778,7 @@ needs { std.sys.Clock, Control } {
         if best > low { low = best }
         movegen.captures(b, mut s.moves[ply])
     }
-    s.rate_moves(b, ply, MOVE_NONE)
+    s.rate_moves(b, ply)
     let static_eval = best
 
     // Worked out once a capture is worth playing, which often none is.
@@ -850,10 +836,10 @@ priv fn Searcher.extend_line(mut s: Searcher, ply: u64, m: Move) {
     s.stack.frames[stack.slot(ply)].line_len = n + 1
 }
 
-/// Gives every move of this ply a score to be tried by, `hint` first if it is among them.
-priv fn Searcher.rate_moves(mut s: Searcher, b: board.Board, ply: u64, hint: Move) {
+/// Gives every move of this ply a score to be tried by.
+priv fn Searcher.rate_moves(mut s: Searcher, b: board.Board, ply: u64) {
     let counter = s.ordering.counter(b, s.last_move(ply))
-    s.ordering.rate_all(b, s.moves[ply], s.stack.before(ply, 0).killers, hint, counter, mut s.scores[ply])
+    s.ordering.rate_from(b, s.moves[ply], 0, s.stack.before(ply, 0).killers, MOVE_NONE, counter, mut s.scores[ply])
 }
 
 /// The move that led to this ply, or `MOVE_NONE` at the root.
@@ -870,13 +856,6 @@ priv fn Searcher.next_move(mut s: Searcher, b: board.Board, ply: u64, i: u64) ->
     }
 }
 
-/// Moves the best-rated move from position `i` on to position `i` and returns it. Sorting
-/// one step at a time pays off because a cutoff often comes within a few moves.
 priv fn Searcher.best_left(mut s: Searcher, ply: u64, i: u64) -> Move {
-    let top = s.scores[ply].highest(i, s.moves[ply].len())
-    if top != i {
-        s.moves[ply].swap(i, top)
-        s.scores[ply].swap(i, top)
-    }
-    s.moves[ply].at(i)
+    picker.best_left(mut s.moves[ply], mut s.scores[ply], i)
 }

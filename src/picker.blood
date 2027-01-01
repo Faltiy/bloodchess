@@ -1,0 +1,161 @@
+// Copyright (C) 2026 Faltiy
+// SPDX-License-Identifier: GPL-3.0-only
+
+// Hands out the legal moves of a position one at a time, best first, and generates them only when
+// their turn comes. Most positions that refute the move before them do so with the hinted move or
+// a capture, and then the quiet moves, which are the most, are never generated or rated.
+//
+// The order is that of `ordering`. All moves go into one list: the ones already handed out first,
+// in that order, and behind them those of the current stage that are still waiting.
+
+namespace picker
+
+@derive(Copy, Eq, Show)
+priv enum Stage {
+    /// The move that was best here before.
+    Hint
+    /// Captures and promotions come next, but have not been generated yet.
+    Tactical
+    /// Handing out the captures and queen promotions that lose nothing.
+    Winning
+    /// Killers and the countermove, which need no generating.
+    Refutations
+    /// Everything is on the list: quiet moves, then losing captures, then underpromotions.
+    Rest
+}
+
+pub struct Picker {
+    priv stage: Stage
+    priv hint: Move
+    priv killers: [Move; 2]
+    priv counter: Move
+    /// To the side to move.
+    priv threats: board.KingThreats
+    /// Whether to leave out the quiet moves that give no check. See `skip_quiets`.
+    priv checks_only: bool
+    /// How many of them were generated all the same. Counted only if `stats.ENABLED`, and the search
+    /// sets it back.
+    pub skipped: u64
+}
+
+/// `hint`, `killers` and `counter` may be `MOVE_NONE` or moves that are not legal here.
+pub fn Picker.new(b: board.Board, hint: Move, killers: [Move; 2], counter: Move) -> Picker {
+    Picker { stage: .Hint, hint, killers, counter, threats: b.king_threats(b.side), checks_only: false, skipped: 0 }
+}
+
+/// The next move, or `MOVE_NONE` after the last one. `i` counts the moves handed out before, and the
+/// move is put at position `i` of `moves`, with its rating beside it. `moves` must be empty at first.
+/// Between two calls, the board must be back in the same position and both lists unchanged.
+pub fn Picker.next(mut p: Picker, b: board.Board, o: ordering.Ordering, mut moves: MoveList, mut scores: MoveScores, i: u64) -> Move {
+    if p.stage == Stage.Hint {
+        p.stage = .Tactical
+        if p.is_playable(b, p.hint) {
+            moves.push(p.hint)
+            p.rate(b, o, moves, i, mut scores)
+            return p.hint
+        }
+    }
+    if p.stage == Stage.Tactical {
+        p.stage = .Winning
+        movegen.legal_tactical(b, p.threats, mut moves)
+        p.drop_known(mut moves, i)
+        p.rate(b, o, moves, i, mut scores)
+    }
+    while p.stage == Stage.Winning {
+        if i < moves.len() {
+            let m = best_left(mut moves, mut scores, i)
+            let rating = scores.at(i)
+            if ordering.is_unproven(rating) {
+                // Judging a capture takes time, so it waits until the capture's turn comes.
+                if see.at_least(b, m, 0) { return m }
+                scores.set(i, ordering.demoted(rating))
+                continue
+            }
+        }
+        p.stage = .Refutations
+        let start = moves.len()
+        p.add_refutations(b, mut moves)
+        p.rate(b, o, moves, start, mut scores)
+    }
+    if p.stage == Stage.Refutations {
+        if i < moves.len() {
+            let m = best_left(mut moves, mut scores, i)
+            if ordering.is_refutation(scores.at(i)) { return m }
+        }
+        p.stage = .Rest
+        let start = moves.len()
+        movegen.legal_quiets(b, p.threats, mut moves)
+        p.drop_known(mut moves, start)
+        if p.checks_only { p.drop_plain(b, mut moves, mut scores, start) }
+        p.rate(b, o, moves, start, mut scores)
+    }
+    if i < moves.len() { best_left(mut moves, mut scores, i) } else { MOVE_NONE }
+}
+
+/// From now on, leaves out the quiet moves that give no check. `i` is as in `next`.
+pub fn Picker.skip_quiets(mut p: Picker, b: board.Board, mut moves: MoveList, mut scores: MoveScores, i: u64) {
+    p.checks_only = true
+    // Before that, no quiet move is waiting.
+    if p.stage == Stage.Refutations || p.stage == Stage.Rest { p.drop_plain(b, mut moves, mut scores, i) }
+}
+
+/// Whether a remembered move is legal here.
+priv fn Picker.is_playable(p: Picker, b: board.Board, m: Move) -> bool {
+    !m.is_none() && movegen.is_pseudo_legal(b, m) && movegen.is_legal(b, p.threats, m)
+}
+
+priv fn Picker.rate(p: Picker, b: board.Board, o: ordering.Ordering, moves: MoveList, start: u64, mut scores: MoveScores) {
+    o.rate_from(b, moves, start, p.killers, p.hint, p.counter, mut scores)
+}
+
+/// Puts the killers and the countermove on the list, each only once.
+priv fn Picker.add_refutations(p: Picker, b: board.Board, mut moves: MoveList) {
+    let start = moves.len()
+    for m in [p.killers[0], p.killers[1], p.counter] {
+        if m == p.hint || !m.is_quiet() || !p.is_playable(b, m) { continue }
+        let known = false
+        for j in start..moves.len() { if moves.at(j) == m { known = true } }
+        if known || p.checks_only && !checks.Checks.of(b).given_by(b, m) { continue }
+        moves.push(m)
+    }
+}
+
+/// Takes the moves that an earlier stage handed out, or left out on purpose, off the list from
+/// position `start` on.
+priv fn Picker.drop_known(p: Picker, mut moves: MoveList, start: u64) {
+    let kept = start
+    for j in start..moves.len() {
+        let m = moves.at(j)
+        let refutes = m == p.killers[0] || m == p.killers[1] || m == p.counter
+        if m == p.hint || refutes && m.is_quiet() { continue }
+        moves.swap(kept, j)
+        kept += 1
+    }
+    moves.truncate(kept)
+}
+
+/// Takes the quiet moves that give no check, from position `start` on, off the list.
+priv fn Picker.drop_plain(mut p: Picker, b: board.Board, mut moves: MoveList, mut scores: MoveScores, start: u64) {
+    let c = checks.Checks.of(b)
+    let kept = start
+    for j in start..moves.len() {
+        let m = moves.at(j)
+        if m.is_quiet() && !c.given_by(b, m) { continue }
+        moves.swap(kept, j)
+        scores.swap(kept, j)
+        kept += 1
+    }
+    if stats.ENABLED { p.skipped += moves.len() - kept }
+    moves.truncate(kept)
+}
+
+/// Moves the best-rated move from position `i` on to position `i` and returns it. Sorting
+/// one step at a time pays off because a cutoff often comes within a few moves.
+pub fn best_left(mut moves: MoveList, mut scores: MoveScores, i: u64) -> Move requires i < moves.len() {
+    let top = scores.highest(i, moves.len())
+    if top != i {
+        moves.swap(i, top)
+        scores.swap(i, top)
+    }
+    moves.at(i)
+}

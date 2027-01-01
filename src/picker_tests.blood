@@ -1,0 +1,158 @@
+// Copyright (C) 2026 Faltiy
+// SPDX-License-Identifier: GPL-3.0-only
+
+namespace picker
+
+priv const KIWIPETE: str = "r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1"
+
+priv const POSITIONS: [str; 10] = [
+    "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1"
+    KIWIPETE
+    "8/2p5/3p4/KP5r/1R3p1k/8/4P1P1/8 w - - 0 1"
+    "r3k2r/Pppp1ppp/1b3nbN/nP6/BBP1P3/q4N2/Pp1P2PP/R2Q1RK1 w kq - 0 1"
+    "n1n5/PPPk4/8/8/8/8/4Kppp/5N1N b - - 0 1"
+    "rnbqkbnr/ppp1p1pp/8/3pPp2/8/8/PPPP1PPP/RNBQKBNR w KQkq f6 0 3"
+    // In check by a pawn that can be taken en passant, in double check, mated and stalemated.
+    "8/8/8/2k5/3Pp3/8/8/4K3 b - d3 0 1"
+    "4r2k/8/8/8/8/3n4/Q7/4K3 w - - 0 1"
+    "R5k1/5ppp/8/8/8/8/8/4K3 b - - 0 1"
+    "7k/5Q2/6K1/8/8/8/8/8 b - - 0 1"
+]
+
+/// Everything `p` hands out. The ratings that belong to the moves end up in `scores`.
+priv fn take_all(mut p: Picker, b: board.Board, o: ordering.Ordering, mut scores: MoveScores) -> MoveList {
+    let moves = MoveList.new()
+    for i in 0..MAX_MOVES {
+        if p.next(b, o, mut moves, mut scores, i).is_none() { break }
+    }
+    moves
+}
+
+priv fn contains(l: MoveList, m: Move) -> bool {
+    for i in 0..l.len() { if l.at(i) == m { return true } }
+    false
+}
+
+/// Any 16 bits, or often a move that is legal here or was legal before.
+priv fn remembered(mut random: zobrist.SplitMix64, here: MoveList, before: MoveList) -> Move {
+    match random.next() % 4 {
+        0 => MOVE_NONE
+        1 => if here.is_empty() { MOVE_NONE } else { here.at(random.next() % here.len()) }
+        2 => if before.is_empty() { MOVE_NONE } else { before.at(random.next() % before.len()) }
+        _ => Move.new(Square.from_index(random.next() % 64), Square.from_index(random.next() % 64), (random.next() % 16).to_u16())
+    }
+}
+
+/// Compares what the picker hands out with `movegen.legal`: each move once, the hint first, and the
+/// ratings never rising.
+priv fn check_all(b: board.Board, o: ordering.Ordering, hint: Move, killers: [Move; 2], counter: Move) needs { std.test.Asserts } {
+    let legal = MoveList.new()
+    movegen.legal(b, mut legal)
+    let p = Picker.new(b, hint, killers, counter)
+    let scores = MoveScores.new()
+    let got = take_all(mut p, b, o, mut scores)
+    if got.len() != legal.len() { std.test.assert_eq(b.to_fen(), got.len(), legal.len()) }
+    // As many, and none missing, so none twice.
+    for i in 0..legal.len() {
+        if !contains(got, legal.at(i)) { std.test.assert_eq("missing", "${b.to_fen()} ${legal.at(i).to_uci()}", "") }
+    }
+    if contains(legal, hint) { assert got.at(0) == hint }
+    for i in 1..got.len() { assert scores.at(i) <= scores.at(i - 1) }
+}
+
+test "every legal move comes once, whatever is remembered" {
+    let random = zobrist.SplitMix64.new(74)
+    let o = ordering.Ordering.new()
+    for game in 0..100u64 {
+        let b = board.Board.from_fen(POSITIONS[game % POSITIONS.len()])?
+        let before = MoveList.new()
+        for _ in 0..60 {
+            let here = MoveList.new()
+            movegen.legal(b, mut here)
+            for _ in 0..4 {
+                let hint = remembered(mut random, here, before)
+                let killers = [remembered(mut random, here, before), remembered(mut random, here, before)]
+                check_all(b, o, hint, killers, remembered(mut random, here, before))
+            }
+            if here.is_empty() { break }
+            b.make_move(here.at(random.next() % here.len()))
+            before.clear()
+            for i in 0..here.len() { before.push(here.at(i)) }
+        }
+    }
+}
+
+test "skipping quiet moves keeps exactly the captures, promotions and quiet checks" {
+    let random = zobrist.SplitMix64.new(75)
+    let o = ordering.Ordering.new()
+    let none = MoveList.new()
+    for fen in POSITIONS {
+        let b = board.Board.from_fen(fen)?
+        let legal = MoveList.new()
+        movegen.legal(b, mut legal)
+        let c = checks.Checks.of(b)
+        // From the first move on, in the middle of every stage, and after the last move.
+        for from in 0..=legal.len() {
+            let p = Picker.new(
+                b, remembered(mut random, legal, none),
+                [remembered(mut random, legal, none), remembered(mut random, legal, none)], remembered(mut random, legal, none),
+            )
+            let moves = MoveList.new()
+            let scores = MoveScores.new()
+            let kept: u64 = 0
+            for i in 0..MAX_MOVES {
+                if i == from { p.skip_quiets(b, mut moves, mut scores, i) }
+                let m = p.next(b, o, mut moves, mut scores, i)
+                if m.is_none() { break }
+                assert contains(legal, m)
+                for j in 0..i { assert moves.at(j) != m }
+                let plain = m.is_quiet() && !c.given_by(b, m)
+                // The hint comes before anything can be skipped for being late.
+                if i >= from && i > 0 { assert !plain }
+                if !plain { kept += 1 }
+            }
+            let want: u64 = 0
+            for i in 0..legal.len() { if !legal.at(i).is_quiet() || c.given_by(b, legal.at(i)) { want += 1 } }
+            std.test.assert_eq("$fen from $from", kept, want)
+        }
+    }
+}
+
+test "moves are generated only when their turn comes" {
+    let b = board.Board.from_fen(KIWIPETE)?
+    let o = ordering.Ordering.new()
+    let hint = movegen.parse_uci(b, "e1g1")?
+    let killer = movegen.parse_uci(b, "a2a3")?
+    let p = Picker.new(b, hint, [killer, MOVE_NONE], MOVE_NONE)
+    let moves = MoveList.new()
+    let scores = MoveScores.new()
+    assert p.next(b, o, mut moves, mut scores, 0) == hint && moves.len() == 1
+    // The position has 8 captures.
+    let i: u64 = 1
+    loop {
+        let m = p.next(b, o, mut moves, mut scores, i)
+        if m.is_quiet() {
+            assert m == killer && moves.len() == 10
+            break
+        }
+        assert moves.len() == 9 && see.at_least(b, m, 0)
+        i += 1
+    }
+    let next = p.next(b, o, mut moves, mut scores, i + 1)
+    assert next.is_quiet() && next != hint && next != killer && moves.len() == 48
+}
+
+@budget(max_heap_allocs: 0)
+priv fn pick_without_heap(b: board.Board, o: ordering.Ordering, mut moves: MoveList, mut scores: MoveScores) -> u64 {
+    let p = Picker.new(b, MOVE_NONE, [MOVE_NONE; 2], MOVE_NONE)
+    let i: u64 = 0
+    while !p.next(b, o, mut moves, mut scores, i).is_none() { i += 1 }
+    i
+}
+
+test "picking moves allocates nothing" {
+    let b = board.Board.from_fen(KIWIPETE)?
+    let moves = MoveList.new()
+    let scores = MoveScores.new()
+    assert pick_without_heap(b, ordering.Ordering.new(), mut moves, mut scores) == 48
+}

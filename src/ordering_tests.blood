@@ -7,7 +7,7 @@ priv fn rating_of(o: Ordering, b: board.Board, m: Move, killers: [Move; 2], hint
     let moves = MoveList.new()
     moves.push(m)
     let out = MoveScores.new()
-    o.rate_all(b, moves, killers, hint, counter, mut out)
+    o.rate_from(b, moves, 0, killers, hint, counter, mut out)
     out.at(0)
 }
 
