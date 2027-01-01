@@ -1,0 +1,87 @@
+// Copyright (C) 2026 Faltiy
+// SPDX-License-Identifier: GPL-3.0-only
+
+// How likely a score is to win, draw or lose, learned from the engine's own games. Only for what
+// the GUI is shown: the search never asks. Section 4.25 of docs/writeup.md says how it was fitted.
+
+namespace wdl
+
+/// Chances in thousandths, for the side the score belongs to. They always add up to 1000.
+@derive(Copy, Eq, Show)
+pub struct Odds {
+    pub win: u64
+    pub draw: u64
+    pub loss: u64
+}
+
+/// How much material the numbers of a `Curve` are for. Between two of these the curve is in
+/// between too, and beyond the ends it stays the same.
+pub const KNOTS: [i32; 4] = [10, 30, 50, 70]
+priv const KNOT_GAP: i32 = 20
+
+/// The chance to win is `1 / (1 + e^((even - score) / width))`, and the chance to lose is that of
+/// the opposite score. What is left is a draw.
+@derive(Copy)
+pub struct Curve {
+    /// The score in centipawns that wins half of the games. Never below 0, or draws would be too.
+    pub even: [f64; 4]
+    /// How slowly the chances change with the score.
+    pub width: [f64; 4]
+}
+
+/// From `bloodchess fit-wdl`.
+pub const OWN_GAMES: Curve = Curve { even: [528.6, 109.2, 111.6, 88.5], width: [209.5, 80.9, 79.6, 99.5] }
+
+/// All pieces of both sides, a pawn counting 1, a knight or bishop 3, a rook 5 and a queen 9. It is
+/// 78 at the start of a game.
+pub fn material(b: board.Board) -> i32 {
+    let sum: u64 = 0
+    for color in [Color.White, Color.Black] {
+        sum += b.pieces_of(color, PieceType.Pawn).popcount()
+        sum += b.pieces_of(color, PieceType.Knight).popcount() * 3
+        sum += b.pieces_of(color, PieceType.Bishop).popcount() * 3
+        sum += b.pieces_of(color, PieceType.Rook).popcount() * 5
+        sum += b.pieces_of(color, PieceType.Queen).popcount() * 9
+    }
+    sum.to_i32()
+}
+
+/// The chances to win, draw and lose, from 0 to 1, for a score that is not a mate.
+pub fn Curve.chances(c: Curve, value: i32, pieces: i32) -> (f64, f64, f64) {
+    let m = std.num.clamp(pieces, KNOTS[0], KNOTS[3]) - KNOTS[0]
+    let i = std.num.min(m / KNOT_GAP, 2).to_u64()
+    let part = (m - i.to_i32() * KNOT_GAP).to_f64() / KNOT_GAP.to_f64()
+    let even = c.even[i] * (1.0 - part) + c.even[i + 1] * part
+    let width = c.width[i] * (1.0 - part) + c.width[i + 1] * part
+    let win = 1.0 / (1.0 + std.f64.exp((even - value.to_f64()) / width))
+    let loss = 1.0 / (1.0 + std.f64.exp((even + value.to_f64()) / width))
+    (win, 1.0 - win - loss, loss)
+}
+
+priv fn thousandths(chance: f64) -> u64 { std.f64.round(std.f64.max(chance, 0.0) * 1000.0).to_u64() }
+
+/// The odds for a score of the search, mates included.
+///
+/// Rounding each number by itself could make them add up to 999, or make one step back while the
+/// score rises. So only the two that fall as the lead grows are rounded, and the leader's chance to
+/// win is the rest.
+pub fn Curve.odds(c: Curve, value: i32, pieces: i32) -> Odds {
+    let (win, draw, loss) = if score.is_mate(value) {
+        (1000u64, 0u64, 0u64)
+    } else {
+        let (_, _, level) = c.chances(0, pieces)
+        let (_, d, l) = c.chances(std.num.max(value, -value), pieces)
+        let behind = thousandths(l)
+        // At 0 both sides must get the same, so the draw takes the rest. No lead may make it larger.
+        let most = 1000 - 2 * thousandths(level)
+        let even = if value == 0 { most } else { std.num.min(thousandths(d), most) }
+        (1000 - even - behind, even, behind)
+    }
+    if value >= 0 { Odds { win, draw, loss } } else { Odds { win: loss, draw, loss: win } }
+}
+
+/// What follows the score in an `info` line: ` wdl 312 520 168`.
+pub fn to_uci(value: i32, pieces: i32) -> str {
+    let o = OWN_GAMES.odds(value, pieces)
+    " wdl ${o.win} ${o.draw} ${o.loss}"
+}

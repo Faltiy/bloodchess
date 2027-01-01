@@ -65,7 +65,8 @@ pub struct Tracker {
     /// Whether a ply's sums belong to the current line. Always true at ply 0 during a search.
     priv ready: Vec<bool>
     priv changes: Vec<Change>
-    /// On only in tests: works every position out from nothing.
+    /// On only in tests: works every position out from nothing, and keeps the search from
+    /// remembering what the net said.
     pub rebuild: bool
 }
 
