@@ -63,6 +63,7 @@ priv shareable service Seen { fn nodes() -> u64; }
 priv layer Awaiting(key: str): search.Control, Seen {
     let seen: std.sync.Shared<std.sync.Mutex<u64>> = std.sync.Shared.new_mutex<u64>(0)
     fn stop_requested() -> bool { std.sync.Shared.with_mutex(seen) { mut n => n > 0 } }
+    fn pondering() -> bool { false }
     fn report(p: search.Progress, line: [Move]) {
         if p.bound != tt.Bound.Exact || p.score < score.DRAW || line[0].to_uci() != key { return }
         std.sync.Shared.with_mutex(seen) { mut n => if n == 0 { n = p.nodes } }

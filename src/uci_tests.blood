@@ -124,10 +124,15 @@ test "go limits" {
     assert mate.depth == 6 && mate.mate == 3 && depth.limits.mate == 0
     assert depth.limits.stop_at_mate && time.limits.stop_at_mate
     assert go("go depth 0", Color.White).limits.depth == 1
-    for line in ["go", "go infinite", "go ponder wtime 1000 btime 1000", "go depth", "go depth x", "go junk"] {
+    for line in ["go", "go infinite", "go ponder", "go ponder infinite", "go depth", "go depth x", "go junk"] {
         let g = go(line, Color.White)
         assert g.infinite && !g.limits.stop_at_mate
     }
+    // Pondering is not a limit, and takes none away.
+    let ponder = go("go ponder wtime 60000 btime 1000", Color.White)
+    assert !ponder.infinite && ponder.limits.ponder && ponder.limits.stop_at_mate
+    assert ponder.limits.hard_ms == go("go wtime 60000 btime 1000", Color.White).limits.hard_ms
+    assert !depth.limits.ponder && depth.limits.lines == 1
     // Unknown words and numbers too large to hold do no harm.
     let odd = go("go junk 5 nodes 99999999999999999999999 depth 3", Color.White)
     assert odd.limits.depth == 3 && odd.limits.nodes == std.u64.MAX
@@ -312,10 +317,10 @@ test "each stop ends one search, even if several searches and stops are waiting"
         let link = Link.new()
         let queue = link.inbox.sink()
         for line in ["stop", "go infinite", "stop", "position startpos"] { let _ = queue.send(line.clone()) }
-        begin_search(link, true)
+        begin_search(link, true, false)
         let first = should_stop(link)
         let next = link.next()
-        begin_search(link, true)
+        begin_search(link, true, false)
         let second = should_stop(link)
         let last = link.next()
         std.sync.Sink.release(move queue)
