@@ -3,8 +3,8 @@
 
 // Makes training data: the engine plays itself and writes every game to a file.
 //
-// Game `n` of a file depends only on the seed, `n`, the node limit and the engine. So a run that
-// was killed can go on where it stopped, and ends with the same file as one that was not.
+// Game `n` of a file depends only on the seed, `n`, the node limit, the net and the engine. So a run
+// that was killed can go on where it stopped, and ends with the same file as one that was not.
 
 namespace datagen
 
@@ -33,11 +33,18 @@ priv struct Settings {
     seed: u64
     games: u64
     nodes: u64
+    /// The file of the net that judges positions, or `None` for the classical evaluation.
+    net: Option<str>
 }
+
+/// Why a game is over.
+@derive(Copy, Eq, Show)
+priv enum Ending { ByRules, ClearWin, ClearDraw }
 
 priv struct Played {
     bytes: std.bytes.Bytes
     moves: u64
+    ending: Ending
 }
 
 /// Plays game number `index`. The searcher's memory is cleared first, so nothing carries over.
@@ -56,6 +63,7 @@ needs { std.sys.Clock } {
     let white_won: u64 = 0
     let black_won: u64 = 0
     let drawn: u64 = 0
+    let ending = Ending.ByRules
     let outcome = loop {
         // The rules come first: a move that seems to win may have given stalemate.
         match rules.outcome(mut b) {
@@ -65,9 +73,14 @@ needs { std.sys.Clock } {
             }
             _ => { break viriformat.Outcome.Draw }
         }
-        if white_won >= WON_MOVES { break viriformat.Outcome.WhiteWins }
-        if black_won >= WON_MOVES { break viriformat.Outcome.BlackWins }
-        if drawn >= DRAWN_MOVES { break viriformat.Outcome.Draw }
+        if white_won >= WON_MOVES || black_won >= WON_MOVES {
+            ending = Ending.ClearWin
+            break if white_won >= WON_MOVES { viriformat.Outcome.WhiteWins } else { viriformat.Outcome.BlackWins }
+        }
+        if drawn >= DRAWN_MOVES {
+            ending = Ending.ClearDraw
+            break viriformat.Outcome.Draw
+        }
 
         let found = provide { search.Control.Quiet } { s.run(mut b, search.Limits.for_training(nodes)) }
         if found.depth == 0 { return .None }
@@ -85,7 +98,7 @@ needs { std.sys.Clock } {
     }
     let bytes = std.bytes.Bytes.new()
     viriformat.Recorder.finish(move record, outcome, mut bytes)
-    .Some(Played { bytes: move bytes, moves })
+    .Some(Played { bytes: move bytes, moves, ending })
 }
 
 /// The position after some random moves, or `None` if they ended the game.
@@ -112,7 +125,7 @@ priv struct Existing {
 }
 
 /// Counts the games in `data`, or says why this run cannot add to them. Playing the first game
-/// again shows whether the file was made with the same seed, node limit and engine, and keeps
+/// again shows whether the file was made with the same seed, node limit, net and engine, and keeps
 /// us from cutting off part of a file that is something else. Settings so close that they give
 /// the same first game go unnoticed.
 priv fn examine(data: [u8], mut s: search.Searcher, o: Settings) -> Result<Existing, str> needs { std.sys.Clock } {
@@ -121,7 +134,7 @@ priv fn examine(data: [u8], mut s: search.Searcher, o: Settings) -> Result<Exist
     let first = play(mut s, o.seed, 0, o.nodes).bytes
     let n = std.num.min(data.len, first.len())
     if !std.slice.eq(data[0..n], first.view_range(0, n)) {
-        return .Err("it was not made with this seed, node limit and engine version")
+        return .Err("it was not made with this seed, node limit, net and engine version")
     }
     loop {
         match try viriformat.read_game(data, mut e.good_bytes) {
@@ -136,6 +149,19 @@ priv fn examine(data: [u8], mut s: search.Searcher, o: Settings) -> Result<Exist
 priv fn generate(o: Settings) -> Option<str>
 needs { std.sys.Stdio, std.sys.Clock, std.sys.Fs } fails { std.sys.IoError } {
     let s = search.Searcher.new(HASH_MB)
+    match o.net {
+        .None => { std.sys.Stdio.eprintln("Playing with the classical evaluation.") }
+        .Some(path) => {
+            match nnue.load_with_digest(path) {
+                .Ok((net, digest)) => {
+                    s.use_net(.Some(net))
+                    std.sys.Stdio.eprintln("Playing with the net $path, SHA-256 $digest.")
+                }
+                // Never the classical evaluation instead: nobody would notice the wrong data.
+                .Err(why) => { return .Some("the net $path cannot be used: $why") }
+            }
+        }
+    }
     let old = std.bytes.Bytes.new()
     if std.sys.Fs.exists(o.path)? { std.sys.Fs.read_into(o.path, mut old)? }
     let e = match examine(old, mut s, o) {
@@ -153,25 +179,35 @@ needs { std.sys.Stdio, std.sys.Clock, std.sys.Fs } fails { std.sys.IoError } {
     defer std.sys.Fs.close_quiet(move fd)
     let start = std.sys.Clock.now()
     let moves: u64 = 0
+    let won_early: u64 = 0
+    let drawn_early: u64 = 0
     for index in e.games..std.num.max(o.games, e.games) {
         let p = play(mut s, o.seed, index, o.nodes)
         std.sys.Fs.write_all(fd, p.bytes)?
         moves += p.moves
+        match p.ending {
+            .ByRules => {}
+            .ClearWin => { won_early += 1 }
+            .ClearDraw => { drawn_early += 1 }
+        }
         let done = index + 1
         if done % GAMES_PER_NOTE == 0 || done == o.games {
             let ms = std.num.max(std.sys.Clock.now().saturating_sub(start) / 1_000_000, 1)
-            std.sys.Stdio.eprintln("$done of ${o.games} games, $moves new positions, ${moves * 1000 / ms} per second")
+            let early = "new games ended early: $won_early won, $drawn_early drawn"
+            // `scripts/datagen.ps1` reads the start of this line.
+            std.sys.Stdio.eprintln("$done of ${o.games} games, $moves new positions, ${moves * 1000 / ms} per second, $early")
         }
     }
     .None
 }
 
-/// Reads `FILE --seed N --games N [--nodes N]`, in any order. `None` if that is not what it is.
+/// Reads `FILE --seed N --games N [--nodes N] [--net FILE]`, in any order. `None` if that is not what it is.
 priv fn parse(args: [str]) -> Option<Settings> {
     let path: Option<str> = .None
     let seed: Option<u64> = .None
     let games: Option<u64> = .None
     let nodes = DEFAULT_NODES
+    let net: Option<str> = .None
     let i: u64 = 0
     while i < args.len {
         let key = args[i].clone()
@@ -182,6 +218,11 @@ priv fn parse(args: [str]) -> Option<Settings> {
             continue
         }
         if i >= args.len { return .None }
+        if key == "--net" {
+            net = .Some(args[i].clone())
+            i += 1
+            continue
+        }
         let value: Option<u64> = try std.num.parse_u64(args[i])
         let .Some(n) = value else { return .None }
         i += 1
@@ -196,13 +237,13 @@ priv fn parse(args: [str]) -> Option<Settings> {
     let .Some(p) = path else { return .None }
     let .Some(a) = seed else { return .None }
     let .Some(g) = games else { return .None }
-    .Some(Settings { path: p, seed: a, games: g, nodes })
+    .Some(Settings { path: p, seed: a, games: g, nodes, net })
 }
 
 /// The `datagen` command. Returns 0 once the file has all its games and 2 if it cannot get there.
 pub fn command(args: [str]) -> u8 needs { std.sys.Stdio, std.sys.Clock, std.sys.Fs } {
     let .Some(o) = parse(args) else {
-        std.sys.Stdio.eprintln("usage: bloodchess datagen FILE --seed N --games N [--nodes N]")
+        std.sys.Stdio.eprintln("usage: bloodchess datagen FILE --seed N --games N [--nodes N] [--net FILE]")
         std.sys.Stdio.eprintln("N games in all, at least $MIN_NODES nodes per move, $DEFAULT_NODES if not given")
         return 2
     }
