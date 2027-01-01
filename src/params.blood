@@ -135,6 +135,14 @@ pub struct EvalParams {
     pub eg_open: i32 = 10
     pub mg_half_open: i32 = 10
     pub eg_half_open: i32 = 8
+    // Against a bare king: for each step it is from the center, or nearer to a corner where bishop
+    // and knight can mate, and for each step the kings are closer.
+    pub mate_edge: i32 = 30
+    pub mate_corner: i32 = 60
+    pub mate_close: i32 = 20
+    // Only with a net, which leaves these endings to the classical evaluation: added so that reaching
+    // one is better than nearly all that a net says of other positions.
+    pub net_mate_bonus: i32 = 2_000
 }
 
 /// The numbers to use: `p` in a tuning build, and constants in a normal one. Call this where a number

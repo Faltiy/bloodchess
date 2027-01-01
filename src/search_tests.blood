@@ -1032,6 +1032,8 @@ test "a search with a net is the same whether sums are followed or rebuilt" {
         for (fen, depth) in [
             (STARTPOS, 5u64), (KIWIPETE, 4), ("n1n5/PPPk4/8/8/8/8/4Kppp/5N1N b - - 0 1", 5),
             ("8/2p5/3p4/KP5r/1R3p1k/8/4P1P1/8 w - - 0 1", 7), ("4k3/8/8/8/8/2N5/1B6/4K3 w - - 90 120", 7),
+            // Taking the pawn leaves a bare king, which the net is not asked about.
+            ("8/8/8/3k4/R6p/8/8/4K3 w - - 0 1", 7),
         ] {
             let b = board.Board.from_fen(fen)?
             let fast = Searcher.new(1)
@@ -1080,6 +1082,30 @@ test "a net can never claim a mate" {
                     assert !score.is_mate(value) && value.abs() == score.MATE_BOUND
                 }
             }
+        }
+    }
+}
+
+test "a net leaves the mating of a bare king to the classical evaluation" {
+    provide { std.sys.Clock.Fixed, Control.Quiet } {
+        let net = nnue.test_net()
+        let s = Searcher.new(1)
+        s.use_net(.Some(nnue.test_net()))
+        for (fen, sign) in [
+            ("8/8/4R2K/8/8/8/8/k7 w - - 0 1", 1i32), ("8/8/4R2K/8/8/8/8/k7 b - - 0 1", -1),
+            ("K7/8/8/8/8/4r2k/8/8 w - - 0 1", -1), ("K7/8/8/8/8/4r2k/8/8 b - - 0 1", 1),
+            // The wrong corner and the kings far apart: nothing is driven yet, but the ending is won.
+            ("k7/8/8/8/8/8/8/N3B2K w - - 0 1", 1),
+            // A pawn more, and too little to mate: the net's own score.
+            ("8/p7/4R2K/8/8/8/8/k7 w - - 0 1", 0), ("8/8/4N2K/8/8/8/8/k6N w - - 0 1", 0),
+        ] {
+            let b = board.Board.from_fen(fen)?
+            let want = if sign == 0 { net.evaluate(b) } else { eval.evaluate(b) + sign * params.DEFAULT.eval.net_mate_bonus }
+            assert eval.bare_king_score(b).is_some() == (sign != 0) && !score.is_mate(want)
+            assert s.net_score(b) == .Some(want)
+            // What the search uses, asked for the first time and again.
+            s.tracker.start(b)
+            for _ in 0..2 { assert net_evaluate(mut s, b, 0) == eval.adjust(want) }
         }
     }
 }
