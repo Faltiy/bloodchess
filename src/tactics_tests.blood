@@ -4,8 +4,15 @@
 namespace tactics
 
 test "arguments" {
-    assert settings(["a.exe", "b.epd"]) is .Some(o) && o.engine == "a.exe" && o.suite == "b.epd" && o.limit == "nodes 100000"
+    assert settings(["a.exe", "b.epd"]) is .Some(o) && o.engine == "a.exe" && o.suite == "b.epd" && o.limit == "nodes 100000" && o.hash.is_none()
     assert settings(["a.exe", "b.epd", "--movetime", "50"]) is .Some(o) && o.limit == "movetime 50"
+    assert settings(["a.exe", "b.epd", "--hash", "1"]) is .Some(o) && o.limit == "nodes 100000" && o.hash == .Some(1)
+    assert settings(["a.exe", "b.epd", "--nodes", "10000", "--hash", "4"]) is .Some(o) && o.limit == "nodes 10000" && o.hash == .Some(4)
+    assert settings(["a.exe", "b.epd", "--hash", "4", "--nodes", "10000"]) is .Some(o) && o.limit == "nodes 10000" && o.hash == .Some(4)
+    assert settings(["a.exe", "b.epd", "--hash", "0"]).is_none()
+    assert settings(["a.exe", "b.epd", "--hash", "1", "--hash", "2"]).is_none()
+    assert settings(["a.exe", "b.epd", "--nodes", "1", "--depth", "2"]).is_none()
+    assert settings(["a.exe", "b.epd", "--nodes", "1", "--hash"]).is_none()
     assert settings(["a.exe"]).is_none()
     assert settings(["a.exe", "b.epd", "--nodes"]).is_none()
     assert settings(["a.exe", "b.epd", "--nodes", "0"]).is_none()
@@ -28,4 +35,6 @@ test "the report names what was missed" {
     let o = Settings { engine: "e", suite: "s" }
     assert report(o, records, ["e3f3", "e3d3", "e3f3"])
         == "missed one: e3f3\nmissed position 3: e3f3\nSolved 1 of 3 (33.3%) with go nodes 100000\n"
+    o.hash = .Some(1)
+    assert report(o, records, ["e3d3", "e3d3", "e3d3"]) == "Solved 3 of 3 (100.0%) with go nodes 100000 and Hash 1\n"
 }

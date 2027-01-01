@@ -53,7 +53,7 @@ Leave it unset when you test one version against another.
 blood run scripts/build_web.blood -- target/board.html
 ```
 
-Then open `target/board.html`. It needs LLVM's `wasm-ld` to build. See [section 4.18](docs/writeup.md#418-in-the-browser) of the writeup.
+Then open `target/board.html`. It needs LLVM's `wasm-ld` to build. See [section 4.19](docs/writeup.md#419-in-the-browser) of the writeup.
 
 ## Development
 
