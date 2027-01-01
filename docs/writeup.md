@@ -74,7 +74,7 @@ flowchart LR
 | `src/zobrist.blood` | SplitMix64 keys for pieces, side, castling and en passant file | `@overflow(wrap)`, compile-time `const` table |
 | `src/board.blood` | 12 piece bitboards + 3 occupancy bitboards, mailbox, incremental hash, attack detection, `make_move` / `unmake_move`, invariant check | Fixed-size history, `priv` fields only `board` can write |
 | `src/fen.blood` | FEN reading with typed errors, and writing | `fails { FenError }` |
-| `src/movegen.blood` | Pseudo-legal & legal move generation, UCI move parsing, `perft` | Fixed stack buffers (zero heap alloc) |
+| `src/movegen.blood` | Pseudo-legal & legal move generation, also in two halves (captures and queen promotions, and the rest), tests for remembered moves, UCI move parsing, `perft` | Fixed stack buffers (zero heap alloc) |
 | `src/rules.blood` | Mate, stalemate and the draw rules | Exhaustive `match` |
 | `src/score.blood` | Score limits, mate distances, UCI score text | Overflow checks stay on |
 | `src/tt.blood` | Transposition table: 16-byte entries, one per slot, any size from 1 to 1024 MB | `std.u64.mul_hi` indexing (no `%`) |
@@ -83,6 +83,7 @@ flowchart LR
 | `src/eval_trace.blood` | The `eval` command: every evaluation term as a table, for both sides | Never called by the search; tested to match `evaluate` exactly |
 | `src/see.blood` | Whether a series of captures on one square wins enough | Stops once the answer is certain; tested against the full exchange |
 | `src/ordering.blood` | Which moves to try first: MVV-LVA with capture history, killers, countermoves, history, losing captures | Scores bounded by construction, so no overflow |
+| `src/picker.blood` | Hands out moves best first, in stages: hinted move, good captures, killers and countermove, the rest. Quiet moves are generated only if the earlier ones fail | Tested to hand out every legal move exactly once |
 | `src/stack.blood` | What the search remembers about each ply: move, killers, static value, check, counters | Empty frames on both sides, so looking back from the root needs no test and no bounds check |
 | `src/checks.blood` | Which quiet moves give check, told without making them | Tested against making every move |
 | `src/search.blood` | Iterative deepening, principal variation search with pruning and reductions, quiescence search | `needs { std.sys.Clock, Control }`, so tests can fake time and `stop` |
