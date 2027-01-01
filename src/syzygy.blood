@@ -1,0 +1,306 @@
+// Copyright (C) 2026 Faltiy
+// SPDX-License-Identifier: GPL-3.0-only
+
+// Syzygy endgame tables: perfect play with few men on the board. `syzygy_file.blood` reads a file.
+//
+// WDL tables say who wins, and the search asks them, so they are all read when the option is set: a
+// search never waits for a disk. Only the root asks DTZ tables, one per move, so that one is read
+// when it is needed.
+//
+// Results count from a position just after a capture or pawn move. 2 is a win, 1 a win that the
+// 50-move rule spoils, 0 a draw, and the negative ones are for the other side. No table knows
+// castling, and none knows en passant: those captures are tried here.
+
+namespace syzygy
+
+/// All WDL tables with 5 men take less than 400 MB.
+priv const MAX_TOTAL: u64 = 1 << 30
+
+priv struct DistanceFile {
+    path: str
+    key: u64
+}
+
+pub struct Tables {
+    priv wdl: Vec<Table>
+    priv files: Vec<DistanceFile>
+    /// The DTZ table read last.
+    priv dtz: Option<Table>
+    /// The most men in any WDL table, or 0 without tables.
+    pub largest: u64
+}
+
+pub fn Tables.none() -> Tables { Tables { wdl: [], files: [], dtz: .None, largest: 0 } }
+
+/// What opening the folders found.
+pub struct Opened {
+    pub tables: Tables
+    /// Files that cannot be used, and why.
+    pub problems: Vec<str>
+}
+
+/// Opens every table in the folders of `path`, which `;` separates.
+pub fn open(path: str) -> Opened needs { std.sys.Fs } {
+    let o = Opened { tables: Tables.none(), problems: [] }
+    let total: u64 = 0
+    for part in path.split(";") {
+        let folder = part.trim().clone()
+        if folder.is_empty() { continue }
+        let entries = std.sys.Fs.list(folder) catch { std.sys.IoError { kind, .. } => {
+            o.problems.push("$folder cannot be read ($kind)")
+            continue
+        } }
+        for e in entries {
+            let is_dtz = e.name.ends_with(".rtbz")
+            if !is_dtz && !e.name.ends_with(".rtbw") { continue }
+            // Larger tables than we can use are no mistake.
+            let .Some(key) = material_named(e.name[0..e.name.len() - 5]) else { continue }
+            let file = "$folder/${e.name}"
+            if is_dtz {
+                if !o.tables.files.any({ f => f.key == key }) { o.tables.files.push(DistanceFile { path: file, key }) }
+                continue
+            }
+            if o.tables.wdl.any({ t => t.key == key }) { continue }
+            match read_table(file, key, false, MAX_TOTAL - total) {
+                .Ok(t) => {
+                    total += t.data.len()
+                    o.tables.largest = std.num.max(o.tables.largest, men_in(key))
+                    o.tables.wdl.push(t)
+                }
+                .Err(why) => o.problems.push("${e.name}: $why")
+            }
+        }
+    }
+    // So that `find` can halve its way.
+    o.tables.wdl.sort_by_key({ t => t.key })
+    o
+}
+
+priv fn read_table(path: str, key: u64, is_dtz: bool, most: u64) -> Result<Table, str> needs { std.sys.Fs } {
+    let data = std.bytes.Bytes.new()
+    try {
+        let about = std.sys.Fs.stat(path)?
+        // A device such as /dev/zero says it is empty and then never ends.
+        if about.kind != std.sys.FileKind.File { return .Err("it is not a regular file") }
+        if about.len > most { return .Err("all tables together would take more than 1 GB") }
+        std.sys.Fs.read_into(path, mut data)?
+    } catch {
+        std.sys.IoError { kind, .. } => { return .Err("it cannot be read ($kind)") }
+    }
+    match try Table.parse(move data, key, is_dtz) {
+        .Ok(t) => .Ok(t)
+        .Err(e) => .Err(e.to_text())
+    }
+}
+
+pub fn Tables.wdl_count(t: Tables) -> u64 { t.wdl.len() }
+
+pub fn Tables.dtz_count(t: Tables) -> u64 { t.files.len() }
+
+/// Whether the tables may know the position. Castling could change its result.
+pub fn Tables.covers(t: Tables, b: board.Board) -> bool {
+    b.occupied.popcount() <= t.largest && b.castling == NO_CASTLING
+}
+
+/// Where the WDL table for this material is, or `None`.
+priv fn Tables.find(t: Tables, b: board.Board) -> Option<u64> {
+    for wanted in [material(b, false), material(b, true)] {
+        let low: u64 = 0
+        let high = t.wdl.len()
+        while low < high {
+            let middle = (low + high) / 2
+            if t.wdl[middle].key < wanted { low = middle + 1 } else { high = middle }
+        }
+        if low < t.wdl.len() && t.wdl[low].key == wanted { return .Some(low) }
+    }
+    .None
+}
+
+@derive(Copy)
+priv struct Known {
+    wdl: i32
+    /// A capture, or a pawn move if those were tried, is as good as anything.
+    by_zeroing: bool
+}
+
+/// Who wins, for the side to move, with `halfmove_clock` taken as 0. `None` if a table is missing
+/// or damaged, or castling is still possible. Leaves the board as it was.
+pub fn Tables.probe_wdl(t: Tables, mut b: board.Board) -> Option<i32> {
+    if !t.covers(b) { return .None }
+    match t.resolve(mut b, false) {
+        .Some(k) => .Some(k.wdl)
+        .None => .None
+    }
+}
+
+/// Tries all captures, since a table need not be right where one is best. With `pawn_moves`, those
+/// are tried too.
+priv fn Tables.resolve(t: Tables, mut b: board.Board, pawn_moves: bool) -> Option<Known> {
+    if b.occupied.popcount() == 2 { return .Some(Known { wdl: 0, by_zeroing: false }) }
+    let moves = MoveList.new()
+    movegen.legal(b, mut moves)
+    let best: i32 = -2
+    let tried: u64 = 0
+    for i in 0..moves.len() {
+        let m = moves.at(i)
+        if !m.is_capture() && !(pawn_moves && is_pawn_move(b, m)) { continue }
+        tried += 1
+        b.make_move(m)
+        let after = t.resolve(mut b, false)
+        b.unmake_move(m)
+        let .Some(k) = after else { return .None }
+        if -k.wdl > best { best = -k.wdl }
+        if best == 2 { return .Some(Known { wdl: 2, by_zeroing: true }) }
+    }
+    // With nothing else to play, the table may not even count en passant.
+    if tried > 0 && tried == moves.len() { return .Some(Known { wdl: best, by_zeroing: true }) }
+    let .Some(at) = t.find(b) else { return .None }
+    let .Value(v) = t.wdl[at].look_up(b, 0) else { return .None }
+    if tried > 0 && best >= v { return .Some(Known { wdl: best, by_zeroing: best > 0 }) }
+    .Some(Known { wdl: v, by_zeroing: false })
+}
+
+priv fn is_pawn_move(b: board.Board, m: Move) -> bool { b.piece_at(m.from()).kind() == PieceType.Pawn }
+
+/// The distance if the next move is the capture or pawn move: 1, or 101 if the 50-move rule spoils it.
+priv fn distance_of_zeroing(wdl: i32) -> i32 {
+    match wdl {
+        2 => 1
+        1 => 101
+        -1 => -101
+        -2 => -1
+        _ => 0
+    }
+}
+
+priv fn sign(x: i32) -> i32 { if x > 0 { 1 } else if x < 0 { -1 } else { 0 } }
+
+/// Plies to the next capture or pawn move with best play, for the side to move: positive if it
+/// wins, negative if it loses, 0 for a draw. Past 100, the 50-move rule spoils the win. May be 1 too
+/// high, because most tables count whole moves. Needs the DTZ table: see `prepare`.
+pub fn Tables.probe_dtz(t: Tables, mut b: board.Board) -> Option<i32> {
+    if !t.covers(b) { return .None }
+    let .Some(known) = t.resolve(mut b, true) else { return .None }
+    if known.wdl == 0 { return .Some(0) }
+    if known.by_zeroing { return .Some(distance_of_zeroing(known.wdl)) }
+    let .Some(table) = t.dtz else { return .None }
+    let key = material(b, false)
+    if table.key != key && table.swapped != key { return .None }
+    match table.look_up(b, known.wdl) {
+        .Value(v) => .Some((v + (if known.wdl == 1 || known.wdl == -1 { 100 } else { 0 })) * sign(known.wdl))
+        .Broken => .None
+        // One move on, it is the other side's turn.
+        .OtherSide => {
+            let moves = MoveList.new()
+            movegen.legal(b, mut moves)
+            let best: Option<i32> = .None
+            for i in 0..moves.len() {
+                let .Some(d) = t.distance_after(mut b, moves.at(i)) else { return .None }
+                // Of wins the quickest, and of losses the slowest.
+                if sign(d) == sign(known.wdl) && (best.is_none() || d < (best ?? 0)) { best = .Some(d) }
+            }
+            .Some(best ?? distance_of_zeroing(known.wdl))
+        }
+    }
+}
+
+/// The distance from before `m` if it is played.
+priv fn Tables.distance_after(t: Tables, mut b: board.Board, m: Move) -> Option<i32> {
+    let zeroing = m.is_capture() || is_pawn_move(b, m)
+    b.make_move(m)
+    defer b.unmake_move(m)
+    if b.in_check(b.side) && !movegen.has_legal_move(b) { return .Some(1) }
+    if zeroing {
+        let .Some(k) = t.resolve(mut b, false) else { return .None }
+        return .Some(distance_of_zeroing(-k.wdl))
+    }
+    let .Some(d) = t.probe_dtz(mut b) else { return .None }
+    .Some(-d - sign(d))
+}
+
+/// Reads the DTZ table for this material if it is not the one at hand. Returns what went wrong,
+/// if anything, and does not try that file again.
+pub fn Tables.prepare(mut t: Tables, b: board.Board) -> Option<str> needs { std.sys.Fs } {
+    if !t.covers(b) { return .None }
+    let key = material(b, false)
+    if t.dtz is .Some(table) && (table.key == key || table.swapped == key) { return .None }
+    for i in 0..t.files.len() {
+        if t.files[i].key != key && t.files[i].key != swap_sides(key) { continue }
+        let path = t.files[i].path.clone()
+        match read_table(path, t.files[i].key, true, MAX_TOTAL) {
+            .Ok(table) => { t.dtz = .Some(table) }
+            .Err(why) => {
+                let _ = try t.files.remove(i)
+                return .Some("$path: $why")
+            }
+        }
+        break
+    }
+    .None
+}
+
+/// What the tables say about the root.
+pub struct Advice {
+    /// The moves that keep the result. If `has_distance`, a win or loss keeps only the best of them.
+    pub moves: Vec<Move>
+    /// As `probe_wdl`, but the 50-move rule counts from the position's own clock.
+    pub wdl: i32
+    /// Whether playing these moves is sure to get on with the win.
+    pub has_distance: bool
+}
+
+/// Above every real distance.
+priv const SURE: i32 = 100_000
+
+/// Chooses among all legal moves, or those in `only` if it is not empty. `None` if the tables do not
+/// know enough.
+///
+/// A win takes the shortest way to the next capture or pawn move. Its distance falls with every
+/// move, so no position comes back and the 50-move rule is kept away.
+pub fn Tables.advise(t: Tables, mut b: board.Board, only: [Move]) -> Option<Advice> {
+    if !t.covers(b) { return .None }
+    match t.ranked(mut b, only, true) {
+        .Some(a) => .Some(a)
+        .None => t.ranked(mut b, only, false)
+    }
+}
+
+priv fn Tables.ranked(t: Tables, mut b: board.Board, only: [Move], has_distance: bool) -> Option<Advice> {
+    let moves = MoveList.new()
+    movegen.legal(b, mut moves)
+    let a = Advice { moves: [], wdl: -2, has_distance }
+    let top = -2 * SURE
+    for i in 0..moves.len() {
+        let m = moves.at(i)
+        if !only.is_empty() && !only.any({ x => x == m }) { continue }
+        let .Some(rank) = t.rank(mut b, m, has_distance) else { return .None }
+        if rank > top {
+            top = rank
+            a.moves.clear()
+        }
+        if rank == top { a.moves.push(m) }
+    }
+    if a.moves.is_empty() { return .None }
+    a.wdl = if top > SURE / 2 { 2 } else if top < -SURE / 2 { -2 } else { sign(top) }
+    .Some(a)
+}
+
+/// How good `m` is: near `SURE` for a win, near 0 for a spoiled one, and 0 for a draw.
+priv fn Tables.rank(t: Tables, mut b: board.Board, m: Move, has_distance: bool) -> Option<i32> {
+    let clock = b.halfmove_clock.to_i32()
+    b.make_move(m)
+    let over = rules.outcome(mut b)
+    let after = if has_distance || over != rules.Outcome.Ongoing { Option<i32>.Some(0) } else { t.probe_wdl(mut b) }
+    b.unmake_move(m)
+    if over == rules.Outcome.Checkmate { return .Some(SURE) }
+    if over != rules.Outcome.Ongoing { return .Some(0) }
+    if !has_distance {
+        let .Some(w) = after else { return .None }
+        return .Some(if w == 2 || w == -2 { -w / 2 * (SURE - 1) } else { -w })
+    }
+    let .Some(d) = t.distance_after(mut b, m) else { return .None }
+    let far = std.num.min(std.num.max(d, -d), 1000)
+    // A capture or pawn move starts the clock again.
+    let spoiled = far > 100 || far > 1 && far + clock > 100
+    .Some(sign(d) * ((if spoiled { 2000 } else { SURE }) - far))
+}

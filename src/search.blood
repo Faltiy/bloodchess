@@ -39,6 +39,8 @@ pub struct Progress {
     pub time_ms: u64
     /// How full the transposition table is, in thousandths.
     pub hashfull: u64
+    /// How many positions the endgame tables answered.
+    pub table_hits: u64 = 0
 }
 
 /// When to stop. The defaults never do, short of the deepest depth.
@@ -61,6 +63,8 @@ pub struct Limits {
     pub ponder: bool = false
     /// How many best moves to find, each with its line. More than one slows the search down.
     pub lines: u64 = 1
+    /// Ask the endgame tables, if there are any.
+    pub use_tables: bool = true
 }
 
 /// Whether a finished depth found a mate that searching on would not change. A mate seen past the
@@ -105,6 +109,11 @@ pub struct Searcher {
     pub only: Vec<Move>
     /// Kept between searches of one game. `Searcher.clear` starts a new one.
     pub table: tt.Table
+    /// Endgame tables, asked right after captures and pawn moves.
+    pub tables: syzygy.Tables
+    /// With more men than this on the board they are not asked. 0 turns them off.
+    priv table_men: u64
+    priv table_hits: u64
     /// Off only in tests: which stored scores get used depends on the order moves are searched in.
     priv reuse_scores: bool
     /// Off only in tests: turns off the guesses that depend on that order or on the window, such as
@@ -189,6 +198,9 @@ pub fn Searcher.new(hash_mb: u64) -> Searcher {
     Searcher {
         only: []
         table: tt.Table.new(hash_mb)
+        tables: syzygy.Tables.none()
+        table_men: 0
+        table_hits: 0
         reuse_scores: true
         trust_order: true
         tracker: nnue.Tracker.off()
@@ -263,6 +275,8 @@ needs { std.sys.Clock, Control } {
     s.limits = limits
     s.start_ns = std.sys.Clock.now()
     s.nodes = 0
+    s.table_men = if limits.use_tables { s.tables.largest } else { 0 }
+    s.table_hits = 0
     s.seldepth = 0
     s.stopped = false
     s.line.clear()
@@ -411,7 +425,7 @@ priv fn Searcher.report(s: Searcher, depth: u64, value: i32, bound: tt.Bound, ra
 needs { std.sys.Clock, Control } {
     let time_ms = s.elapsed_ms()
     let hashfull = s.table.permille_used()
-    Control.report(Progress { depth, seldepth: s.seldepth, score: value, bound, rank, nodes: s.nodes, time_ms, hashfull }, s.line)
+    Control.report(Progress { depth, seldepth: s.seldepth, score: value, bound, rank, nodes: s.nodes, time_ms, hashfull, table_hits: s.table_hits }, s.line)
     time_ms
 }
 
@@ -429,7 +443,7 @@ priv const OPEN: Window = Window { low: -score.INF, high: score.INF, margin: 0 }
 /// The window for a depth, given the score of the one before.
 priv fn window_around(p: params.TuneParams, expected: i32, depth: u64) -> Window {
     let margin = params.live(p).aspiration_margin
-    if depth < params.live(p).aspiration_depth.to_u64() || score.is_mate(expected) { return OPEN }
+    if depth < params.live(p).aspiration_depth.to_u64() || score.is_proven(expected) { return OPEN }
     Window { low: expected - margin, high: expected + margin, margin }
 }
 
@@ -440,7 +454,7 @@ priv fn widen(p: params.TuneParams, mut w: Window, value: i32) -> bool {
     // Nothing lies outside these.
     if w.low == -score.INF && w.high == score.INF { return false }
     w.margin *= 2
-    if w.margin > params.live(p).aspiration_max || score.is_mate(value) {
+    if w.margin > params.live(p).aspiration_max || score.is_proven(value) {
         w = OPEN
     } else if value <= w.low {
         w.low = value - w.margin
@@ -549,6 +563,8 @@ needs { std.sys.Clock, Control } {
         if -score.mated_at(ply + 1) <= alpha { return -score.mated_at(ply + 1) }
     }
 
+    if s.table_men > 0 && ply > 0 && s.ask_tables(mut b) is .Some(wdl) { return score.from_table(wdl, ply) }
+
     let at_root = node == Node.Root
     let has_window = is_pv(node)
     let hint = MOVE_NONE
@@ -578,7 +594,7 @@ needs { std.sys.Clock, Control } {
     let hope = score.INF
     // Whether moves that lose material may be skipped.
     let may_drop = false
-    if !has_window && !checked && !s.verifying && !score.is_mate(beta) {
+    if !has_window && !checked && !s.verifying && !score.is_proven(beta) {
         let static_eval = s.evaluate(b, ply)
         s.stack.frames[stack.slot(ply)].static_eval = static_eval
         may_skip = depth <= s.tune().skip_depth.to_u64() && s.trust_order
@@ -632,7 +648,7 @@ needs { std.sys.Clock, Control } {
         // them to help, or if many better-looking moves have failed. Checks stay: without them
         // even a mate in two can be missed. The first move is always searched, so skipping
         // cannot make a position look like mate.
-        if may_skip && best > -score.MATE_BOUND && m.is_quiet() && (hope <= alpha || i >= many(s.params, depth)) {
+        if may_skip && best > -score.PROVEN_BOUND && m.is_quiet() && (hope <= alpha || i >= many(s.params, depth)) {
             if hope <= alpha && hope > best { best = hope }
             may_skip = false
             is_futile = hope <= alpha
@@ -728,6 +744,17 @@ needs { std.sys.Clock, Control } {
     best
 }
 
+/// What the endgame tables say, for the side to move. Only right after a capture or pawn move: with
+/// a higher clock, the 50-move rule could still spoil a win. For the same reason the answer does not go
+/// into the transposition table, which leaves the clock out.
+@inline(never)
+priv fn Searcher.ask_tables(mut s: Searcher, mut b: board.Board) -> Option<i32> {
+    if b.halfmove_clock != 0 || b.occupied.popcount() > s.table_men { return .None }
+    let found = s.tables.probe_wdl(mut b)
+    if found.is_some() { s.table_hits += 1 }
+    found
+}
+
 /// For `stats`: what the table knows about a position.
 priv fn Searcher.count_probe(mut s: Searcher, hash: u64) {
     match s.table.probe(hash) {
@@ -773,7 +800,7 @@ priv fn gives_check(mut b: board.Board, m: Move) -> bool {
 /// Whether `m` gives away more than `depth` can make up for. Never so for a check, or while `best`
 /// still says that the side to move is mated.
 priv fn loses_too_much(p: params.TuneParams, mut b: board.Board, m: Move, depth: u64, best: i32) -> bool {
-    best > -score.MATE_BOUND && !see.at_least(b, m, -max_loss(p, depth, m)) && !gives_check(mut b, m)
+    best > -score.PROVEN_BOUND && !see.at_least(b, m, -max_loss(p, depth, m)) && !gives_check(mut b, m)
 }
 
 /// The centipawns that a move may lose without being skipped.
@@ -839,8 +866,8 @@ needs { std.sys.Clock, Control } {
     let value = -negamax(mut s, mut b, left, ply + 1, -beta, -beta + 1, narrow_child(node), false)
     b.unmake_null_move()
     if s.stopped || value < beta { return value }
-    // A mate found after passing is not proven with a real move.
-    if score.is_mate(value) { value = beta }
+    // A mate or table win found after passing is not proven with a real move.
+    if score.is_proven(value) { value = beta }
     if depth < s.tune().null_verify_depth.to_u64() { return value }
     let known = s.stack.before(ply, 0).tt_hit
     s.verifying = true
@@ -932,7 +959,7 @@ needs { std.sys.Clock, Control } {
             picker.best_left(mut s.moves[ply], mut s.scores[ply], i)
         }
         if checked {
-            if s.trust_order && best > -score.MATE_BOUND && m.is_quiet() { continue }
+            if s.trust_order && best > -score.PROVEN_BOUND && m.is_quiet() { continue }
         } else {
             if ply >= s.leaf + s.tune().free_captures.to_u64() && m.to() != s.last_move(ply).to() { continue }
             // Even winning the piece for nothing would not be enough.

@@ -371,7 +371,7 @@ priv fn mobility_score(b: board.Board, phase: i32) -> i32 {
 ///
 /// A higher raw score must never give a lower result, because `evaluate_within` adjusts bounds.
 /// If the 50-move clock is ever used here, stop it at 100: FENs may claim far more.
-pub fn adjust(raw: i32) -> i32 { std.num.clamp(raw, -score.MATE_BOUND, score.MATE_BOUND) }
+pub fn adjust(raw: i32) -> i32 { std.num.clamp(raw, -score.PROVEN_BOUND, score.PROVEN_BOUND) }
 
 /// Centipawns from the side to move's point of view: positive means it stands better. Never a
 /// mate score.
