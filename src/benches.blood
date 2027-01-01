@@ -62,3 +62,48 @@ priv fn bench_score(mut b: std.perf.Bencher, score: (board.Board) -> i32) -> u64
     while b.step() { acc = acc.wrapping_add((score(pos).black_box() + 100_000).to_u64()) }
     acc
 }
+
+// The output layer of a net of width 128, 64 different inputs per step: `sparse.blood`.
+
+pub fn bench_output_plain(mut b: std.perf.Bencher) -> u64 { bench_output(mut b, 50, false, { xs, ws => sparse.plain(xs, ws) }) }
+
+/// What the engine does. Its time does not depend on the inputs.
+pub fn bench_output_dense(mut b: std.perf.Bencher) -> u64 { bench_output(mut b, 50, false, { xs, ws => sparse.dense(xs, ws) }) }
+
+/// Half of the inputs are active.
+pub fn bench_output_registers_50(mut b: std.perf.Bencher) -> u64 {
+    bench_output(mut b, 50, false, { xs, ws => sparse.skip_registers(xs, ws) })
+}
+
+/// One in ten, anywhere.
+pub fn bench_output_registers_10(mut b: std.perf.Bencher) -> u64 {
+    bench_output(mut b, 10, false, { xs, ws => sparse.skip_registers(xs, ws) })
+}
+
+/// One in ten, in whole registers: the best case for skipping.
+pub fn bench_output_registers_10_blocks(mut b: std.perf.Bencher) -> u64 {
+    bench_output(mut b, 10, true, { xs, ws => sparse.skip_registers(xs, ws) })
+}
+
+pub fn bench_output_chunks_50(mut b: std.perf.Bencher) -> u64 {
+    bench_output(mut b, 50, false, { xs, ws => sparse.skip_chunks(xs, ws) })
+}
+
+pub fn bench_output_chunks_10(mut b: std.perf.Bencher) -> u64 {
+    bench_output(mut b, 10, false, { xs, ws => sparse.skip_chunks(xs, ws) })
+}
+
+pub fn bench_output_chunks_10_blocks(mut b: std.perf.Bencher) -> u64 {
+    bench_output(mut b, 10, true, { xs, ws => sparse.skip_chunks(xs, ws) })
+}
+
+priv fn bench_output(mut b: std.perf.Bencher, percent: u64, in_blocks: bool, sum: ([i16], [i16]) -> i64) -> u64 {
+    let rows: Vec<Vec<i16>> = Vec.with_capacity(64)
+    for i in 0..64u64 { rows.push(sparse.inputs(256, percent, in_blocks, i)) }
+    let ws = sparse.weights(256, 64)
+    let acc: u64 = 0
+    while b.step() {
+        for i in 0..64 { acc = acc.wrapping_add((sum(rows[i], ws).black_box() + 4_000_000_000).to_u64()) }
+    }
+    acc
+}
