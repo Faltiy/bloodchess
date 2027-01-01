@@ -64,7 +64,8 @@ test "corrections never pass their limit, and a new game forgets them" {
     let k = Keys.of(board.Board.startpos())
     let c = Corrections.new()
     let most = params.DEFAULT.correction_max
-    for (off, want) in [(30_000i32, most), (-30_000, -most)] {
+    // The last two are the largest and the smallest `i32`.
+    for (off, want) in [(30_000i32, most), (-30_000, -most), (2_147_483_647, most), (-2_147_483_648, -most)] {
         for _ in 0..200 { c.learn(Color.White, k, off, 127, params.DEFAULT) }
         assert c.at(Color.White, k, params.DEFAULT) == want
         for e in c.entries { assert e.to_i32() <= MAX_ENTRY && e.to_i32() >= -MAX_ENTRY }
