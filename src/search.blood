@@ -557,7 +557,7 @@ priv fn Searcher.elapsed_ms(s: Searcher) -> u64 needs { std.sys.Clock } {
 }
 
 /// Plays `m` from `ply`. To undo it, `Board.unmake_move` is enough.
-priv fn Searcher.make(mut s: Searcher, mut b: board.Board, ply: u64, m: Move) {
+priv fn make(mut s: Searcher, mut b: board.Board, ply: u64, m: Move) {
     s.stack.frames[stack.slot(ply)].played = m
     s.keys[ply + 1] = s.keys[ply].after(b, m)
     if s.tracker.is_on() { s.tracker.moving(b, m, ply + 1) }
@@ -758,7 +758,7 @@ needs { std.sys.Clock, Control } {
         }
         if stats.ENABLED && m.is_quiet() { s.stats.quiets_played += 1 }
         s.stack.frames[stack.slot(ply)].move_count += 1
-        s.make(mut b, ply, m)
+        make(mut s, mut b, ply, m)
         let gives_check = b.in_check(b.side)
         let first = best == -score.INF
         // With good ordering the first move is usually the best one, and to show that the others
@@ -1069,7 +1069,7 @@ needs { std.sys.Clock, Control } {
         // A capture that loses material is unlikely to beat stopping here.
         if !checked && !see.at_least(b, m, 0) { continue }
         if !checked && !movegen.is_legal(b, m) { continue }
-        s.make(mut b, ply, m)
+        make(mut s, mut b, ply, m)
         let value = -quiesce(mut s, shared, mut b, ply + 1, -beta, -low, .None)
         b.unmake_move(m)
         if s.stopped { return 0 }
