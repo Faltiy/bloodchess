@@ -1,0 +1,63 @@
+// Copyright (C) 2026 Faltiy
+// SPDX-License-Identifier: GPL-3.0-only
+
+namespace params
+
+test "each option changes its own number and nothing else" {
+    let seen: Vec<str> = []
+    for k in knobs() {
+        let usual = (k.get)(DEFAULT)
+        assert 0 <= k.min && k.min <= usual && usual <= k.max && k.min < k.max && k.step > 0
+        for v in [k.min, k.max] {
+            let p = (k.with)(DEFAULT, v)
+            assert (k.get)(p) == v
+            // All other numbers are as before.
+            assert (k.with)(p, usual) == DEFAULT
+            for other in knobs() {
+                if other.name != k.name { assert (other.get)(p) == (other.get)(DEFAULT) }
+            }
+        }
+        assert !seen.contains(k.name)
+        seen.push(k.name.clone())
+    }
+}
+
+test "values outside the range are moved into it, and unknown names are refused" {
+    let p = changed(DEFAULT, "rfpmargin", 90) ?? DEFAULT
+    assert p.rfp_margin == 90 && p != DEFAULT
+    let low = changed(p, "RfpMargin", 0) ?? DEFAULT
+    let high = changed(p, "RFPMARGIN", std.u64.MAX) ?? DEFAULT
+    assert low.rfp_margin == 20 && high.rfp_margin == 200
+    assert changed(DEFAULT, "rfp", 90).is_none()
+}
+
+test "options and table name every number" {
+    assert options().contains("option name RfpMargin type spin default 80 min 20 max 200\n")
+    assert table().contains("RfpMargin 80 20 200 12\n")
+    assert uci.banner().contains("RfpMargin") == ENABLED
+}
+
+priv fn nodes_with(p: TuneParams) -> u64 {
+    provide { std.sys.Clock.Fixed, search.Control.Quiet } {
+        let s = search.Searcher.new(1)
+        s.set_params(p)
+        let b = board.Board.startpos()
+        s.run(mut b, search.Limits { depth: 7, nodes: 300_000 }).nodes
+    }
+}
+
+test "a normal build ignores changed numbers, and a tuning build searches with them" {
+    let usual = nodes_with(DEFAULT)
+    let lowest = DEFAULT
+    let highest = DEFAULT
+    for k in knobs() {
+        lowest = (k.with)(lowest, k.min)
+        highest = (k.with)(highest, k.max)
+        // One at a time as well: the extremes must not stop the engine.
+        for v in [k.min, k.max] { assert (nodes_with((k.with)(DEFAULT, v)) == usual) || ENABLED }
+    }
+    assert (nodes_with(lowest) == usual) != ENABLED
+    assert (nodes_with(highest) == usual) != ENABLED
+    let p = TuneParams { time_moves: 20, ..DEFAULT }
+    assert uci.share_of_clock(p, 60_000, 0, 0, 0) == if ENABLED { (3000u64, 9000u64) } else { (2000u64, 6000u64) }
+}
