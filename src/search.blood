@@ -672,9 +672,15 @@ needs { std.sys.Clock, Control } {
     // A mate found after passing is not proven with a real move.
     if score.is_mate(value) { value = beta }
     if depth < VERIFIED_DEPTH { return value }
+    let known = s.stack.before(ply, 0).tt_hit
     s.verifying = true
     let confirmed = negamax(mut s, mut b, left, ply, beta - 1, beta, Node.All, false)
     s.verifying = false
+    // That searched this very position and left its own notes. If the cutoff does not hold, the
+    // moves are still to come, and the positions after them look back at this frame.
+    s.stack.enter(ply, false)
+    s.stack.frames[stack.slot(ply)].tt_hit = known
+    s.stack.frames[stack.slot(ply)].static_eval = static_eval
     if confirmed >= beta { value } else { confirmed }
 }
 
