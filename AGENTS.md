@@ -39,8 +39,11 @@ Club-level UCI chess engine written from scratch in **Blood** (`v0.0.27`).
 - After changing the math in `src/nnue.blood`, run `python scripts/net_check.py` on a trained net too (`docs/training.md`). It needs the built trainer, so CI does not run it.
 - Property tests use the built-in tape, `test "name" (seed: u64, mut t: std.Tape)`, which shrinks failures. `pkg/verify` is not a dependency.
 - Benchmarks are `pub fn bench_*(mut b: std.perf.Bencher) -> u64` in `src/benches.blood`, with no `needs`, `fails`, `requires` or type parameters. Run them with `blood bench`.
+- `blood run scripts/build_stats.blood -- stats.exe` builds an engine that prints search statistics after `bench` (section 4.8 of `docs/writeup.md`). Never use it in a match or a speed test.
 - `blood run --release scripts/depth.blood -- NEW.exe OLD.exe` shows how deep two builds get with 5,000 nodes. It must stay at a median of 7 for training data (`docs/training.md`), but deeper is not always stronger.
 - `blood run --release scripts/rating.blood -- ENGINE.exe --stockfish STOCKFISH.exe` estimates our rating and the nodes Stockfish needs to score 50% against us. Run it after a large change, on an idle machine, and log it in section 7.2 of `docs/writeup.md` (section 4.11).
+- `bloodchess.exe tactics ENGINE.exe suites/lichess.epd` counts solved tactical positions (section 4.13 of `docs/writeup.md`). Do not commit WAC or STS files: they have no clear license.
+- Section 4.18 of `docs/writeup.md` has the low-node, small-hash profile (`tactics --hash`, `match.py --hash`). Log it in section 7.5.
 - Every engine change is either non-functional (same `bench` number, show the speed) or functional (show a match; a large one needs a second, longer match). Section 4.10 of `docs/writeup.md` has the rules and commands to copy. Fill in `.github/pull_request_template.md` for the pull request, also when `gh pr create --body` skips it.
 - Build both engines of a comparison with the same flags, `--opt 3 --lto full`. `scripts/build_fast.blood` makes a faster engine to play with, not one to compare.
 - Measure a speedup that keeps the node count with `python scripts/speed.py NEW.exe OLD.exe` (section 4.9 of `docs/writeup.md`).
@@ -48,6 +51,7 @@ Club-level UCI chess engine written from scratch in **Blood** (`v0.0.27`).
 - Test a net with `python scripts/match.py ENGINE.exe --new-net NEW.net --old-net OLD.net --nodes 10000 --tc 8+0.08`, and follow and log it as `docs/training.md` says ("Accepting a net").
 
 - `bloodchess bench` must print the node count in `bench.txt`; the gate and CI check it. A refactor or speedup keeps the number. A change to the search or evaluation moves it: put the new number in `bench.txt` in the same commit. After merging `main` into such a branch, run `bench` again instead of picking a side.
+- `bloodchess hidden` prints the nodes needed to find each mate in `src/hidden.blood`, and a test fails if one exceeds its limit. Do not raise a limit to get a pruning change through: see section 4.15 of `docs/writeup.md`.
 
 ## Blood Version
 Stay on `v0.0.27`, even if `blood update --check` offers a newer one. Upgrade only when asked, in a pull request of its own, and follow section 5.2 of `docs/writeup.md`. On Windows, installing another version changes it for every worktree and session. `bench.txt` must not change.

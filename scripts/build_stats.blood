@@ -1,0 +1,83 @@
+// Copyright (C) 2026 Faltiy
+// SPDX-License-Identifier: GPL-3.0-only
+
+// Builds an engine that counts what its search does and prints a table after `bench`. Run it from
+// the top folder:
+//
+//     blood run scripts/build_stats.blood -- stats.exe
+//     ./stats.exe bench
+//
+// Blood has no build flags, so this copies the source to `target/stats`, turns on `ENABLED` in the
+// copy of `src/stats.blood`, tests the counts and builds there. The engine plays like a normal
+// build, only slower. Never use it in a match or a speed test.
+// Self-contained, because a script cannot use the package.
+namespace build_stats
+
+priv const WORK: str = "target/stats"
+priv const OFF: str = "pub const ENABLED: bool = false"
+priv const ON: str = "pub const ENABLED: bool = true"
+
+/// Runs `blood` in the copy and returns whether it succeeded. If not, says why.
+priv fn succeeds(args: [str]) -> bool needs { std.sys.Process, std.sys.Stdio } {
+    let cmd = std.sys.command("blood")
+    std.sys.in_dir(mut cmd, WORK)
+    for a in args { std.sys.arg(mut cmd, a) }
+    try {
+        let _ = std.sys.Process.run(cmd)?
+        true
+    } catch {
+        std.sys.Nonzero { output } => {
+            std.sys.Stdio.eprintln("${output.stdout}\n${output.stderr}\nbuild_stats: blood ${args[0]} failed")
+            false
+        }
+        std.sys.IoError { .. } => {
+            std.sys.Stdio.eprintln("build_stats: cannot run blood")
+            false
+        }
+    }
+}
+
+priv fn run(out: str) -> bool
+needs { std.sys.Process, std.sys.Stdio, std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    // A file that was deleted since would still be built.
+    if std.sys.Fs.exists(WORK)? { std.sys.Fs.remove_tree(WORK)? }
+    std.sys.Fs.make_dir_all("$WORK/src")?
+    let _ = std.sys.Fs.copy_file("package.blood", "$WORK/package.blood")?
+    for e in std.sys.Fs.list("src")? {
+        if e.name.ends_with(".blood") { let _ = std.sys.Fs.copy_file("src/${e.name}", "$WORK/src/${e.name}")? }
+    }
+    let source = std.sys.Fs.read_text("src/stats.blood")?
+    if !source.contains(OFF) {
+        std.sys.Stdio.eprintln("build_stats: src/stats.blood has no line `$OFF`")
+        return false
+    }
+    std.sys.Fs.write_atomic("$WORK/src/stats.blood", std.bytes.of_str(source.replace(OFF, ON)))?
+
+    std.sys.Stdio.eprintln("1 of 2: testing the counts")
+    if !succeeds(["test", "src/stats_tests.blood"]) { return false }
+    std.sys.Stdio.eprintln("2 of 2: building $out")
+    if !succeeds(["build", "main", "--opt", "3", "--lto", "full", "-o", "engine.exe"]) { return false }
+    let _ = std.sys.Fs.copy_file("$WORK/engine.exe", out)?
+    true
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let args = std.os.args()
+        if args.len() != 1 {
+            std.sys.Stdio.eprintln("usage: blood run scripts/build_stats.blood -- OUTPUT")
+            return 1
+        }
+        let done = run(args[0]) catch {
+            std.sys.IoError { path, .. } => {
+                std.sys.Stdio.eprintln("build_stats: cannot read or write $path")
+                return 1
+            }
+            std.Malformed { .. } => {
+                std.sys.Stdio.eprintln("build_stats: src/stats.blood is not valid text")
+                return 1
+            }
+        }
+        if done { 0 } else { 1 }
+    }
+}

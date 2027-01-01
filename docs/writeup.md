@@ -1,11 +1,11 @@
 # bloodchess — Project Writeup
 
-> **Status:** Milestone 2 — playable over UCI  
+> **Status:** Milestone 3 — playable over UCI, working on strength  
 > **Repository:** `Faltiy/bloodchess` (public)  
 > **Target Language:** [Blood](https://github.com/anomalyco/blood) (`v0.0.27`, pre-alpha)  
 > **Primary Target:** Native Windows `x86_64-pc-windows-msvc` (with WSL2 Linux as fallback)  
 > **License:** GPL-3.0-only  
-> **Last Updated:** 2026-12-30
+> **Last Updated:** 2026-12-31
 
 ---
 
@@ -86,19 +86,24 @@ flowchart LR
 | `src/stack.blood` | What the search remembers about each ply: move, killers, static value, check, counters | Empty frames on both sides, so looking back from the root needs no test and no bounds check |
 | `src/checks.blood` | Which quiet moves give check, told without making them | Tested against making every move |
 | `src/search.blood` | Iterative deepening, principal variation search with pruning and reductions, quiescence search | `needs { std.sys.Clock, Control }`, so tests can fake time and `stop` |
+| `src/hidden.blood` | The `hidden` command: short mates and zugzwangs that pruning can hide, and the nodes to find each | Same count on every run and machine |
 | `src/bench.blood` | The `bench` command: 24 fixed positions and the node count that `bench.txt` records | Same count on every run and machine |
+| `src/stats.blood` | Counts of what the search does, for a build made with `scripts/build_stats.blood` (section 4.8) | A `const` switch, off in normal builds |
 | `src/san.blood` | Moves in algebraic notation (`Nxf7+`), written strictly and read forgivingly | Not on a hot path; no UCI command uses it |
 | `src/epd.blood` | EPD test positions: `bm`, `am`, `id`, `ce`, and `c0` point lists | Parses text; reading the file is up to the caller |
 | `src/viriformat.blood` | Training games to bytes and back, in the format the bullet trainer reads | `std.bytes`, typed read errors |
-| `src/datagen.blood` | The `datagen` command: the engine plays itself and writes training games | A game depends only on seed, number, node limit and engine, so a killed run can continue |
+| `src/datagen.blood` | The `datagen` command: the engine plays itself and writes training games | A game depends only on seed, number, node limit, net and engine, so a killed run can continue |
 | `src/dataset.blood` | The `check-data` command: accepts or rejects a file of training games and reports what is in it | `needs { std.sys.Fs }`, tested on an in-memory file system |
 | `src/nnue.blood` | Neural nets: the `pack-net` command, the checks behind `EvalFile`, and the score of a position | `std.simd.i16x16`; tested to match the trainer's own code exactly |
+| `src/sparse.blood` | An experiment the engine does not use: skipping zeros in the output layer of a net (section 4.17) | `std.simd` against plain code, equal bit for bit |
 | `src/tracker.blood` | Follows the net's first layer from move to move during a search | One row per ply, allocated once; tested against a full rebuild |
 | `src/polyglot.blood`, `src/polyglot_keys.blood` | Polyglot opening books behind `BookFile`: the format's own position hash, lookup and choice of move | Binary search over the file's bytes, tested on an in-memory file system |
 | `src/uci.blood` | UCI commands, options, output and time per move | `needs { std.sys.Stdio, std.sys.Clock, std.sys.Fs }` |
 | `src/link.blood` | Reads stdin on a second task, so commands are heard during a search | `scope` / `fork`, `std.sync.Channel` |
 | `src/main.blood` | Entry point. `provide { std.sys.Host }` is allowed only in roots (`main` and tests) and is lazy | `pub fn main() -> u8` |
+| `src/tactics.blood` | The `tactics` command: counts the test positions that any UCI engine solves (section 4.13) | `needs { std.sys.Stdio, std.sys.Process, std.sys.Fs }`; starts the engine as a child process |
 | `scripts/build_fast.blood` | Builds the fastest engine, with profile-guided optimization | A `std`-only script |
+| `scripts/build_stats.blood` | Builds an engine that prints search statistics after `bench` | A `std`-only script |
 | `scripts/check_repo.blood` | Fails on new code that is not Blood and on missing license headers | A `std`-only script; reads the file list from stdin |
 | `scripts/check_commits.blood` | Fails on commits that credit Claude as author, committer or co-author | A `std`-only script; reads `git log` from stdin |
 | `trainer/` | Trains the nets with bullet, in Rust. Not part of the engine, see `docs/training.md` | — |
@@ -149,6 +154,7 @@ flowchart LR
 | Hidden heap allocations slowing down search | `@budget(max_heap_allocs: 0)` wrapper test around `perft` and `search` |
 | Brittle UCI parsing / clock timeout bugs | Effect-mocked unit tests using `provide { ... }` for fake `Stdio` and deterministic `Clock` |
 | Mates announced that are not there | `src/mate_tests.blood`: 40 positions whose mate distances a separate brute-force solver confirms. No announced mate may be shorter, and each reported line must end in mate |
+| Short mates and zugzwangs that pruning hides | `src/hidden_tests.blood`: 18 positions, each with a limit of nodes within which it must be solved (section 4.15) |
 | Scores outside the window clamped to it, `-INF` leaking out, or stored as the wrong kind | `src/search_tests.blood`: with pruning off, results for narrow windows are compared with the full-window value, and each table entry with the result it came from |
 | Performance regressions | `blood bench --save baseline` → `blood bench --compare baseline` + `blood profile --asm` |
 
@@ -160,7 +166,7 @@ Fruit beat much larger engines with a few well-tuned evaluation terms, so `eval.
 2. **Never touches the heap**, checked by the `@budget(max_heap_allocs: 0)` test in `eval_tests.blood`.
 3. **Is symmetric:** the test that compares positions with their mirror images passes, with a position that uses the term.
 4. **Wins its own match:** `scripts/match.py` accepts it against the build without it. Test one term at a time.
-5. **Has a row in `eval_trace.blood`**, which the `eval` command prints. A test compares that table with `evaluate` and fails when a term is missing.
+5. **Has a row in `eval_trace.blood`**, which the `eval` command prints. A test compares that table with `evaluate` and fails when a term is missing. The same goes for `eval_terms.blood`, which the tuner uses (`docs/training.md`).
 
 Add terms in this order, each measured before the next: tapered piece-square tables, mobility, basic pawn structure, then anything else. Mobility passed only once it was skipped where it cannot matter; counting it everywhere cost more than it gained (section 7.1).
 
@@ -185,11 +191,13 @@ python scripts/match.py new.exe old.exe --nodes 100000 --save games.jsonl   # ca
 ```
 
 - The match is a sequential probability ratio test: it stops when the result clearly fits "worth `--elo1`" (default 10) or "worth `--elo0`" (default 0), each with a 5% chance of error.
-- Openings are 8 random legal moves that the old build scores within a pawn of level, each played twice with the colors swapped. They come from a seed, so no opening file or license is needed.
+- The defaults are the standard protocol: `--elo0 0 --elo1 10 --alpha 0.05 --beta 0.05`, 16 MB of hash for each engine, one search thread, and no draw or win declared early by score. For the clock, use `--tc 8+0.08`. Section 4.10 says which changes need other limits.
+- Openings are 8 random legal moves that the old build scores within a pawn of level, each played twice with the colors swapped. They come from a seed, so no opening file or license is needed. `THIRD_PARTY_NOTICES.md` lists them as our own work.
 - `--nodes` does not notice a slower engine. For a change that costs speed, measure the CPU time per node of both builds and give the old one as many more nodes with `--old-nodes`, or use `--tc`.
 - With both `--nodes` and `--tc` it plays two matches, and the timed one decides. The rules for accepting a net are in `docs/training.md`, and nets are logged there instead of in section 7.1.
 - For a long match, add `--save FILE`. Ctrl+C, a crash or `--minutes` may then stop it, and the same command goes on with one test over all pairs. Another engine build, net, seed or limit is refused. The file holds the moves of every game, one pair per line.
 - Log every other result in section 7.1, rejected changes included, so that nobody tries them again blindly.
+- To play other engines instead of our own builds, use `scripts/rating.blood` (section 4.11). Together the two scripts are the pipeline that BC-057 asks for, without FastChess or CuteChess.
 
 ---
 
@@ -197,6 +205,9 @@ python scripts/match.py new.exe old.exe --nodes 100000 --save games.jsonl   # ca
 
 - **Bad moves:** `position ... moves` stops before the first move that is malformed or illegal, keeps the moves before it, ignores the rest, and says so in an `info string`. A bad FEN leaves the old position in place. The message goes to stdout because GUIs log `info string` but often discard stderr.
 - **One `stop` per search:** a search reads no further than the first `stop`, so a later one still ends the search it was meant for. Before, quick `go infinite` / `stop` pairs could leave the engine thinking forever.
+- **Commands during a search:** `isready` is answered at once. Everything else except `stop`, `ponderhit` and `quit` waits until the search has given its move, then is carried out in order. So a second `go` starts a second search, and a `setoption` never changes a running one. `stop` without a search does nothing.
+- **Threads:** always 1. The option is there because some GUIs and match runners always set it; any value is ignored.
+- **Chess960:** not supported, so `UCI_Chess960` is not offered, and setting it does nothing. A FEN with castling rights by file (`HAha`), or with rights for a king or rook that is not on its usual square, is refused with an `info string`. A castling move written as the king taking its own rook (`e1h1`) counts as illegal, so it is never played as something else.
 - **Hostile input:** `scripts/uci_fuzz.py` plays random scenarios with garbage, damaged FENs, impossible clocks, 1,000-ply games and broken pipes. It checks for crashes, silence over 2 seconds, illegal moves and wrong positions. Setting `Hash` to 1024 MB may take longer than that, because the table is cleared first.
 - **Shutting down:** `quit`, end of input, a closed stdout and Ctrl+C each end a running search in under 100 ms (`scripts/shutdown_test.py`). A closed stdout is noticed at the next write. Ctrl+C is left to the operating system: the engine has no files to save, so it needs no handler.
 - **Stopping mid-search:** the answer is always a legal move. It is the last whole depth's move, unless the unfinished depth has already shown another one to be better. From depth 3 on, a depth first looks only within 25 centipawns of the last score; if every move falls below that, nothing from that pass is played, because it says only that all moves are worse than hoped. Stopped before any move was judged, the engine plays the first legal one. `0000` is sent only if no legal move exists, or `searchmoves` allows none.
@@ -218,6 +229,20 @@ python scripts/match.py new.exe old.exe --nodes 100000 --save games.jsonl   # ca
 - **Different number:** the engine plays differently. Test it with a match (section 4.6) and update `bench.txt` in the same commit.
 
 Each position gets a new 16 MB table and new search state, whatever `Hash` is set to. The same count does not prove that nothing changed: a rare case may not come up in these positions. The time covers only the searches, not creating the tables. `bench` does not listen for `stop`.
+
+To see what the search spends its nodes on, build an engine with statistics:
+
+```powershell
+blood run scripts/build_stats.blood -- stats.exe
+./stats.exe bench
+```
+
+After the node count, it prints a table: how often the first move causes the cutoff, what the transposition table knows, the share of quiescence nodes, how many generated quiet moves are never played, and what null move pruning, late move reductions and each other kind of pruning or extension did. The node count is the same as in a normal build.
+
+- The switch is the constant `ENABLED` in `src/stats.blood`, because Blood has no build flags. The script turns it on in a copy of the source. In normal builds it is off, and the compiler leaves every count out.
+- **Counting something new:** add a field to `stats.Counts`, a line to `to_text`, and `if stats.ENABLED { s.stats.NAME += 1 }` where it happens. A new kind of pruning or extension should get a count.
+- There are no lines for ProbCut, singular extensions and multi-cut, because the search has none of them.
+- "Quiet moves not played" counts what a move generator that works in stages could save at most. Today all moves are generated at once.
 
 ### 4.9 Comparing Speed
 
@@ -307,6 +332,156 @@ It needs an idle machine and prints two numbers:
 
 Run it after each large change and log both in section 7.2. The lost games are saved as `position` commands that any UCI engine can load.
 
+### 4.12 Where the Evaluation Is Most Wrong
+
+A match says whether a change helps, not what the evaluation misunderstands. This compares the evaluation of quiet positions with our own, much deeper search (BC-162):
+
+```powershell
+./bloodchess.exe datagen report.vf --seed 162 --games 1500 --nodes 1000
+./bloodchess.exe eval-report report.vf
+```
+
+Searches stop at 50,000 nodes (`--nodes`) and start with an empty table, so the same engine, file and options always give the same report. It takes 2,000 positions (`--positions`) and 500 even trades (`--trades`), spread evenly over the file.
+
+- **Quiet** means not in check, no promotion, and no capture that wins at least half a pawn. Positions before move 9, and those the game's own search scored beyond 600 centipawns, are left out. Both scores are limited to 1,000.
+- **Error** is the average distance between the two scores, with a 95% margin that counts games, because positions of one game are alike. **Bias** is the average of evaluation minus search, seen from the side the evaluation prefers, or from the side with the exposed king or the exchange.
+- **Too few to judge** marks groups with fewer than 100 positions or 30 games. They are never listed among the worst.
+- **An exposed king** has at most one own pawn in the two ranks ahead of it, on its file or beside it, while the enemy has a queen. **An extra exchange** is a rook for a knight or bishop, with no other difference in pieces.
+- **Jumps** compare how far the evaluation and the search move across a capture and a recapture of equal worth. Output buckets (BC-154) must not make these worse.
+
+Use it to choose the next term. A smaller error is a hint, not a reason to accept a change: the search uses the same evaluation at its leaves, so both can be wrong together. Compare two engines only on the same file. Log the result in section 7.3.
+
+### 4.13 Tactical Suite
+
+```powershell
+./bloodchess.exe tactics ./bloodchess.exe suites/lichess.epd
+./bloodchess.exe tactics ./bloodchess.exe WAC.epd --movetime 1000
+```
+
+Counts the positions of an EPD file in which the engine plays a best move, and lists the others. The default is 100,000 nodes per move, which gives the same score on every run and machine; `--nodes`, `--depth` and `--movetime` change that. `--hash` sets the size of the table in megabytes. Each position is a new game. It runs any UCI engine, so old versions can be compared with new ones.
+
+- **`suites/lichess.epd`** has 300 hard puzzles from Lichess, which are free to use (CC0). Only the first move of the solution counts.
+- **"Win at Chess" (WAC) is not in the repository.** The positions come from a book by Fred Reinfeld, and we found no license for the usual file. For the Strategic Test Suite we found no terms from its authors, only an MIT license on someone else's copy. Anyone who has such a file can run it.
+- **A better score does not prove a stronger engine.** Use the suite to notice lost tactics, and a match (section 4.6) to accept a change.
+
+Log the score after a large change in section 7.4.
+
+### 4.14 Design Notes
+
+Ideas worked out on paper before any code:
+
+- [learning-file.md](learning-file.md): remembering positions from one game to the next, off by default (#114)
+- [dag-search.md](dag-search.md): sharing positions in an MCTS mode, with the 50-move rule and repetitions (#105)
+
+### 4.15 Mates That Pruning Can Hide
+
+```powershell
+bloodchess.exe hidden
+```
+
+Searches the 18 positions in `src/hidden.blood` and prints the nodes each needs. It takes about a second, the numbers are the same on every run of a build, and it exits with 1 if a position is not solved within its limit. `blood test` checks the same, so the gate and CI do too.
+
+- **What counts as solved:** the shortest mate, for the side that has it. Two positions are judged more loosely. In `8/8/3B4/KN4R1/4k1B1/1P6/8/8 w` a mate in 7 will do instead of 6. In `8/8/p1p5/1p5p/1P5p/8/PPP2K1p/4R1rk w` it is enough to find `e1f1` and not think it loses: it mates in 10, but the search still calls it a draw after 10 million nodes. With any one of razoring, late move and futility pruning, reverse futility pruning or null moves turned off, it finds that mate.
+- **The limits** are ten times the nodes needed on 2026-12-31, rounded, and at least 20,000. A change that only reorders moves shifts the numbers: for two earlier builds (`51f84ca`, `66d9f67`), each was between 0.5 and 1.5 times that day's. Mate distance pruning (#282) came later and left them the same or lower, so the limits were kept.
+- **The solutions are proven** by trying every move, without the search. A slow test does so up to mate in 4, and checks that the key is the only one and that the zugzwangs are real. The mates in 6 and 10 were proven once with a separate solver, which is too slow for a test. That every move but `e1f1` loses is only what a deep search without forward pruning says.
+- **If one is missed,** first find out which pruning hides it, by turning the methods off one at a time. Raise a limit only if the change wins its match and the mate is still found, and say so in the pull request.
+
+Faults made on purpose, before and after mate distance pruning (bench 210,069). It finds some mates so much sooner that the last two are no longer caught. They need at most 6 times the nodes on any position, so tighter limits would not safely catch them; other positions might:
+
+| Fault | Missed before | Missed now |
+|---|---|---|
+| Late move pruning drops checks too | 6 | 2 |
+| Passing is allowed with only king and pawns, and never confirmed | 5 | 4 |
+| Razoring does not look for quiet checks | 3 | 2 |
+| Root moves do not keep half their depth | 3 | 2 |
+| Pruning of moves that lose material drops checks too | 1 | 0 |
+| Quiescence search does not notice check | 1 | 0 |
+
+### 4.16 Memory Layout, Prefetching and SIMD
+
+Sizes and alignments in bytes, from `std.mem.size_of` and `align_of` on x86-64 Linux. `src/layout_tests.blood` checks them, except `Searcher`, which grows with every counter.
+
+| Struct | Size | Align | Notes |
+| --- | ---: | ---: | --- |
+| `Board` | 32,992 | 8 | 32,768 of it is the undo history: 1,024 entries |
+| `UndoInfo` | 32 | 8 | What other engines call `StateInfo`; two per 64-byte line |
+| `Move` | 2 | 2 | |
+| `MoveList` | 520 | 8 | 256 moves and a length |
+| `MoveScores` | 1,024 | 4 | 256 scores |
+| `stack.Frame` | 24 | 8 | One ply |
+| `stack.SearchStack` | 3,264 | 8 | 136 frames, inside `Searcher` |
+| `tt.Entry` | 16 | 8 | No `TTCluster`: a position has one slot, and four slots fill a line |
+| `tt.Table` | 32 | 8 | The entries are on the heap |
+| `ordering.Ordering` | 72 | 8 | Heap tables: counters 1,536, history 32,768, captures 18,432 |
+| `search.Searcher` | 3,920 | 8 | One per search |
+
+- **Padding:** Blood orders fields itself, so sorting them by hand saves nothing: `{ u8, u64, u8 }` takes 16 bytes, not the 24 of C.
+- **Alignment:** `@align(64)` works, also for the elements of a `Vec`. We do not use it.
+- **Stack frames** of the release build (`blood profile main --static --release`): `negamax` 344 and 376 bytes (it is compiled twice), `quiesce` 184 and 216, `make_move` 72, `unmake_move` 56, `movegen.legal` 104. None is a danger at 128 plies. The largest, `dataset.command` with 166,984, is not part of the search.
+- **Prefetching:** Blood 0.0.27 has no documented way. The guides and `std` do not mention it, and an app may not declare an `@intrinsic`. Declaring LLVM's `llvm.prefetch.p0` as an `extern service` does compile to one `prefetcht0`. But that is undocumented, needs `@repr(C)` on the entry, and puts the service in the `needs` of every caller up to `main`.
+- **SIMD:** `std.simd` has what a net needs in 256 bits: `i16x16` with `madd`, `u8x32` with `usdot`, `compress`, `select` and `bitmask`. The default target, `x86-64-v3`, turns them into AVX2. Older processors need a build with `BLOOD_CPU=generic`.
+
+Three changes were tried against the same engine (commit `5c60359`), all with the same `bench`. Speed by CPU cost from `scripts/speed.py`, 41 pairs at depth 11, on a busy Ryzen 5 3500 under WSL:
+
+| Change | Speed | 95% |
+| --- | ---: | --- |
+| None: a copy of the same engine | 0.989x | 0.957 to 1.022 |
+| Prefetch the entry at the end of `Searcher.make` | 1.003x | 0.961 to 1.024 |
+| `@align(64)` on `Board`, `MoveList` and `MoveScores` | 1.019x | 0.971 to 1.068 |
+| 16-bit scores in `UndoInfo` | 1.000x | 0.975 to 1.015 |
+
+None shows a gain beyond the noise, so the layout stays as it is. An effect of 1 or 2% could hide in these ranges. `bench` uses a 16 MB table; a prefetch may matter more with a larger one, which was not tried.
+
+### 4.17 Skipping Zeros in the Output Layer
+
+The output layer of a net multiplies `clamp(x, 0, 255)²` by a weight for each input `x` and adds it all up (`Net.output` in `src/nnue.blood`). Many inputs are 0. `src/sparse.blood` tests whether skipping them helps. The engine does not use it.
+
+Four functions give the same number, bit for bit: the tests compare them on random inputs, at the limits, and with `Net.output`. Time for one position with a net of width 128 (256 inputs), relative to `dense`:
+
+| Function | Active inputs | Time | Range |
+| --- | --- | ---: | --- |
+| `plain`: one at a time, no SIMD | 50% | 30.5x | 30.1 to 31.2 |
+| `dense`: 16 at a time, as the engine does | any | 1 (17.5 ns) | |
+| `skip_registers`: skips 16 zeros at once | 50% | 1.22x | 1.06 to 1.36 |
+| | 10% | 1.10x | 0.95 to 1.34 |
+| | 10%, side by side | 0.91x | 0.68 to 1.17 |
+| `skip_chunks`: skips 4 zeros at once, then one at a time | 50% | 27.9x | 25.9 to 31.9 |
+| | 10% | 10.9x | 9.5 to 11.2 |
+| | 10%, side by side | 3.67x | 3.27 to 3.72 |
+
+Below 1 is faster. These are the medians of 15 runs of `blood bench -k bench_output --samples 15 --min-ms 5`, each compared with `dense` in the same run, by the best sample of a run. The PC (Ryzen 5 3500, WSL) was busy.
+
+- **SIMD is 30.5 times as fast as `plain`.** Part of that is the overflow checks, which `plain` keeps and which stop the compiler from using SIMD there by itself.
+- **Skipping does not pay.** There is one output, so a skipped register saves only a few instructions, and the test costs about as much. Even the best case is not faster beyond the noise. So the engine keeps its kernel. Skipping could pay in a layer where each input feeds many outputs, which our nets do not have.
+- **Not measured:** how many inputs of a trained net are 0, and how they are spread.
+- **Assembly:** `blood profile main --release --fn sparse.dense --asm`, in a small program that calls it, shows AVX2: `vpmullw`, `vpmulhw` and `vpmaddwd` on `ymm` registers. With `BLOOD_CPU=generic` it uses only `xmm`. `plain` uses neither.
+- **Without AVX2:** all four agree with `BLOOD_CPU=generic`, and on one input in a `wasm32-wasip1` build.
+
+### 4.18 Low-Node Profile
+
+How well the engine plays with few nodes and little memory, as in a browser or on a phone (BC-116). Speed does not count: every limit is a number of nodes.
+
+| Profile | Nodes per move | `Hash` |
+|---|---|---|
+| Small | 10,000 | 1 MB |
+| Large | 50,000 | 4 MB |
+
+```powershell
+# Tactics: the same score on every run and machine
+./bloodchess.exe tactics ./bloodchess.exe suites/lichess.epd --nodes 10000 --hash 1
+./bloodchess.exe tactics ./bloodchess.exe suites/lichess.epd --nodes 50000 --hash 4
+
+# Self-play: 400 games against the reference build, commit 0aa64a2
+python scripts/match.py bloodchess.exe reference.exe --nodes 10000 --hash 1 --games 400 --seed 116 --alpha 1e-9 --beta 1e-9
+python scripts/match.py bloodchess.exe reference.exe --nodes 50000 --hash 4 --games 400 --seed 1160 --alpha 1e-9 --beta 1e-9
+```
+
+- **The reference** is always `0aa64a2` (BC-150), built with `--opt 3 --lto full`, so that later commits are measured against the same opponent. Both sides get the same nodes and the same table.
+- **All 400 games are played.** The tiny `--alpha` and `--beta` keep the test from stopping early, which would overstate the gain. The script then ends with `UNDECIDED`, which means nothing here: read the Elo and its margin.
+- **This is a measurement, not a test.** Two commits whose margins overlap may be equally strong. To accept a change, play it against the build without it, by the rules of section 4.10. Add the nodes and `--hash` of a profile to test it for that profile.
+
+Log both parts in section 7.5.
+
 ---
 
 ## 5. Development Environment & Toolchain
@@ -379,10 +554,10 @@ If a step fails and you cannot find or fix the cause, close the pull request, wr
 
 ## 6. Phased Roadmap
 
-See [`docs/issues.md`](issues.md) for the full 154-issue engineering backlog (`BC-001`–`BC-154`), including the overlap/consolidation audit matrix, Stockfish/Torch and top-engine specialty additions, missed-gap hardening items, dependencies, Blood `v0.0.27` pitfalls, acceptance criteria, and classic bug watchlist.
+See [`docs/issues.md`](issues.md) for the full engineering backlog, including the overlap/consolidation audit matrix, Stockfish/Torch and top-engine specialty additions, missed-gap hardening items, dependencies, Blood `v0.0.27` pitfalls, acceptance criteria, and classic bug watchlist.
 
-- [ ] **Milestone 0 — Setup & Skeleton**
-  - Rename `Faltiy/Chess_Engine` → `Faltiy/bloodchess` (private, MIT) — done.
+- [x] **Milestone 0 — Setup & Skeleton**
+  - Rename `Faltiy/Chess_Engine` → `Faltiy/bloodchess`.
   - Install Blood `v0.0.27` + LLVM/Clang/lld-link + MSVC Build Tools / Windows SDK.
   - Verify `blood --version`, `blood test`, `blood check`, `blood build`.
 - [x] **Milestone 1 — Board, FEN & Move Generator**
@@ -391,16 +566,17 @@ See [`docs/issues.md`](issues.md) for the full 154-issue engineering backlog (`B
   - Verify Zobrist consistency and zero heap allocations via `@budget`.
   - Record baseline `perft` NPS.
 - [ ] **Milestone 2 — Basic Playable Engine & UCI**
-  - `uci.blood` + `eval.blood` (material + PST) + basic Alpha-Beta + Quiescence search.
-  - Mocked UCI tests via Blood effects.
-  - Play first complete games inside a UCI GUI (e.g., CuteChess).
+  - [x] `uci.blood` + `eval.blood` (material + PST) + basic Alpha-Beta + Quiescence search.
+  - [x] Mocked UCI tests via Blood effects.
+  - [ ] Play first complete games inside a UCI GUI (e.g., CuteChess). Open: #39.
 - [ ] **Milestone 3 — Search & Strength Upgrades**
-  - Transposition Table (Zobrist-keyed, `mul_hi` indexing).
-  - Move ordering (TT move, MVV-LVA, killers, history heuristic).
-  - Iterative deepening, aspiration windows, PVS, Null Move Pruning, LMR, check extensions.
-  - Proper time management + `stop` handling.
-  - Tapered PeSTO-style evaluation.
-  - Measure changes via SPRT self-play / gauntlet against previous version.
+  - [x] Transposition Table (Zobrist-keyed, `mul_hi` indexing).
+  - [x] Move ordering (TT move, MVV-LVA, killers, history heuristic).
+  - [x] Iterative deepening, aspiration windows, PVS, Null Move Pruning, LMR, check extensions.
+  - [x] Time management + `stop` handling.
+  - [x] Tapered PeSTO-style evaluation.
+  - [x] Measure changes via SPRT self-play against the previous version.
+  - [ ] The other issues of this milestone that are still open on GitHub.
 - [ ] **Milestone 4 — Polish & Stretch Goals**
   - Document final architecture, Blood DX lessons, pre-alpha friction, and NPS benchmarks.
   - Stretch ideas: Lazy SMP (Blood structured concurrency), WASM build playable in browser, or native `pkg/ui` board viewer.
@@ -486,6 +662,13 @@ One row per tested change, rejected ones included. All matches use `scripts/matc
 | 2026-12-31 | Continuation history: quiet moves rated by what the last two moves were (BC-082) | `4d35c6e` with a first version of BC-125 | 10,000 nodes, 10,700 for the old build | 638 | 193 / 196 / 249 | -31 ± 22 | Rejected | Seed 82. Played before BC-144. |
 | 2026-12-31 | Correction history for pawns and for each side's pieces, at most 128 centipawns (BC-083) | `4d35c6e` with a first version of BC-125 | 10,000 nodes, 11,100 for the old build | 1,134 | 362 / 361 / 411 | -15 ± 16 | Rejected | Seed 83. Played before BC-144. |
 | 2026-12-31 | ProbCut: trying captures that reach well above beta with a shallow search first (BC-081) | The same build without it, with both of the changes above | 10,000 nodes, 10,500 for the old build | 2,518 | 856 / 779 / 883 | -4 ± 11 | Rejected | Seed 812. |
+| 2026-12-31 | Killers, countermoves and history again (BC-043), to show the one-command test (BC-057) | `2962c6d`, the commit before the merge `522032f` | 10,000 nodes each | 268 | 159 / 33 / 76 | +111 ± 40 | Accepted | Seed 57. A repeat of an old match with other openings, not a new change. Under Linux (WSL), one minute, other programs running. |
+| 2026-12-31 | Mate distance pruning: no search for mates longer than one already found (BC-176) | The same build without it (`4f961a2`) | 10,000 nodes each | 100 | 33 / 34 / 33 | 0 | Accepted | Seed 265, with `--elo0 -10 --elo1 0`, a test that nothing is lost. Every pair of games ended level, because the change hardly ever matters in a game, so the script stopped at once and its margin means nothing. To depth 14 on 39 positions of `src/mate_tests.blood` it needs 343,631 nodes instead of 411,190, with the same scores. |
+| 2026-12-31 | The same, with longer searches (BC-176) | The same build without it (`4f961a2`) | 40,000 nodes each | 100 | 28 / 45 / 27 | +3 ± 7 | Accepted | Seed 2650, with `--elo0 -10 --elo1 0`. All but one pair ended level here too. |
+| 2026-12-31 | From 50-move clock 80 on, each clock has its own table entries, and their scores are used (BC-175) | The same build without it (`4f961a2`) | 10,000 nodes each | 100 | 35 / 30 / 35 | 0 | Accepted | Seed 264, with `--elo0 -10 --elo1 0`, a test that nothing is lost. Every pair of games ended level, because such clocks are rare, so the script stopped at once and its margin means nothing. Nodes to depth 12 at clock 90: 153,747 instead of 11,014,243 with king and rook against king, 53,169 instead of 4,888,617 with bishop and knight. `bench 13` needs 1,304,653 instead of 16,767,084. After merging `main` (`3bf2b4f`), `bench` goes from 210,069 to 202,166. CPU time per node, 20 alternating runs on 4 positions to depth 18 where both builds search the same 1,270,770 nodes: 0.997 times (median, 95% 0.988 to 1.008), other programs running. |
+| 2026-12-31 | The same, with longer searches (BC-175) | The same build without it (`4f961a2`) | 40,000 nodes each | 120 | 42 / 36 / 42 | 0 ± 8 | Accepted | Seed 2640, with `--elo0 -10 --elo1 0`. |
+| 2027-01-01 | Endgame knowledge as one change: an exact table for king and pawn against king, also as a draw in the search, half the score with bishops on opposite colors and no other pieces, 4 or 14 64ths or nothing for an advantage without pawns of at most a minor piece, and a push to the right corner with bishop and knight (BC-088) | main (`4f961a2`) | 10,000 nodes, 10,400 for the old build | 1,822 | 599 / 583 / 640 | -8 ± 13 | Rejected at 10,000 nodes | Seed 881. About 1.04 times the CPU time per node (median of 16 alternating runs from 0.75 to 1.22, other programs running). The parts were not tested alone, so this does not say which one costs something. The table itself is right: it equals a second solution by playing every legal move, for every position and both colors. The code is on branch `bc-088-endgames`. |
+| 2027-01-01 | The score multiplied by a factor that falls with the material left, from 1 with all pieces and pawns to 0.8 with bare kings (BC-158) | main (`4f961a2`) | 10,000 nodes, 10,200 for the old build | 1,148 | 360 / 378 / 410 | -15 ± 16 | Rejected at 10,000 nodes | Seed 1581. About 1.02 times the CPU time per node (median of 24 alternating runs from 0.87 to 1.73, other programs running). One range was tried, without tuning. Such a factor makes an advantage worth less after a trade, so the side ahead avoids trades, the opposite of what BC-158 expects. The code is on branch `bc-158-material-scale`. |
 | 2027-01-01 | A control for BC-172: late move reductions (BC-051) as they are | The same build without them (`4f961a2`, `less` always 0) | 10,000 nodes each | 1,000 | 446 / 270 / 284 | +57 ± 18 | Control | Seed 172, chosen before the first game. Played to a fixed length without an early stop, which would overstate the gain. A node costs the same CPU time (median of 10 alternating runs 1.00, from 0.97 to 1.02, other programs running). |
 | 2027-01-01 | The same control, with longer searches (BC-172) | The same build without them (`4f961a2`) | 100,000 nodes each | 1,000 | 493 / 298 / 209 | +101 ± 18 | Control | Seed 172, fixed length. The gain is 44 ± 25 larger than at 10,000 nodes, so a short match can hide much of what a depth-based idea is worth. |
 
@@ -496,3 +679,70 @@ One row per run of `scripts/rating.blood` (section 4.11). Margins are 95%, and d
 | Date | Commit | Opponents | Clock, machine | Rated games | Rating | Stockfish nodes for 50% against our 100,000 | Notes |
 |---|---|---|---|---|---|---|---|
 | 2027-01-01 | `2f27faf` | Stockfish 17.1, `UCI_Elo` 2200, 2400, 2600 and 2800 | 2+0.02, Xeon at 2.30 GHz, cloud machine, 3 games at once | 400 | 2647 ± 79 | 1,448 (1,206 to 1,738), 69 times fewer, 200 games | Seed 1. By level, + = −: 88 / 4 / 8, 77 / 4 / 19, 63 / 10 / 27 and 16 / 13 / 71. Alone they would mean 2582, 2630, 2731 and 2585. No losses on time. No other engines with CCRL ratings were played. |
+
+### 7.3 Evaluation Error Log
+
+From `eval-report` (section 4.12), in centipawns. "±" is the 95% margin of the error.
+
+**Baseline, 2026-12-31** (BC-162): `bench` 210,088, the file from the command in section 4.12 (SHA-256 `91d46c47…c59f6`), 50,000 nodes per position, median depth 13. 2,000 of 96,547 quiet positions and 500 of 5,146 even trades.
+
+| Group | Positions | Games | Error | Bias |
+|---|---|---|---|---|
+| All | 2,000 | 1,301 | 63.5 ± 3.9 | -18.3 |
+| Phase 17 to 24, middlegame | 676 | 659 | 53.4 ± 5.3 | 4.1 |
+| Phase 8 to 16 | 510 | 487 | 67.0 ± 8.3 | -19.9 |
+| Phase 0 to 7, endgame | 814 | 585 | 69.8 ± 6.8 | -35.9 |
+| 25 to 32 pieces and pawns | 539 | 527 | 47.0 ± 4.6 | 4.5 |
+| 17 to 24 | 496 | 486 | 65.1 ± 8.5 | -11.7 |
+| **9 to 16 (third worst)** | 532 | 499 | 71.2 ± 7.8 | -32.0 |
+| **Up to 8 (second worst)** | 433 | 319 | 72.9 ± 10.4 | -37.5 |
+| Opposite-colored bishops alone | 50 | 26 | 32.3 ± 8.7, too few to judge | 3.2 |
+| Opposite-colored bishops and more | 116 | 102 | 66.8 ± 19.4 | -19.8 |
+| 0 or 1 blocked pawn pairs | 1,651 | 1,131 | 64.4 ± 4.4 | -18.6 |
+| 2 or 3 blocked pawn pairs | 311 | 273 | 59.4 ± 8.4 | -15.7 |
+| 4 or more blocked pawn pairs | 38 | 29 | 60.6 ± 35.1, too few to judge | -28.4 |
+| One king exposed | 388 | 372 | 63.9 ± 10.4 | 5.5 |
+| **Both kings exposed (worst)** | 161 | 154 | 85.4 ± 17.9 | 13.5 |
+| Extra exchange | 220 | 180 | 68.2 ± 11.1 | -27.1 |
+
+The margins of the three worst groups overlap with each other and with several others, so their order is not certain. In endgames the evaluation is too careful: the search gives the better side about 36 centipawns more. It also undervalues an extra exchange, by about 27.
+
+| Even trade | Trades | Evaluation moves | Search moves | Error | Bias |
+|---|---|---|---|---|---|
+| All | 500 | 23.8 | 26.4 | 37.2 ± 3.8 | 6.6 |
+| Pawns | 156 | 21.9 | 23.2 | 30.6 ± 5.0 | -6.0 |
+| Knights and bishops | 216 | 24.1 | 25.9 | 37.6 ± 5.3 | 10.1 |
+| Rooks | 72 | 22.7 | 22.5 | 36.1 ± 11.8, too few to judge | 14.0 |
+| Queens | 56 | 29.6 | 42.6 | 55.8 ± 16.5, too few to judge | 18.5 |
+
+### 7.4 Tactical Log
+
+Solved positions with 100,000 nodes each (section 4.13).
+
+| Date | Commit | `suites/lichess.epd` | WAC | Notes |
+|---|---|---|---|---|
+| 2026-12-31 | `4f961a2` | 264 of 300 | 252 of 300 | The baseline. WAC is `tests/wacnew.epd` of Arasan, with corrected solutions, SHA-256 `9bfb7b42...` |
+
+### 7.5 Low-Node Log
+
+The profiles of section 4.18. Elo is against the reference build `0aa64a2`, with a 95% margin.
+
+| Date | Commit | Profile | `suites/lichess.epd` | WAC | Games | + = − | Elo | Notes |
+|---|---|---|---|---|---|---|---|---|
+| 2027-01-01 | `0aa64a2` | 10,000 nodes, 1 MB | 228 of 300 | 227 of 300 | — | — | — | The reference. |
+| 2027-01-01 | `0aa64a2` | 50,000 nodes, 4 MB | 256 of 300 | 258 of 300 | — | — | — | The reference. |
+| 2027-01-01 | `e7e348a` | 10,000 nodes, 1 MB | 230 of 300 | 202 of 300 | 400 | 210 / 96 / 94 | +104 ± 31 | Seed 116. |
+| 2027-01-01 | `e7e348a` | 50,000 nodes, 4 MB | 255 of 300 | 238 of 300 | 400 | 186 / 129 / 85 | +90 ± 29 | Seed 1160. |
+
+WAC is the file of section 7.4. With both profiles, `e7e348a` solves about 20 fewer of its positions than the older reference, but about as many of the Lichess ones. Which change lost them was not looked into.
+
+The size of the table hardly matters for the suites, where each position is a new game. `e7e348a` solves:
+
+| Nodes | Suite | 1 MB | 2 MB | 4 MB | 16 MB |
+|---|---|---|---|---|---|
+| 10,000 | Lichess | 230 | 229 | 229 | 229 |
+| 10,000 | WAC | 202 | 203 | 203 | 203 |
+| 50,000 | Lichess | 257 | 257 | 255 | 256 |
+| 50,000 | WAC | 238 | 240 | 238 | 239 |
+
+In a game the table also keeps what earlier moves found, so this does not show that a small table costs no strength there.

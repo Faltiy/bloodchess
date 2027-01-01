@@ -1,0 +1,120 @@
+// Copyright (C) 2026 Faltiy
+// SPDX-License-Identifier: GPL-3.0-only
+
+// The `hidden` command: short mates and zugzwangs that pruning can hide, and the nodes the search
+// needs to find each. Every position has a limit, and one that is not solved within it fails the
+// command and a test, so that a pruning change cannot lose such a mate unnoticed.
+//
+// `mate_tests.blood` checks the opposite: that no mate is announced that is not there. It also
+// proves the mates below by trying every move.
+
+namespace hidden
+
+pub struct Position {
+    pub fen: str
+    /// The shortest forced mate as in UCI: negative if the side to move is the one mated.
+    pub mate: i32
+    /// The only move that mates this fast, or empty if the side to move is mated or has several.
+    pub key: str = ""
+    /// Whether the side that gets mated could hold out longer if it did not have to move: now, or
+    /// after the key. Passing (`search.pass`) hides such mates.
+    pub zugzwang: bool = false
+    /// How many moves longer than the shortest a mate may be and still count.
+    pub slack: i32 = 0
+    /// The mate itself is out of reach, so finding the key counts, with a score of at least a draw.
+    pub by_key: bool = false
+    /// Ten times the nodes needed when the position was added, but at least `LEAST_LIMIT`. See
+    /// section 4.15 of `docs/writeup.md`.
+    pub limit: u64
+}
+
+pub const LEAST_LIMIT: u64 = 20_000
+
+pub const POSITIONS: [Position; 18] = [
+    // From Stockfish's pull request 7442 and the issue that asked for this set (#209).
+    Position { fen: "8/7p/7R/3p1N2/3P2pN/4p1P1/3pPppk/3Kbr2 b - - 0 1", mate: -2, limit: 190_000 }
+    Position { fen: "6R1/7p/5K2/7p/7k/7p/7P/8 b - - 1 1", mate: -4, zugzwang: true, limit: 930_000 }
+    // Seven moves mate in 6. The search first finds a mate in 7.
+    Position { fen: "8/8/3B4/KN4R1/4k1B1/1P6/8/8 w - - 0 1", mate: 6, slack: 1, limit: 6_000_000 }
+    // Only the key wins. Every other move loses, and even the key looks like a draw to the search.
+    Position { fen: "8/8/p1p5/1p5p/1P5p/8/PPP2K1p/4R1rk w - - 0 1", mate: 10, key: "e1f1", by_key: true, limit: 3_600_000 }
+    // By Paul Morphy. Our first late move pruning dropped the mating check.
+    Position { fen: "kbK5/pp6/1P6/8/8/8/8/R7 w - - 0 1", mate: 2, key: "a1a6", limit: 20_000 }
+    // Found among random positions: the key is the only one and gives no check.
+    Position { fen: "7k/6p1/5pK1/5N2/3B4/8/6P1/8 w - - 0 1", mate: 2, key: "f5e7", zugzwang: true, limit: 29_000 }
+    Position { fen: "2k5/1p6/1p2P3/1B6/4K3/8/7B/8 w - - 0 1", mate: 3, key: "h2d6", zugzwang: true, limit: 20_000 }
+    Position { fen: "2k5/4p1P1/2B5/8/8/5K1p/8/4B3 w - - 0 1", mate: 3, key: "e1a5", limit: 190_000 }
+    Position { fen: "1k6/5P2/8/2K5/8/p1p4B/2N5/8 w - - 0 1", mate: 2, key: "c5b6", limit: 35_000 }
+    Position { fen: "k7/2K1RB2/8/2p5/1p6/3P2r1/8/8 w - - 0 1", mate: 3, key: "c7b6", limit: 24_000 }
+    Position { fen: "6k1/8/4K3/7R/5p1N/6p1/8/8 w - - 0 1", mate: 3, key: "e6f6", limit: 280_000 }
+    Position { fen: "8/k1K5/2B2B2/8/3pp3/5P2/8/8 w - - 0 1", mate: 2, key: "c6b7", limit: 210_000 }
+    Position { fen: "k1KB4/8/8/7P/3p2B1/8/4p3/8 w - - 0 1", mate: 3, key: "d8b6", limit: 120_000 }
+    Position { fen: "k7/3K4/rp1Q4/8/8/2N5/2n5/8 w - - 0 1", mate: 2, key: "d7c8", limit: 27_000 }
+    Position { fen: "4K2k/6pp/8/8/1R6/1n6/P5N1/8 w - - 0 1", mate: 3, key: "e8f7", limit: 370_000 }
+    Position { fen: "4K2k/8/3RNp2/4p3/8/8/8/8 w - - 0 1", mate: 3, key: "e8f7", limit: 130_000 }
+    Position { fen: "k7/3p1P2/8/B1K5/8/5p2/8/5B2 w - - 0 1", mate: 2, key: "c5b6", limit: 20_000 }
+    Position { fen: "1k6/2N2P2/8/8/1p6/3p1B2/8/6K1 w - - 0 1", mate: 3, key: "c7b5", limit: 380_000 }
+]
+
+/// The nodes after which the key was found, or 0.
+priv shareable service Seen { fn nodes() -> u64; }
+
+/// Stops once a finished depth finds `key` to be at least a draw.
+priv layer Awaiting(key: str): search.Control, Seen {
+    let seen: std.sync.Shared<std.sync.Mutex<u64>> = std.sync.Shared.new_mutex<u64>(0)
+    fn stop_requested() -> bool { std.sync.Shared.with_mutex(seen) { mut n => n > 0 } }
+    fn report(p: search.Progress, line: [Move]) {
+        if p.bound != tt.Bound.Exact || p.score < score.DRAW || line[0].to_uci() != key { return }
+        std.sync.Shared.with_mutex(seen) { mut n => if n == 0 { n = p.nodes } }
+    }
+    fn nodes() -> u64 { std.sync.Shared.with_mutex(seen) { mut n => n } }
+}
+
+/// The nodes searched until the mate or key was found, or `None` if that took `limit` nodes or more. A
+/// new `Searcher` each time, so the number depends on nothing but the build.
+pub fn nodes_to_solve(p: Position) -> Option<u64> needs { std.sys.Clock } fails { board.FenError } {
+    let b = board.Board.from_fen(p.fen)?
+    let s = search.Searcher.new(HASH_MB)
+    if p.by_key {
+        provide { Awaiting(p.key.clone()) } {
+            let _ = s.run(mut b, search.Limits { nodes: p.limit, stop_at_mate: false })
+            return if Seen.nodes() > 0 { .Some(Seen.nodes()) } else { .None }
+        }
+    }
+    let longest = std.num.max(p.mate, -p.mate) + p.slack
+    // With `stop_at_mate`, a mate that is too long would end the search. `mate` only stops for the
+    // side that wins, so the other needs it.
+    let limits = search.Limits { nodes: p.limit, mate: longest.to_u64(), stop_at_mate: p.mate < 0 }
+    let found = provide { search.Control.Quiet } { s.run(mut b, limits) }
+    if found.nodes >= p.limit || !score.is_mate(found.score) { return .None }
+    let n = score.mate_in(found.score)
+    if (n > 0) == (p.mate > 0) && std.num.max(n, -n) <= longest { .Some(found.nodes) } else { .None }
+}
+
+/// Fixed, so that the `Hash` option cannot change the numbers.
+priv const HASH_MB: u64 = 16
+
+/// One line per position, and how many were not solved.
+pub fn report(positions: [Position]) -> (str, u64) needs { std.sys.Clock } fails { board.FenError } {
+    let out = "   Nodes    Limit  Mate  Position\n"
+    let missed: u64 = 0
+    for p in positions {
+        let nodes = match nodes_to_solve(p)? {
+            .Some(n) => "$n"
+            .None => {
+                missed += 1
+                "MISSED"
+            }
+        }
+        out.push("${right(nodes, 8)} ${right("${p.limit}", 8)} ${right("${p.mate}", 5)}  ${p.fen}\n")
+    }
+    out.push("Solved ${positions.len() - missed} of ${positions.len()}\n")
+    (out, missed)
+}
+
+priv fn right(text: str, width: u64) -> str {
+    let out = ""
+    for _ in text.len()..std.num.max(width, text.len()) { out.push(" ") }
+    out.push(text)
+    out
+}

@@ -11,6 +11,71 @@ priv fn run(path: str, seed: u64, games: u64) -> u8 needs { Desk } {
     command([path.clone(), "--seed", "$seed", "--games", "$games", "--nodes", "100"])
 }
 
+/// The same with the net in `net`.
+priv fn run_net(path: str, games: u64, net: str) -> u8 needs { Desk } {
+    command([path.clone(), "--seed", "3", "--games", "$games", "--nodes", "100", "--net", net.clone()])
+}
+
+/// Saves `net` as the `pack-net` command would.
+priv fn save_net(path: str, net: nnue.Net) needs { std.sys.Fs } fails { nnue.NetError, std.sys.IoError } {
+    let raw = std.bytes.Bytes.new()
+    for w in net.weights { raw.push_u16_le((w.to_i32() & 0xFFFF).to_u16()) }
+    let used = raw.len()
+    while raw.len() % 64 != 0 { raw.push_byte("bullet".byte((raw.len() - used) % 6)) }
+    std.sys.Fs.write(path, nnue.pack(raw.view_of())?.view_of().to_vec())?
+}
+
+test "a net plays the same games each time, also after a stop, and they pass the check" {
+    provide { Desk } {
+        save_net("a.net", nnue.test_net())?
+        assert run_net("whole.vf", 3, "a.net") == 0
+        let whole = std.sys.Fs.read("whole.vf")?
+        let r = dataset.inspect(whole)
+        assert r.fault.is_none() && r.games == 3
+        assert run_net("one.vf", 1, "a.net") == 0
+        let first = std.sys.Fs.read("one.vf")?.len()
+        for kept in [0u64, 40, first, first + 35, whole.len() - 1, whole.len()] {
+            std.sys.Fs.write("part.vf", whole.slice(0, kept))?
+            assert run_net("part.vf", 3, "a.net") == 0
+            assert std.slice.eq(std.sys.Fs.read("part.vf")?, whole)
+        }
+        let digest = std.enc.hex_str(std.crypto.sha256(std.sys.Fs.read("a.net")?))
+        assert std.sys.Stdio.Capture.stderr_text()?.starts_with("Playing with the net a.net, SHA-256 $digest.")
+    }
+}
+
+test "a file made with another net or with none is left alone" {
+    provide { Desk } {
+        save_net("a.net", nnue.test_net())?
+        let other = nnue.test_net()
+        for i in 0..other.weights.len() { other.weights[i] = -other.weights[i] }
+        save_net("b.net", other)?
+        assert run_net("a.vf", 1, "a.net") == 0 && run("none.vf", 3, 1) == 0
+        let made = std.sys.Fs.read("a.vf")?
+        let plain = std.sys.Fs.read("none.vf")?
+        assert run_net("a.vf", 2, "b.net") == 2 && run("a.vf", 3, 2) == 2 && run_net("none.vf", 2, "a.net") == 2
+        assert std.slice.eq(std.sys.Fs.read("a.vf")?, made) && std.slice.eq(std.sys.Fs.read("none.vf")?, plain)
+        assert std.sys.Stdio.Capture.stderr_text()?.contains("was not made with this seed, node limit, net")
+    }
+}
+
+test "a net that does not load plays no games" {
+    provide { Desk } {
+        save_net("good.net", nnue.test_net())?
+        let bytes = std.sys.Fs.read("good.net")?
+        std.sys.Fs.write("cut.net", bytes.slice(0, 1000))?
+        bytes[5000] = bytes[5000] ^ 1
+        std.sys.Fs.write("damaged.net", bytes)?
+        for net in ["missing.net", "cut.net", "damaged.net", ""] {
+            assert run_net("new.vf", 1, net) == 2 && !std.sys.Fs.exists("new.vf")?
+            assert std.sys.Stdio.Capture.stderr_text()?.contains("the net $net cannot be used: ")
+        }
+        // A file that is there already stays as it is, even one with half a game.
+        std.sys.write_text("old.vf", "half")?
+        assert run_net("old.vf", 1, "damaged.net") == 2 && std.sys.Fs.read_text("old.vf")? == "half"
+    }
+}
+
 test "games pass the check that training data must pass" {
     provide { Desk } {
         assert run("a.vf", 1, 12) == 0
@@ -86,13 +151,47 @@ test "openings are 8 to 12 moves without a history, and leave a game to play" {
     for n in 0..13 { assert (seen[n] > 0) == (n >= 8) }
 }
 
+test "the manifest describes the finished file, and a later run keeps its commit" {
+    let sha = "0123456789abcdef0123456789abcdef01234567"
+    provide { Desk } {
+        save_net("a.net", nnue.test_net())?
+        assert command(["m.vf", "--seed", "3", "--nodes", "100", "--net", "a.net", "--games", "1", "--commit", sha.clone()]) == 0
+        assert run_net("m.vf", 2, "a.net") == 0
+        let m = std.json.decode<Manifest>(std.sys.Fs.read_text("m.vf.manifest.json")?)?
+        assert m.complete && m.games == Option.Some(2) && m.seed == 3 && m.nodes_per_move == 100
+        assert m.engine_commit == Option.Some(sha)
+        assert m.sha256 == Option.Some(std.enc.hex_str(std.crypto.sha256(std.sys.Fs.read("m.vf")?)))
+        assert m.evaluation == "net"
+        assert m.net_sha256 == Option.Some(std.enc.hex_str(std.crypto.sha256(std.sys.Fs.read("a.net")?)))
+        assert m.positions_to_skip.len() == 5
+    }
+}
+
+test "a manifest names the file without its folders" {
+    assert file_name("m.vf") == "m.vf" && file_name("/home/me/m.vf") == "m.vf"
+    assert file_name("C:\\Users\\me/data\\m.vf") == "m.vf"
+}
+
+test "without a commit the manifest says null, and a refused run leaves the manifest alone" {
+    provide { Desk } {
+        assert run("m.vf", 3, 1) == 0
+        let text = std.sys.Fs.read_text("m.vf.manifest.json")?
+        assert text.contains("\"engine_commit\": null") && text.contains("\"evaluation\": \"classical\"")
+        assert run("m.vf", 4, 2) == 2
+        assert std.sys.Fs.read_text("m.vf.manifest.json")? == text
+    }
+}
+
 test "arguments" {
     let .Some(o) = parse(["--games", "5", "x.vf", "--seed", "3"]) else { fail std.NotFound {} }
-    assert o.path == "x.vf" && o.seed == 3 && o.games == 5 && o.nodes == DEFAULT_NODES
+    assert o.path == "x.vf" && o.seed == 3 && o.games == 5 && o.nodes == DEFAULT_NODES && o.net.is_none()
+    let .Some(n) = parse(["--net", "My Nets/1.net", "x.vf", "--games", "5", "--seed", "3"]) else { fail std.NotFound {} }
+    assert n.net == Option.Some("My Nets/1.net") && n.path == "x.vf"
     for bad in [
         "", "x.vf", "x.vf --seed 1", "x.vf --games 1", "--seed 1 --games 1", "x.vf y.vf --seed 1 --games 1"
         "x.vf --seed 1 --games", "x.vf --seed 1 --games -1", "x.vf --seed 1 --games 1 --node 500"
-        "x.vf --seed 1 --games 1 --nodes 99"
+        "x.vf --seed 1 --games 1 --nodes 99", "x.vf --seed 1 --games 1 --net"
+        "x.vf --seed 1 --games 1 --commit", "x.vf --seed 1 --games 1 --commit 1f6a04b"
     ] {
         assert parse(bad.split(" ").filter { w => !w.is_empty() }).is_none()
     }
