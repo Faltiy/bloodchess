@@ -47,6 +47,7 @@ These are our own work, although such things are often copied:
 - **Zobrist keys** in `src/zobrist.blood`: computed from our own seed with SplitMix64, a published algorithm.
 - **Viriformat** in `src/viriformat.blood`: our own code for a [published file format](https://github.com/cosmobobak/viriformat).
 - **Training data:** only games the engine plays against itself (#101). No outside games, scores or weights.
+- **Test openings:** `scripts/match.py` and `scripts/rating.blood` make them from a seed, as 8 random legal moves that an engine scores as roughly level. No opening suite is used.
 
 ## Programs we use but do not include
 
