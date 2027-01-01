@@ -105,7 +105,7 @@ Commit `7dac46b` of `main`. The project is still changing, and this is not a rel
 | `src/movegen.blood` | Pseudo-legal & legal move generation, also in two halves (captures and queen promotions, and the rest), tests for remembered moves, UCI move parsing, `perft` | Fixed stack buffers (zero heap alloc) |
 | `src/rules.blood` | Mate, stalemate and the draw rules | Exhaustive `match` |
 | `src/score.blood` | Score limits, mate distances, UCI score text | Overflow checks stay on |
-| `src/tt.blood` | Transposition table: 16-byte entries, one per slot, any size from 1 to 1024 MB | `std.u64.mul_hi` indexing (no `%`) |
+| `src/tt.blood` | Transposition table: 16 bytes per slot, one result in each, any size from 1 to 1024 MB. Threads can share it without locks (section 4.29) | `std.u64.mul_hi` indexing (no `%`), `std.sync.Atomic<u64>` |
 | `src/eval.blood` | Material, piece-square bonuses, mobility, passed and isolated pawns, rook files and king distance to passed pawns, tapered from middlegame to endgame | Pure `Copy` arithmetic |
 | `src/evals.blood` | A small table of evaluations of recent positions, classical or by a net | Tested to match `evaluate`, and a net search without it, exactly |
 | `src/eval_trace.blood` | The `eval` command: every evaluation term as a table, for both sides | Never called by the search; tested to match `evaluate` exactly |
@@ -461,8 +461,8 @@ Sizes and alignments in bytes, from `std.mem.size_of` and `align_of` on x86-64 L
 | `MoveScores` | 1,024 | 4 | 256 scores |
 | `stack.Frame` | 24 | 8 | One ply |
 | `stack.SearchStack` | 3,264 | 8 | 136 frames, inside `Searcher` |
-| `tt.Entry` | 16 | 8 | No `TTCluster`: a position has one slot, and four slots fill a line |
-| `tt.Table` | 32 | 8 | The entries are on the heap |
+| A slot of `tt.Table` | 16 | 8 | Two `Atomic<u64>` (section 4.29). No `TTCluster`: a position has one slot, and four slots fill a line |
+| `tt.Table` | 32 | 8 | The slots are on the heap |
 | `ordering.Ordering` | 536 | 8 | 460 of it is a copy of `TuneParams`, which only a tuning build reads. Heap tables: counters 1,536, history 32,768, captures 18,432 |
 | `search.Searcher` | 4,848 | 8 | One per search, with two copies of `TuneParams` |
 
@@ -808,6 +808,24 @@ A look back at Blood 0.0.27 after the engine was built, as of 2027-01-01. It use
 **Advice to the next project:** pin the version, keep a second platform in CI from the first day, trust the guides and `std.sig` of the installed version over memory, and read the assembly before guessing what is slow.
 
 **Not covered:** no other Blood version was tried (section 5.2), macOS was not tested, and no engine in another language was written to compare with.
+
+### 4.29 Several Threads
+
+Work on #64, in steps. So far only the table is ready: the search still runs on one thread.
+
+**What Blood allows.** Plain memory has one writer or many readers, and the compiler refuses anything else. `std.sync.Atomic<T>` is the way around that in safe code: `load` and `store` only borrow the value, so a `Vec<Atomic<u64>>` can be written by every thread of a `scope` or `all` at once. `Vec.zeroed_atomic_u64` makes one. There are atomics for integers and `bool`, not for structs, so a 16-byte entry cannot be read or written in one piece.
+
+**The shared table.** A slot of `src/tt.blood` is two words. The first holds the whole result: move, score, depth, age, bound, and whether the 50-move rule had a part in it. The second is the position's hash XOR the first. Both are read and written with `Relaxed` order.
+
+- **Torn entries:** a thread can read one word of one result and one word of another. Then the XOR of the two is not the hash, and the entry counts as not there. Two results for the same position are told apart too, because the second word depends on the result and not only on the position.
+- **Lost results:** two threads that store in one slot at the same time may leave a torn entry, or the less useful of the two results. That costs time, never a wrong score.
+- **Only between searches:** `new_search`, `clear` and `resize` need the table alone (`mut`), and the compiler checks that.
+
+**Tests.** One test puts mixed words into a slot by hand. Another lets two threads store in the same slot and read from it, with results whose parts all follow from one number, so a mixed one shows. With the plain hash as the second word this test fails, so torn entries do happen in it. It also passes with `blood test --tsan`.
+
+**Cost with one thread.** `bench` stays at 193,921 nodes. `bench 13` takes 3.076 billion instructions instead of 3.058 billion, 0.6% more (`perf stat`, 5 runs each, Linux). `scripts/speed.py` at depth 12 gave 1.034x by CPU cost (0.866 to 1.162) on a busy PC, which is too wide to show a difference this small.
+
+**Three entries per 32 bytes (#77).** A slot of 10 bytes has no room for a second word, but the same idea fits. Of the four words in a cluster, each of the first three holds one result with 16 bits of its key, which makes 64 bits. The fourth holds 16 more key bits for each, XORed with the other parts of their result. A result is then never mixed in itself, and one that does not fit its part of the fourth word is not used.
 
 ## 5. Development Environment & Toolchain
 

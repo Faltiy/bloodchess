@@ -15,7 +15,8 @@ test "the sizes in the memory layout table" {
     assert is<MoveScores>(1_024, 4)
     assert is<stack.Frame>(24, 8)
     assert is<stack.SearchStack>(3_264, 8)
-    assert is<tt.Entry>(16, 8)
+    // A slot of `tt.Table` is two of these.
+    assert is<std.sync.Atomic<u64>>(8, 8)
     assert is<tt.Table>(32, 8)
     assert is<ordering.Ordering>(536, 8)
 }
