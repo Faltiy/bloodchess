@@ -1060,7 +1060,8 @@ needs { std.sys.Clock, Control } {
             if may_guess && !m.is_promotion() {
                 let taken = if m.is_en_passant() { PieceType.Pawn } else { b.piece_at(m.to()).kind() }
                 let most = static_eval + eval.VALUES[taken.index()] + s.tune().delta_margin
-                if most <= low {
+                // A sound capture that gives check can win more than what it takes.
+                if most <= low && !(checks.Checks.of(b).given_by(b, m) && see.at_least(b, m, 0)) {
                     if most > best { best = most }
                     continue
                 }
