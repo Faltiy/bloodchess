@@ -22,7 +22,7 @@ priv const TEMPO: i32 = 10
 
 /// What each piece adds to the phase, which says how much of the middlegame is left: `MAX_PHASE`
 /// with all pieces on the board, 0 with only kings and pawns. Indexed by `Piece.index`.
-priv const PHASES: [i32; 12] = [0, 1, 1, 2, 4, 0, 0, 1, 1, 2, 4, 0]
+pub const PHASES: [i32; 12] = [0, 1, 1, 2, 4, 0, 0, 1, 1, 2, 4, 0]
 priv const MAX_PHASE: i32 = 24
 
 // Drawn as White sees the board, rank 8 first, so White's square `s` is entry `s ^ 56`
@@ -154,6 +154,7 @@ priv const EG_BONUS: [[i32; 64]; 6] = [
 ]
 
 /// Value and bonus of every piece on every square, positive for White and negative for Black.
+/// `Board` keeps the sums over its pieces.
 priv fn score_table(values: [i32; 6], bonus: [[i32; 64]; 6]) -> [[i32; 64]; 12] {
     let t: [[i32; 64]; 12] = [[0; 64]; 12]
     for kind in 0..6 {
@@ -165,8 +166,8 @@ priv fn score_table(values: [i32; 6], bonus: [[i32; 64]; 6]) -> [[i32; 64]; 12] 
     t
 }
 
-priv const MG_SCORES: [[i32; 64]; 12] = score_table(MG_VALUES, MG_BONUS)
-priv const EG_SCORES: [[i32; 64]; 12] = score_table(EG_VALUES, EG_BONUS)
+pub const MG_SCORES: [[i32; 64]; 12] = score_table(MG_VALUES, MG_BONUS)
+pub const EG_SCORES: [[i32; 64]; 12] = score_table(EG_VALUES, EG_BONUS)
 
 // Mobility: centipawns for each square a piece can safely go to, above or below a usual number.
 // The piece tables already price a normal position, so a normal number must add nothing. The
@@ -332,17 +333,8 @@ priv fn king_race(b: board.Board, color: Color) -> i32 {
 
 /// The score without mobility, from the side to move's point of view, and the phase.
 priv fn piece_score(b: board.Board) -> (i32, i32) {
-    let mg: i32 = 0
-    let eg: i32 = 0
-    let phase: i32 = 0
-    let left = b.occupied
-    while left != 0 {
-        let s = bitboard.pop_lsb(mut left)
-        let p = b.piece_at(s).index()
-        mg += MG_SCORES[p][s.index()]
-        eg += EG_SCORES[p][s.index()]
-        phase += PHASES[p]
-    }
+    let mg = b.mg
+    let eg = b.eg
     let (white_mg, white_eg) = passed_score(b, Color.White)
     let (black_mg, black_eg) = passed_score(b, Color.Black)
     mg += white_mg - black_mg
@@ -355,8 +347,8 @@ priv fn piece_score(b: board.Board) -> (i32, i32) {
     mg += MG_ISOLATED * isolated + MG_OPEN * open + MG_HALF_OPEN * half_open
     eg += EG_ISOLATED * isolated + EG_OPEN * open + EG_HALF_OPEN * half_open
     eg += king_race(b, Color.White) - king_race(b, Color.Black)
-    let white = taper(mg, eg, phase)
-    (TEMPO + (if b.side == Color.White { white } else { -white }), phase)
+    let white = taper(mg, eg, b.phase)
+    (TEMPO + (if b.side == Color.White { white } else { -white }), b.phase)
 }
 
 /// How much better the side to move's mobility is, never more than `MAX_MOBILITY` either way.

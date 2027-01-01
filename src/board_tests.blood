@@ -111,6 +111,15 @@ test "each broken invariant is found" {
     b = Board.startpos()
     b.hash ^= 1
     assert b.broken_invariant() == Option.Some("hash")
+    b = Board.startpos()
+    b.mg += 1
+    assert b.broken_invariant() == Option.Some("evaluation sums")
+    b = Board.startpos()
+    b.eg += 1
+    assert b.broken_invariant() == Option.Some("evaluation sums")
+    b = Board.startpos()
+    b.phase += 1
+    assert b.broken_invariant() == Option.Some("evaluation sums")
 }
 
 test "compacting history keeps the newest entries" {

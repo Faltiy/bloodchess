@@ -4,8 +4,8 @@
 // The position: piece bitboards, a mailbox for lookups by square, the game state, and the
 // history that undoing moves and detecting repetitions need.
 //
-// The bitboards, the mailbox and the hash describe the same pieces three ways. Only `put`
-// and `take` change them, so they cannot drift apart. Other files of the package may read every field
+// The bitboards, the mailbox, the hash and the sums for the evaluation all describe the same
+// pieces. Only `put` and `take` change them, so they cannot drift apart. Other files of the package may read every field
 // but not write one.
 
 namespace board
@@ -35,6 +35,10 @@ pub struct Board {
     priv halfmove_clock: u16
     priv fullmove: u16
     priv hash: u64
+    /// The sums of `eval.MG_SCORES`, `eval.EG_SCORES` and `eval.PHASES` over all pieces.
+    priv mg: i32
+    priv eg: i32
+    priv phase: i32
     /// One entry per move made since the starting position, oldest first.
     priv history: [UndoInfo; 1024]
     priv history_len: u64
@@ -60,6 +64,9 @@ pub fn Board.empty() -> Board {
         halfmove_clock: 0
         fullmove: 1
         hash: 0
+        mg: 0
+        eg: 0
+        phase: 0
         history: [none; 1024]
         history_len: 0
     }
@@ -96,7 +103,7 @@ pub fn Board.king_square(b: Board, color: Color) -> Square {
     bitboard.lsb(b.pieces_of(color, PieceType.King))
 }
 
-/// Adds a piece to an empty square and to the hash.
+/// Adds a piece to an empty square, to the hash and to the sums.
 priv fn put(mut b: Board, p: Piece, s: Square) requires b.piece_at(s).is_none() {
     let bit = bitboard.of(s)
     b.pieces[p.index()] |= bit
@@ -104,9 +111,13 @@ priv fn put(mut b: Board, p: Piece, s: Square) requires b.piece_at(s).is_none() 
     b.occupied |= bit
     b.mailbox[s.index()] = p
     b.hash ^= zobrist.piece(p, s)
+    b.mg += eval.MG_SCORES[p.index()][s.index()]
+    b.eg += eval.EG_SCORES[p.index()][s.index()]
+    b.phase += eval.PHASES[p.index()]
 }
 
-/// Removes and returns the piece on an occupied square, and takes it out of the hash.
+/// Removes and returns the piece on an occupied square, and takes it out of the hash
+/// and the sums.
 priv fn take(mut b: Board, s: Square) -> Piece requires !b.piece_at(s).is_none() {
     let p = b.piece_at(s)
     let bit = bitboard.of(s)
@@ -115,6 +126,9 @@ priv fn take(mut b: Board, s: Square) -> Piece requires !b.piece_at(s).is_none()
     b.occupied ^= bit
     b.mailbox[s.index()] = NO_PIECE
     b.hash ^= zobrist.piece(p, s)
+    b.mg -= eval.MG_SCORES[p.index()][s.index()]
+    b.eg -= eval.EG_SCORES[p.index()][s.index()]
+    b.phase -= eval.PHASES[p.index()]
     p
 }
 
@@ -129,6 +143,22 @@ pub fn Board.compute_hash(b: Board) -> u64 {
     if b.ep_capturable() { h ^= zobrist.en_passant(b.ep_square) }
     if b.side == Color.Black { h ^= zobrist.black_to_move() }
     h
+}
+
+/// The full recount that the incrementally updated `mg`, `eg` and `phase` must always equal.
+pub fn Board.compute_sums(b: Board) -> (i32, i32, i32) {
+    let mg: i32 = 0
+    let eg: i32 = 0
+    let phase: i32 = 0
+    for i in 0..64 {
+        let p = b.mailbox[i]
+        if !p.is_none() {
+            mg += eval.MG_SCORES[p.index()][i]
+            eg += eval.EG_SCORES[p.index()][i]
+            phase += eval.PHASES[p.index()]
+        }
+    }
+    (mg, eg, phase)
 }
 
 /// The hash of the pawns alone, for a pawn hash table.
@@ -415,6 +445,7 @@ pub fn Board.broken_invariant(b: Board) -> Option<str> {
     if !castling_possible(b) { return .Some("castling rights") }
     if !ep_possible(b) { return .Some("en passant square") }
     if b.hash != b.compute_hash() { return .Some("hash") }
+    if (b.mg, b.eg, b.phase) != b.compute_sums() { return .Some("evaluation sums") }
     .None
 }
 
