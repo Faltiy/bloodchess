@@ -121,6 +121,7 @@ flowchart LR
 - **Bitboard helpers:**
   - `pop_lsb`: `sq = bb.trailing_zeros()`, `bb = std.u64.clear_lowest(bb)`
   - Vertical flip (for Black PST indexing): `sq ^ 56` (or `bb.swap_bytes()` for whole bitboards)
+- **Moves are generated in stages** (BC-074). `pick` in `src/search.blood` hands out one move at a time: first the hint from the table, checked with `movegen.is_pseudo_legal` and `is_legal` instead of being looked up in a list, then captures and queen promotions, and the rest only once the captures that hold are used up. A cutoff before that saves the work. Killers are still found among the quiet moves, not tried before those are generated.
 
 ### 4.2 Sliding Piece Attacks
 - **Plain magic bitboards** using `@overflow(wrap)` multiplication and shift. The 128 magic numbers are embedded; `scripts/find_magics.blood` reproduces them from a fixed seed.
@@ -530,6 +531,8 @@ One row per tested change, rejected ones included. All matches use `scripts/matc
 | 2026-12-31 | ProbCut: trying captures that reach well above beta with a shallow search first (BC-081) | The same build without it, with both of the changes above | 10,000 nodes, 10,500 for the old build | 2,518 | 856 / 779 / 883 | -4 ± 11 | Rejected | Seed 812. |
 | 2026-12-31 | Mate distance pruning: no search for mates longer than one already found (BC-176) | The same build without it (`4f961a2`) | 10,000 nodes each | 100 | 33 / 34 / 33 | 0 | Accepted | Seed 265, with `--elo0 -10 --elo1 0`, a test that nothing is lost. Every pair of games ended level, because the change hardly ever matters in a game, so the script stopped at once and its margin means nothing. To depth 14 on 39 positions of `src/mate_tests.blood` it needs 343,631 nodes instead of 411,190, with the same scores. |
 | 2026-12-31 | The same, with longer searches (BC-176) | The same build without it (`4f961a2`) | 40,000 nodes each | 100 | 28 / 45 / 27 | +3 ± 7 | Accepted | Seed 2650, with `--elo0 -10 --elo1 0`. All but one pair ended level here too. |
+| 2027-01-01 | Generating moves in stages: the hint, then captures, then the rest (BC-074) | main (`fbc80cb`) | 10,000 nodes each | 1,300 | 421 / 426 / 453 | -9 ± 15 | Undecided | Seed 74, with `--elo0 -10 --elo1 0`, a test that nothing is lost. Stopped for the next match. This one ignores the gain in speed. The order changes a little, because later stages are rated after the earlier moves were searched and ties fall differently. |
+| 2027-01-01 | The same, allowing for speed (BC-074) | main (`3bf2b4f`) | 10,500 nodes, 10,000 for the old build | 984 | 374 / 289 / 321 | +19 ± 18 | Accepted | Seed 742, with `--elo0 -10 --elo1 0`. CPU time for 250 positions from real games with the same number of nodes each: 1.056x as fast (1.038 to 1.075) at 10,000 nodes and 1.068x (1.062 to 1.074) at 40,000. `bench` cannot show this, because the two builds search different trees. It generates 51% fewer quiet moves (513,396 against 1,056,138). A match with 11,000 nodes was stopped after 352 games and is not counted, because that was more than the gain in speed allows. |
 
 ### 7.2 Rating Log
 
