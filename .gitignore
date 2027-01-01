@@ -13,9 +13,15 @@ target/
 # Training data and its reports
 *.vf
 *.report.txt
+seed-*.log
 
 # OS & editor files
 .DS_Store
 Thumbs.db
 .vscode/
 .idea/
+
+# Net trainer: bullet-utils and checkpoints (target/ is above)
+/trainer/tools/
+checkpoints/
+*.net

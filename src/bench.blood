@@ -1,3 +1,6 @@
+// Copyright (C) 2026 Faltiy
+// SPDX-License-Identifier: GPL-3.0-only
+
 // The `bench` command: searches a fixed set of positions to a fixed depth and counts nodes. The
 // total is the engine's signature. A change that is only meant to be faster or cleaner must keep
 // it, and any other change moves it. `bench.txt` holds the current one.
@@ -6,8 +9,9 @@
 
 namespace bench
 
-/// Short enough to run on each commit: about 2 seconds. Raise it once pruning makes that too easy.
-pub const DEFAULT_DEPTH: u64 = 5
+/// Short enough to run on each commit: about half a second. Raise it once the search gets so good
+/// that the time is too short to compare.
+pub const DEFAULT_DEPTH: u64 = 9
 /// Fixed, so that the `Hash` option cannot change the signature.
 priv const HASH_MB: u64 = 16
 
@@ -50,16 +54,19 @@ pub struct Totals {
 }
 
 /// Searches every position `depth` plies deep. Each gets a new `Searcher`, so nothing learned
-/// from one position, or from a game being played, can change the count.
+/// from one position, or from a game being played, can change the count. Only the searches are
+/// timed: filling a new table takes about as long as a shallow search.
 pub fn run(depth: u64) -> Totals needs { std.sys.Clock } fails { board.FenError } {
-    let start = std.sys.Clock.now()
     let nodes: u64 = 0
+    let time_ns: u64 = 0
     for fen in POSITIONS {
         let b = board.Board.from_fen(fen)?
         let s = search.Searcher.new(HASH_MB)
+        let start = std.sys.Clock.now()
         provide { search.Control.Quiet } { nodes += s.run(mut b, search.Limits { depth }).nodes }
+        time_ns += std.sys.Clock.now().saturating_sub(start)
     }
-    Totals { nodes, time_ms: std.sys.Clock.now().saturating_sub(start) / 1_000_000 }
+    Totals { nodes, time_ms: time_ns / 1_000_000 }
 }
 
 /// The result as text. OpenBench and Fishtest look for the first and last line.

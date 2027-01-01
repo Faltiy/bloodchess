@@ -1,3 +1,6 @@
+// Copyright (C) 2026 Faltiy
+// SPDX-License-Identifier: GPL-3.0-only
+
 // Benchmarks for `blood bench`. Each is a `pub fn bench_*(mut b: std.perf.Bencher) -> u64`
 // with no `needs`, `fails`, `requires` or type parameters.
 
@@ -29,5 +32,33 @@ pub fn bench_perft_startpos(mut b: std.perf.Bencher) -> u64 {
     let pos = board.Board.startpos()
     let acc: u64 = 0
     while b.step() { acc = acc.wrapping_add(movegen.perft(mut pos, 4)) }
+    acc
+}
+
+/// Scores one middlegame position per step with the classical evaluation.
+pub fn bench_evaluate(mut b: std.perf.Bencher) -> u64 { bench_score(mut b, { pos => eval.evaluate(pos) }) }
+
+/// The same with a net of width 128, from nothing.
+pub fn bench_net(mut b: std.perf.Bencher) -> u64 {
+    let net = nnue.Net { width: 128, weights: Vec.filled(98_689, 3i16) }
+    bench_score(mut b, { pos => net.evaluate(pos) })
+}
+
+/// The same one number at a time.
+pub fn bench_net_plain(mut b: std.perf.Bencher) -> u64 {
+    let net = nnue.Net { width: 128, weights: Vec.filled(98_689, 3i16) }
+    bench_score(mut b, { pos => net.evaluate_plain(pos) })
+}
+
+priv fn bench_score(mut b: std.perf.Bencher, score: (board.Board) -> i32) -> u64 {
+    let pos = board.Board.startpos()
+    for text in ["e2e4", "e7e5", "g1f3", "b8c6", "f1b5", "a7a6", "b5c6", "d7c6"] {
+        match try movegen.parse_uci(pos, text) {
+            .Ok(m) => pos.make_move(m)
+            .Err(_) => {}
+        }
+    }
+    let acc: u64 = 0
+    while b.step() { acc = acc.wrapping_add((score(pos).black_box() + 100_000).to_u64()) }
     acc
 }

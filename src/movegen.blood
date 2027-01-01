@@ -1,3 +1,6 @@
+// Copyright (C) 2026 Faltiy
+// SPDX-License-Identifier: GPL-3.0-only
+
 // Move generation. `pseudo_legal` lists moves that follow the rules except that they may leave
 // the king in check. `legal` generates only moves that do not, without playing any: it knows
 // from the start which squares answer a check and which pieces are pinned. Both list the moves

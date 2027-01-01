@@ -1,3 +1,6 @@
+// Copyright (C) 2026 Faltiy
+// SPDX-License-Identifier: GPL-3.0-only
+
 // Keeping up with the GUI while a search runs.
 //
 // Reading stdin blocks, so a second task does it and puts each line in a queue. The main task
@@ -160,7 +163,7 @@ priv fn read_lines(queue: std.sync.Sink<str>) -> Ending needs { std.sys.Stdio } 
 
 /// Answers commands until `quit`, end of input or a closed stdout. Silent until asked.
 pub fn serve() -> Ending
-needs { std.sys.Stdio, std.sys.Clock, std.sys.Process, std.tasks.Tasks } {
+needs { std.sys.Stdio, std.sys.Clock, std.sys.Process, std.sys.Fs, std.tasks.Tasks } {
     let link = Link.new()
     let queue = link.inbox.sink()
     let ending = scope {

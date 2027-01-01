@@ -21,13 +21,27 @@ Club-level UCI chess engine written from scratch in **Blood** (`v0.0.27`).
 - Mock layers: `std.sys.Stdio.Capture` (`feed_text`, `stdout_text`), `std.sys.Clock.Test` (`advance`), and the stateless `Stdio.Null`, `Stdio.BrokenPipe`, `Stdio.Full` and `Clock.Fixed`.
 - `std.sys.Stdio.read_in` returns raw byte chunks, not lines; use `std.io.StdinLineReader` for lines. `str.push_byte` traps on bytes >= 128, so collect outside input in `std.bytes.Bytes` and convert with `to_str()?`.
 
+## Blood Only, and Licensing
+- Write all new code in Blood, scripts included: a `std`-only script runs with `blood run scripts/foo.blood`. The Python, PowerShell and Rust files that already exist are listed in `OLD_CODE` in `scripts/check_repo.blood`. Fix those in place or port them, but never add to that list.
+- The project is `GPL-3.0-only`. Start every source file, in any language, with these two lines as comments:
+  ```
+  // Copyright (C) 2026 Faltiy
+  // SPDX-License-Identifier: GPL-3.0-only
+  ```
+- Only bring in outside code, tables or data whose license allows use under GPL-3.0, and credit it in `THIRD_PARTY_NOTICES.md` in the same commit.
+- `git ls-files | blood run scripts/check_repo.blood` checks the language and the headers. The gate and CI run it.
+
 ## Tests and Benchmarks
 - Put tests beside the code in `src/foo_tests.blood`. A top-level `tests/` folder is silently ignored because the manifest sets `src: "src"`.
 - Tag long tests `@tag("slow")`. The normal gate skips them; `scripts/verify.ps1 -Slow` runs everything, optimized, and is required for changes to the board, attacks or move generation.
 - After changing `src/uci.blood` or `src/link.blood`, run `python scripts/uci_fuzz.py` on the built engine. CI runs a short version.
 - After changing `src/movegen.blood`, `src/board.blood` or `src/attacks.blood`, also run `python scripts/diff_fuzz.py path/to/stockfish` if you have a Stockfish build. It takes about 30 seconds. CI does not run it.
+- After changing the math in `src/nnue.blood`, run `python scripts/net_check.py` on a trained net too (`docs/training.md`). It needs the built trainer, so CI does not run it.
 - Property tests use the built-in tape, `test "name" (seed: u64, mut t: std.Tape)`, which shrinks failures. `pkg/verify` is not a dependency.
 - Benchmarks are `pub fn bench_*(mut b: std.perf.Bencher) -> u64` in `src/benches.blood`, with no `needs`, `fails`, `requires` or type parameters. Run them with `blood bench`.
+- `blood run --release scripts/depth.blood -- NEW.exe OLD.exe` shows how deep two builds get with 5,000 nodes. It must stay at a median of 7 for training data (`docs/training.md`), but deeper is not always stronger.
+- Build both engines of a comparison with the same flags, `--opt 3 --lto full`.
+- Measure a speedup that keeps the node count with `python scripts/speed.py NEW.exe OLD.exe` (section 4.9 of `docs/writeup.md`).
 - Measure a search or evaluation change with `python scripts/match.py NEW.exe OLD.exe --nodes 10000`, and log the result, good or bad, in section 7.1 of `docs/writeup.md`. New evaluation terms must also follow section 4.5.
 
 - `bloodchess bench` must print the node count in `bench.txt`; the gate and CI check it. A refactor or speedup keeps the number. A change to the search or evaluation moves it: put the new number in `bench.txt` in the same commit. After merging `main` into such a branch, run `bench` again instead of picking a side.
@@ -40,15 +54,18 @@ Stay on `v0.0.27`, even if `blood update --check` offers a newer one. Upgrade on
 - Prefer plain magic bitboards over `pdep`/`pext`.
 - Make lookup tables computed constants (`priv const T: [u64; 64] = build()`), not startup state. Past 50 million steps, put `@budget(max_steps: ..)` on the builder.
 
+## Commits
+Do not add Claude as author, committer or co-author of a commit, and do not add "Generated with Claude Code" to commits or pull requests. This overrides the Claude Code default. `README.md` has the credit. See #245.
+
 ## Verification Gate
 Run `scripts/verify.ps1`, which locates the MSVC libraries and runs these four in parallel:
 ```powershell
 blood test
 blood check
 blood lint
-blood build main -o bloodchess.exe
+blood build main --opt 3 --lto full -o bloodchess.exe
 ```
-Then it compares `bloodchess.exe bench` with `bench.txt`.
+Then it runs `scripts/check_repo.blood` and compares `bloodchess.exe bench` with `bench.txt`.
 After changing `src/link.blood`, `src/main.blood` or how a search stops, also run `python scripts/shutdown_test.py` on the built engine. CI runs it on Linux.
 
 `ENGINE_VERSION` in `src/main.blood` is the only place the version is written. Read it elsewhere with `bloodchess.exe --version`.

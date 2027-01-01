@@ -1,0 +1,115 @@
+// Copyright (C) 2026 Faltiy
+// SPDX-License-Identifier: GPL-3.0-only
+
+namespace nnue
+
+/// Together these have castling on all sides, en passant, promotions and capturing promotions.
+priv const STARTS: [str; 5] = [
+    "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1",
+    "r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1",
+    "r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R b KQkq - 0 1",
+    "n1n5/PPPk4/8/8/8/8/4Kppp/5N1N b - - 0 1",
+    "4k3/8/8/2pPp3/3PpP2/8/8/4K3 b - f3 0 1",
+]
+
+/// Whether the tracker's sums and score for `ply` are what a full rebuild gives.
+priv fn agrees(mut t: Tracker, b: board.Board, ply: u64) -> bool {
+    if t.evaluate(b, ply) != t.net.evaluate(b) { return false }
+    let fresh: [i16; 256] = [0; 256]
+    for view in [Color.White, Color.Black] {
+        t.net.refresh(b, view, mut fresh, 0)
+        let at = row(t, ply, view)
+        for i in 0..t.net.width { if t.sums[at + i] != fresh[i] { return false } }
+    }
+    true
+}
+
+/// How often each kind of move was tried.
+@derive(Copy)
+priv struct Kinds {
+    castles: u64
+    en_passant: u64
+    promotions: u64
+    capturing_promotions: u64
+}
+
+/// Compares after every move and after every undone move, `depth` plies deep.
+priv fn agrees_everywhere(mut t: Tracker, mut b: board.Board, ply: u64, depth: u64, mut k: Kinds) -> bool {
+    if !agrees(mut t, b, ply) { return false }
+    if depth == 0 { return true }
+    let moves = MoveList.new()
+    movegen.legal(b, mut moves)
+    for i in 0..moves.len() {
+        let m = moves.at(i)
+        if m.is_castle() { k.castles += 1 }
+        if m.is_en_passant() { k.en_passant += 1 }
+        if m.is_promotion() { if m.is_capture() { k.capturing_promotions += 1 } else { k.promotions += 1 } }
+        t.moving(b, m, ply + 1)
+        b.make_move(m)
+        let same = agrees_everywhere(mut t, mut b, ply + 1, depth - 1, mut k)
+        b.unmake_move(m)
+        if !same || !agrees(mut t, b, ply) { return false }
+    }
+    true
+}
+
+test "every kind of move is followed exactly" {
+    let t = Tracker.new(test_net(), 8)
+    let k = Kinds { castles: 0, en_passant: 0, promotions: 0, capturing_promotions: 0 }
+    for fen in STARTS {
+        let b = board.Board.from_fen(fen)?
+        t.start(b)
+        assert agrees_everywhere(mut t, mut b, 0, 2, mut k)
+    }
+    assert k.castles > 0 && k.en_passant > 0 && k.promotions > 0 && k.capturing_promotions > 0
+}
+
+test "sums stay exact in random games with moves undone and scores skipped" (seed: u64, mut tape: std.Tape) {
+    let plies: u64 = 60
+    let t = Tracker.new(test_net(), plies)
+    let b = board.Board.from_fen(STARTS[tape.pick(5)])?
+    t.start(b)
+    let line: Vec<Move> = []
+    for _ in 0..150 {
+        let action = tape.pick(8)
+        let ply = line.len()
+        if action >= 6 && ply > 0 {
+            let m = line.pop()?
+            if m.is_none() { b.unmake_null_move() } else { b.unmake_move(m) }
+        } else if ply + 1 < plies {
+            let moves = MoveList.new()
+            movegen.legal(b, mut moves)
+            if moves.is_empty() { continue }
+            if action == 5 && !b.in_check(b.side) {
+                t.passing(ply + 1)
+                b.make_null_move()
+                line.push(MOVE_NONE)
+            } else {
+                let m = moves.at(tape.pick(moves.len()))
+                t.moving(b, m, ply + 1)
+                b.make_move(m)
+                line.push(m)
+            }
+        }
+        // Often several moves pass without a score, as in a search.
+        if tape.pick(3) == 0 { assert agrees(mut t, b, line.len()) }
+    }
+    assert agrees(mut t, b, line.len())
+}
+
+@budget(max_heap_allocs: 0, max_buffer_copies: 0)
+priv fn follow_without_heap(mut t: Tracker, mut b: board.Board, m: Move) -> i32 {
+    t.start(b)
+    t.moving(b, m, 1)
+    b.make_move(m)
+    t.passing(2)
+    b.make_null_move()
+    t.evaluate(b, 2)
+}
+
+test "following moves never touches the heap" {
+    let t = Tracker.new(test_net(), 4)
+    let b = board.Board.startpos()
+    let m = movegen.parse_uci(b, "e2e4")?
+    assert follow_without_heap(mut t, mut b, m) == t.net.evaluate(b)
+}

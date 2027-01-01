@@ -1,0 +1,148 @@
+// Copyright (C) 2026 Faltiy
+// SPDX-License-Identifier: GPL-3.0-only
+
+// Keeping a net's first layer up to date while the search makes and undoes moves.
+//
+// A move changes at most four of the net's 768 inputs, so the sums of the next position follow
+// from those of the last one with a few additions. There is one row of sums for each ply. Undoing
+// a move needs no work: the earlier row is still there.
+//
+// Most positions are left again without a score. So a move is only written down, and the sums are
+// worked out when a score is needed, from the last ply that has them.
+
+namespace nnue
+
+@derive(Copy)
+priv struct Placed {
+    piece: Piece
+    square: Square
+}
+
+priv const NOTHING: Placed = Placed { piece: NO_PIECE, square: NO_SQUARE }
+
+/// What the move to a ply changed on the board. All empty for a null move.
+@derive(Copy)
+priv struct Change {
+    gone: [Placed; 2]
+    gone_count: u64
+    came: [Placed; 2]
+    came_count: u64
+}
+
+priv const NO_CHANGE: Change = Change { gone: [NOTHING; 2], gone_count: 0, came: [NOTHING; 2], came_count: 0 }
+
+/// The change `m` makes. Call it before the move is made.
+priv fn change_of(b: board.Board, m: Move) -> Change {
+    let from = m.from()
+    let to = m.to()
+    let moved = b.piece_at(from)
+    let c = NO_CHANGE
+    c.gone[0] = Placed { piece: moved, square: from }
+    c.gone_count = 1
+    c.came[0] = Placed { piece: if m.is_promotion() { Piece.new(b.side, m.promotion_kind()) } else { moved }, square: to }
+    c.came_count = 1
+    if m.is_capture() {
+        let victim = if m.is_en_passant() { board.ep_victim(m) } else { to }
+        c.gone[1] = Placed { piece: b.piece_at(victim), square: victim }
+        c.gone_count = 2
+    }
+    if m.is_castle() {
+        let (rook_from, rook_to) = board.castling_rook(to)
+        let rook = b.piece_at(rook_from)
+        c.gone[1] = Placed { piece: rook, square: rook_from }
+        c.gone_count = 2
+        c.came[1] = Placed { piece: rook, square: rook_to }
+        c.came_count = 2
+    }
+    c
+}
+
+/// A net and its sums for every ply of the current line. Allocated once.
+pub struct Tracker {
+    pub net: Net
+    /// For each ply, `width` sums as White sees the board and then `width` as Black does.
+    priv sums: Vec<i16>
+    /// Whether a ply's sums belong to the current line. Always true at ply 0 during a search.
+    priv ready: Vec<bool>
+    priv changes: Vec<Change>
+    /// On only in tests: works every position out from nothing.
+    pub rebuild: bool
+}
+
+/// For plies 0 to `plies - 1`.
+pub fn Tracker.new(move net: Net, plies: u64) -> Tracker {
+    let size = plies * 2 * net.width
+    Tracker {
+        net
+        sums: Vec.filled(size, 0i16)
+        ready: Vec.filled(plies, false)
+        changes: Vec.filled(plies, NO_CHANGE)
+        rebuild: false
+    }
+}
+
+/// A tracker without a net, which must not be used.
+pub fn Tracker.off() -> Tracker { Tracker.new(Net { width: 0, weights: [] }, 0) }
+
+pub fn Tracker.is_on(t: Tracker) -> bool { t.net.width > 0 }
+
+/// Call this with the position at ply 0 before anything else.
+pub fn Tracker.start(mut t: Tracker, b: board.Board) {
+    t.net.refresh(b, Color.White, mut t.sums, 0)
+    t.net.refresh(b, Color.Black, mut t.sums, t.net.width)
+    t.ready[0] = true
+}
+
+/// Call this before `m` is made on the board, with the ply it leads to.
+pub fn Tracker.moving(mut t: Tracker, b: board.Board, m: Move, ply: u64) {
+    t.changes[ply] = change_of(b, m)
+    t.ready[ply] = false
+}
+
+/// Call this for a null move, with the ply it leads to.
+pub fn Tracker.passing(mut t: Tracker, ply: u64) {
+    t.changes[ply] = NO_CHANGE
+    t.ready[ply] = false
+}
+
+/// The same as `Net.evaluate`, for the position at `ply` of the current line.
+pub fn Tracker.evaluate(mut t: Tracker, b: board.Board, ply: u64) -> i32 {
+    if t.rebuild { return t.net.evaluate(b) }
+    let known = ply
+    while !t.ready[known] { known -= 1 }
+    while known < ply {
+        known += 1
+        advance(mut t, known, Color.White)
+        advance(mut t, known, Color.Black)
+        t.ready[known] = true
+    }
+    t.net.output(t.sums, row(t, ply, b.side), row(t, ply, b.side.flip()))
+}
+
+/// Where a player's sums for a ply start.
+priv fn row(t: Tracker, ply: u64, view: Color) -> u64 { (2 * ply + view.index()) * t.net.width }
+
+/// Works out the sums of `ply` from those of the ply before. No sum can overflow on the way, and
+/// wrapping would still end at the right number.
+priv fn advance(mut t: Tracker, ply: u64, view: Color) {
+    let width = t.net.width
+    let c = t.changes[ply]
+    let gone: [u64; 2] = [0; 2]
+    let came: [u64; 2] = [0; 2]
+    for i in 0..c.gone_count { gone[i] = input_of(view, c.gone[i].piece, c.gone[i].square) * width }
+    for i in 0..c.came_count { came[i] = input_of(view, c.came[i].piece, c.came[i].square) * width }
+    let from = row(t, ply - 1, view)
+    let to = row(t, ply, view)
+    let at: u64 = 0
+    while at < width {
+        let sum = std.simd.i16x16.load_slice(t.sums, from + at)
+        for i in 0..c.gone_count {
+            sum = std.simd.i16x16.wrapping_sub(sum, std.simd.i16x16.load_slice(t.net.weights, gone[i] + at))
+        }
+        for i in 0..c.came_count {
+            sum = std.simd.i16x16.wrapping_add(sum, std.simd.i16x16.load_slice(t.net.weights, came[i] + at))
+        }
+        std.simd.i16x16.store_slice(sum, mut t.sums, to + at)
+        at += WIDTH_STEP
+    }
+}

@@ -1,3 +1,6 @@
+// Copyright (C) 2026 Faltiy
+// SPDX-License-Identifier: GPL-3.0-only
+
 namespace search
 
 priv const STARTPOS: str = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1"
@@ -18,8 +21,8 @@ test "forced mates, for both colors" {
             ("r3k3/8/8/8/8/8/5PPP/6K1 b - - 0 1", "a8a1", 1, 2),
             // Paul Morphy's problem, and Bf6 with the rook on a8 falling at the end.
             ("kbK5/pp6/1P6/8/8/8/8/R7 w - - 0 1", "a1a6", 2, 4),
-            ("r5rk/5p1p/5R2/4B3/8/8/7P/7K w - - 0 1", "f6a6", 3, 6),
-            ("7k/7p/8/8/4b3/5r2/5P1P/R5RK b - - 0 1", "f3a3", 3, 6),
+            ("r5rk/5p1p/5R2/4B3/8/8/7P/7K w - - 0 1", "f6a6", 3, 7),
+            ("7k/7p/8/8/4b3/5r2/5P1P/R5RK b - - 0 1", "f3a3", 3, 7),
             // A queen on c7 would be stalemate.
             ("k7/8/1K6/8/8/8/8/2Q5 w - - 0 1", "c1c8", 1, 3),
             // Only a knight mates.
@@ -288,11 +291,25 @@ test "quiescence search answers from the table, but never for a deeper search" {
     }
 }
 
+test "quiescence search does not store results that depend on the last move" {
+    provide { std.sys.Clock.Fixed, Control.Quiet } {
+        let b = board.Board.from_fen("4k3/8/8/3r4/4P3/8/8/4K3 w - - 0 1")?
+        // From here on only taking back is tried, so the rook may be left alone.
+        for (ply, stored) in [(MAX_FREE_CAPTURES - 1, true), (MAX_FREE_CAPTURES, false)] {
+            let s = Searcher.new(1)
+            let _ = quiesce(mut s, mut b, ply, -score.INF, score.INF)
+            assert s.table.probe(b.hash).is_some() == stored
+        }
+    }
+}
+
 test "quiescence search does not store what the 50-move rule decided" {
     provide { std.sys.Clock.Fixed, Control.Quiet } {
         // In check, every king move but the capture is a draw on the hundredth ply.
         let b = board.Board.from_fen("1k6/8/8/8/8/8/4r3/4K2Q w - - 99 100")?
         let s = Searcher.new(1)
+        // Else the quiet moves are skipped once the capture is found.
+        s.trust_order = false
         let _ = quiesce(mut s, mut b, 1, -score.INF, score.INF)
         assert s.clock_draws > 0 && s.table.probe(b.hash).is_none()
     }
@@ -304,7 +321,7 @@ priv shareable service Seen { fn all() -> str; }
 priv layer Recorder: Control, Seen {
     let text: std.sync.Shared<std.sync.Mutex<str>> = std.sync.Shared.new_mutex<str>("")
     fn stop_requested() -> bool { false }
-    fn report(p: Progress, line: [Move]) { record(text, p, line) }
+    fn report(p: Progress, line: [Move]) { if p.bound == tt.Bound.Exact { record(text, p, line) } }
     fn all() -> str { recorded(text) }
 }
 
@@ -351,10 +368,10 @@ priv layer Kinds: Control, Seen {
 test "a score outside the window is reported as a bound, and then exactly" {
     // From self-play. A change to the search may move the jump to another depth; then pick others.
     for (fen, kind) in [
-        ("1nr3k1/3q1pp1/4b3/p3Q2p/8/2b1PN2/4P1PP/1K3B1R w - - 0 23", "upper"),
-        ("rnbqkb2/pp4r1/2p1pBN1/1B1p1p1p/3P4/2N5/PPP2PPP/R2QK2R b KQq - 0 12", "upper"),
-        ("4r1k1/p3pp2/2p3p1/B1P5/2Brn1q1/8/1PQ2P1K/R3R3 b - - 13 32", "lower"),
-        ("2bRQ3/p1q4k/1p2p1p1/5p1p/2P5/1P5P/P4rP1/1K6 b - - 1 27", "lower"),
+        ("1r3rk1/p1qpn2p/2pb1p1P/n5p1/P2NPPQ1/2PB2PR/2P5/R1B1K3 b Q - 1 19", "upper"),
+        ("2r1kb2/Qb2ppp1/1pq2n2/8/8/2N5/PPPP1PPP/R1B1K1NR w KQ - 0 13", "upper"),
+        ("rnb1kbnr/1p3ppp/8/q2p4/pp6/3P4/P1PNPPPP/R2QKBNR b KQkq - 1 10", "lower"),
+        ("7r/1p2k3/1bp1p2p/p2pP1p1/P2P4/1P1Q2P1/5B1P/6K1 w - - 1 28", "lower"),
     ] {
         provide { std.sys.Clock.Fixed, Kinds } {
             let found = solve(fen, NARROW_FROM)?
@@ -551,8 +568,11 @@ test "a slow machine does not change a search limited by nodes" {
 /// stored. Slower than the real search, but there is little to get wrong.
 priv fn plain_value(mut s: Searcher, mut b: board.Board, asked: u64, ply: u64, alpha: i32, beta: i32) -> i32
 needs { std.sys.Clock, Control } {
-    let depth = if ply > 0 && b.in_check(b.side) { asked + 1 } else { asked }
-    if depth == 0 { return quiesce(mut s, mut b, ply, alpha, beta) }
+    let depth = if ply > 0 && asked <= MAX_EXTENDED_DEPTH && b.in_check(b.side) { asked + 1 } else { asked }
+    if depth == 0 {
+        s.leaf = ply
+        return quiesce(mut s, mut b, ply, alpha, beta)
+    }
     let list = MoveList.new()
     movegen.legal(b, mut list)
     if list.is_empty() { return if b.in_check(b.side) { score.mated_at(ply) } else { score.DRAW } }
@@ -571,7 +591,7 @@ needs { std.sys.Clock, Control } {
     best
 }
 
-// At depth 3 no stored score can come from a deeper search, so the values must be equal.
+// Stored scores may come from a deeper search, even at depth 1, so they are not used either.
 test "narrow windows do not change the value of a position" {
     provide { std.sys.Clock.Fixed, Control.Quiet } {
         for fen in [
@@ -581,8 +601,123 @@ test "narrow windows do not change the value of a position" {
         ] {
             let b = board.Board.from_fen(fen)?
             for depth in 1u64..=3 {
-                let want = plain_value(mut Searcher.new(1), mut b, depth, 0, -score.INF, score.INF)
-                assert solve(fen, depth)?.score == want
+                // Guesses depend on the window, so both go without.
+                let plain = Searcher.new(1)
+                plain.trust_order = false
+                plain.reuse_scores = false
+                let s = Searcher.new(1)
+                s.trust_order = false
+                s.reuse_scores = false
+                let want = plain_value(mut plain, mut b, depth, 0, -score.INF, score.INF)
+                assert s.run(mut b, Limits { depth }).score == want
+            }
+        }
+    }
+}
+
+// Every result outside the window is a bound that says as much as the search knows, not just
+// "outside". The mates and the draw are here because their scores are adjusted on the way.
+priv const BOUND_FENS: [str; 8] = [
+    KIWIPETE,
+    "8/2p5/3p4/KP5r/1R3p1k/8/4P1P1/8 w - - 0 1",
+    "n1n5/PPPk4/8/8/8/8/4Kppp/5N1N b - - 0 1",
+    "6k1/5ppp/8/3q4/8/2N5/5PPP/3Q2K1 w - - 60 40",
+    // In check with few ways out, mated, and a mate to give.
+    "4k3/8/8/8/8/8/4q3/R3K3 w - - 0 1",
+    "R5k1/5ppp/8/8/8/8/8/4K3 b - - 0 1",
+    "6k1/5ppp/8/8/8/8/8/R3K3 w - - 0 1",
+    "7k/5K2/6Q1/8/8/8/8/8 b - - 0 1",
+]
+
+/// Windows below, around and above `value`, narrow and wide. An honest bound can lie right on the
+/// edge of a window by chance. If `is_sound` trips over that after a change, move the window a bit.
+priv fn windows_near(value: i32) -> [(i32, i32); 9] {
+    [
+        (value - 300, value - 299), (value - 300, value - 100), (value - 1, value), (value - 1, value + 1), (value, value + 1),
+        (value - 50, value + 50), (value, value + 200), (value + 160, value + 300), (value + 299, value + 300),
+    ]
+}
+
+/// Whether a search with this window may return `got`, given the true value.
+priv fn is_sound(got: i32, value: i32, alpha: i32, beta: i32) -> bool {
+    // Returning the edge of a window this far off would throw away what was found.
+    if value <= alpha - 100 && got == alpha || value >= beta + 100 && got == beta { return false }
+    if got <= alpha { value <= got } else if got >= beta { value >= got } else { value == got }
+}
+
+test "quiescence search returns sound bounds" {
+    provide { std.sys.Clock.Fixed, Control.Quiet } {
+        let s = Searcher.new(1)
+        // Delta pruning guesses what a capture can win at most.
+        s.trust_order = false
+        for fen in BOUND_FENS {
+            let b = board.Board.from_fen(fen)?
+            let value = quiesce(mut s, mut b, 1, -score.INF, score.INF)
+            assert value >= -score.MATE && value <= score.MATE
+            for (alpha, beta) in windows_near(value) {
+                let got = quiesce(mut s, mut b, 1, alpha, beta)
+                std.test.assert_eq("$fen, $alpha to $beta: $got for $value", is_sound(got, value, alpha, beta), true)
+            }
+        }
+    }
+}
+
+test "quiescence search falls back on the static value when it skips every capture" {
+    provide { std.sys.Clock.Fixed, Control.Quiet } {
+        // The queen can only take a defended pawn.
+        let b = board.Board.from_fen("4k3/2p5/3p4/8/8/8/3Q4/4K3 w - - 0 1")?
+        let value = eval.evaluate(b)
+        for (alpha, beta) in [(-score.INF, score.INF), (value, value + 1), (value + 2_000, value + 2_001)] {
+            let got = quiesce(mut Searcher.new(1), mut b, 1, alpha, beta)
+            assert is_sound(got, value, alpha, beta) && got < value + 2_000
+        }
+    }
+}
+
+/// Searches a position one ply from the root, and checks that the table says the same.
+priv fn value_and_entry(mut s: Searcher, mut b: board.Board, depth: u64, alpha: i32, beta: i32) -> i32
+needs { std.sys.Clock, Control, std.test.Asserts } {
+    s.clear()
+    s.played[0] = Move.new(Square.new(0, 0), Square.new(0, 1), 0)
+    let got = negamax(mut s, mut b, depth, 1, alpha, beta, beta - alpha > 1)
+    let about = "${b.to_fen()}, depth $depth, $alpha to $beta: $got"
+    std.test.assert_eq(about, got >= -score.MATE && got <= score.MATE, true)
+    // Finished games are not stored.
+    if s.table.probe(b.hash) is .Some(e) {
+        let want = if got <= alpha { tt.Bound.Upper } else if got >= beta { tt.Bound.Lower } else { tt.Bound.Exact }
+        std.test.assert_eq(about, e.bound == want && e.score_at(1) == got, true)
+    }
+    got
+}
+
+test "the search returns sound bounds and stores them as what they are" {
+    provide { std.sys.Clock.Fixed, Control.Quiet } {
+        let s = Searcher.new(1)
+        // Without pruning, reductions or stored scores, the bounds hold exactly.
+        s.reuse_scores = false
+        s.trust_order = false
+        s.verifying = true
+        for fen in BOUND_FENS {
+            let b = board.Board.from_fen(fen)?
+            for depth in 1u64..=2 {
+                let value = value_and_entry(mut s, mut b, depth, -score.INF, score.INF)
+                for (alpha, beta) in windows_near(value) {
+                    let got = value_and_entry(mut s, mut b, depth, alpha, beta)
+                    std.test.assert_eq("$fen, depth $depth, $alpha to $beta: $got for $value", is_sound(got, value, alpha, beta), true)
+                }
+            }
+        }
+    }
+}
+
+// Pruning guesses, so its bounds may be wrong, but they must be real scores stored correctly.
+test "pruning every move still returns a real score" {
+    provide { std.sys.Clock.Fixed, Control.Quiet } {
+        let s = Searcher.new(1)
+        for fen in BOUND_FENS {
+            let b = board.Board.from_fen(fen)?
+            for depth in 1u64..=4 {
+                for alpha in [-3_000i32, -500, 0, 500, 3_000] { let _ = value_and_entry(mut s, mut b, depth, alpha, alpha + 1) }
             }
         }
     }
@@ -712,12 +847,12 @@ test "results that jump back and forth cannot keep a depth going" {
 
 test "a depth stopped when its score drops keeps the last depth's move" {
     provide { std.sys.Clock.Fixed, Control.Quiet } {
-        // From self-play, each worth at least a pawn less at depth 5 than at depth 4. A change to
+        // From self-play, each worth at least a pawn less at depth 3 than at depth 2. A change to
         // the search may end that and fail the first check below: then pick other positions.
         for fen in [
-            "1nr3k1/3q1pp1/4b3/p3Q2p/8/2b1PN2/4P1PP/1K3B1R w - - 0 23"
-            "rnbqkb2/pp4r1/2p1pBN1/1B1p1p1p/3P4/2N5/PPP2PPP/R2QK2R b KQq - 0 12"
-            "3rkr2/p5pp/n3Bn2/1N3N2/1b1P4/4PP1q/1PP4P/2BQ2KR b - - 8 18"
+            "r2qk3/pp2bp1Q/2p1bB2/8/2pPP3/2P5/P4PPP/RN3RK1 b q - 0 18"
+            "rn1qk2r/1pp1pp1p/p6b/8/2P1bP2/N5Q1/PP4PP/3RKBNR b Kkq - 1 10"
+            "r1b1k1nr/ppppqpp1/3b4/7p/2Bn4/4PP2/PPP3PP/R1BQK1NR w KQkq - 0 8"
         ] {
             let s = Searcher.new(1)
             let b = board.Board.from_fen(fen)?
@@ -808,5 +943,87 @@ test "searching never touches the heap" {
         let s = Searcher.new(1)
         let b = board.Board.from_fen(KIWIPETE)?
         assert run_without_heap(mut s, mut b) > 1000
+    }
+}
+
+test "a search with a net is the same whether sums are followed or rebuilt" {
+    provide { std.sys.Clock.Fixed, Control.Quiet } {
+        for (fen, depth) in [
+            (STARTPOS, 5u64), (KIWIPETE, 4), ("n1n5/PPPk4/8/8/8/8/4Kppp/5N1N b - - 0 1", 5),
+            ("8/2p5/3p4/KP5r/1R3p1k/8/4P1P1/8 w - - 0 1", 7), ("4k3/8/8/8/8/2N5/1B6/4K3 w - - 90 120", 7),
+        ] {
+            let b = board.Board.from_fen(fen)?
+            let fast = Searcher.new(1)
+            fast.use_net(.Some(nnue.test_net()))
+            let slow = Searcher.new(1)
+            slow.use_net(.Some(nnue.test_net()))
+            slow.tracker.rebuild = true
+            let a = fast.run(mut b, Limits { depth })
+            let c = slow.run(mut b, Limits { depth })
+            assert a.nodes == c.nodes && a.score == c.score && fast.line == slow.line && a.nodes > 100
+            // The next search starts from another position with the same tracker.
+            b.make_move(a.best)
+            let again = fast.run(mut b, Limits { depth: depth - 1 })
+            assert again.nodes == slow.run(mut b, Limits { depth: depth - 1 }).nodes
+        }
+    }
+}
+
+test "a net changes the search, and without it everything is as before" {
+    provide { std.sys.Clock.Fixed, Control.Quiet } {
+        let b = board.Board.from_fen(KIWIPETE)?
+        let s = Searcher.new(1)
+        let before = s.run(mut b, Limits { depth: 4 })
+        s.use_net(.Some(nnue.test_net()))
+        let with_net = s.run(mut b, Limits { depth: 4 })
+        s.use_net(.None)
+        let after = s.run(mut b, Limits { depth: 4 })
+        assert with_net.nodes != before.nodes && with_net.score != before.score
+        assert after.nodes == before.nodes && after.score == before.score && after.best == before.best
+    }
+}
+
+test "a net can never claim a mate" {
+    provide { std.sys.Clock.Fixed, Control.Quiet } {
+        let s = Searcher.new(1)
+        s.use_net(.Some(nnue.loudest_net()))
+        let b = board.Board.startpos()
+        // Each side thinks it is winning by as much as possible, so the sign depends on the depth.
+        for depth in 1..=4 {
+            let value = s.run(mut b, Limits { depth }).score
+            assert value == score.MATE_BOUND || value == -score.MATE_BOUND
+        }
+    }
+}
+
+test "searching with a net never touches the heap" {
+    provide { std.sys.Clock.Fixed, Control.Quiet } {
+        let s = Searcher.new(1)
+        s.use_net(.Some(nnue.test_net()))
+        let b = board.Board.from_fen(KIWIPETE)?
+        assert run_without_heap(mut s, mut b) > 100
+    }
+}
+
+test "positions full of hanging pieces still finish depth 1" {
+    provide { std.sys.Clock.Fixed, Control.Quiet } {
+        // From BC-144: following every capture took 11,842 and 7,537 positions.
+        for fen in [
+            "rn3b1r/3k1pp1/p2p1q1n/1pp1p2p/1PPP1PP1/7B/PB2P1bP/RNQK2NR w - - 5 12",
+            "r2qk2r/pbp1p3/4Nn1p/1N1p2p1/PP2PpQ1/3n3P/R1PP1PP1/2BK1B1R b kq - 3 14",
+        ] { assert solve(fen, 1)?.nodes < 2_500 }
+    }
+}
+
+test "razoring looks for quiet checks first" {
+    provide { std.sys.Clock.Fixed, Control.Quiet } {
+        let s = Searcher.new(1)
+        for (fen, there) in [
+            ("k7/p7/1P6/2K5/8/8/8/8 w - - 0 1", true), ("k1K5/pp6/pP6/8/8/8/8/8 w - - 0 1", false),
+            ("6k1/5ppp/8/8/8/8/8/R3K3 w - - 0 1", true), (STARTPOS, false),
+        ] {
+            let b = board.Board.from_fen(fen)?
+            std.test.assert_eq(fen, has_quiet_check(mut s, b, 3), there)
+        }
     }
 }

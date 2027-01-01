@@ -1,3 +1,6 @@
+// Copyright (C) 2026 Faltiy
+// SPDX-License-Identifier: GPL-3.0-only
+
 // The position: piece bitboards, a mailbox for lookups by square, the game state, and the
 // history that undoing moves and detecting repetitions need.
 //
@@ -259,7 +262,7 @@ priv fn rights_lost_table() -> [CastlingRights; 64] {
 priv const RIGHTS_LOST: [CastlingRights; 64] = rights_lost_table()
 
 /// Where the rook starts and ends for a castling king move that ends on `king_to`.
-priv fn castling_rook(king_to: Square) -> (Square, Square) {
+pub fn castling_rook(king_to: Square) -> (Square, Square) {
     let rank = king_to.rank()
     if king_to.file() == 6 {
         (Square.new(7, rank), Square.new(5, rank))
@@ -269,7 +272,7 @@ priv fn castling_rook(king_to: Square) -> (Square, Square) {
 }
 
 /// The square of the pawn an en passant capture removes: beside `from`, not on `to`.
-priv fn ep_victim(m: Move) -> Square { Square.new(m.to().file(), m.from().rank()) }
+pub fn ep_victim(m: Move) -> Square { Square.new(m.to().file(), m.from().rank()) }
 
 /// Removes the state that is not pieces from the hash, or adds it back.
 priv fn toggle_state(mut b: Board) {

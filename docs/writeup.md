@@ -1,10 +1,10 @@
 # bloodchess — Project Writeup
 
 > **Status:** Milestone 2 — playable over UCI  
-> **Repository:** `Faltiy/bloodchess` (private)  
+> **Repository:** `Faltiy/bloodchess` (public)  
 > **Target Language:** [Blood](https://github.com/anomalyco/blood) (`v0.0.27`, pre-alpha)  
 > **Primary Target:** Native Windows `x86_64-pc-windows-msvc` (with WSL2 Linux as fallback)  
-> **License:** MIT  
+> **License:** GPL-3.0-only  
 > **Last Updated:** 2026-12-30
 
 ---
@@ -43,7 +43,7 @@ Why Blood makes an interesting host for a chess engine:
 ### Non-Goals (for v1)
 - NNUE / machine-learned evaluation. It follows once the classical search is strong enough to teach it: see [`training.md`](training.md).
 - Multi-threaded Lazy SMP search (keep v1 single-threaded and rock-solid; Blood's structured concurrency / `CachePadded<T>` makes SMP a clean v2 stretch goal).
-- Endgame tablebases (Syzygy) or opening books in v1.
+- Endgame tablebases (Syzygy), or an opening book that comes with the engine. It can read one you supply: see `BookFile` in section 4.7.
 - Custom GUI (use standard UCI clients first; native `pkg/ui` or WebAssembly UI is an optional stretch goal).
 
 ---
@@ -90,9 +90,14 @@ flowchart LR
 | `src/viriformat.blood` | Training games to bytes and back, in the format the bullet trainer reads | `std.bytes`, typed read errors |
 | `src/datagen.blood` | The `datagen` command: the engine plays itself and writes training games | A game depends only on seed, number, node limit and engine, so a killed run can continue |
 | `src/dataset.blood` | The `check-data` command: accepts or rejects a file of training games and reports what is in it | `needs { std.sys.Fs }`, tested on an in-memory file system |
-| `src/uci.blood` | UCI commands, options, output and time per move | `needs { std.sys.Stdio, std.sys.Clock }` |
+| `src/nnue.blood` | Neural nets: the `pack-net` command, the checks behind `EvalFile`, and the score of a position | `std.simd.i16x16`; tested to match the trainer's own code exactly |
+| `src/tracker.blood` | Follows the net's first layer from move to move during a search | One row per ply, allocated once; tested against a full rebuild |
+| `src/polyglot.blood`, `src/polyglot_keys.blood` | Polyglot opening books behind `BookFile`: the format's own position hash, lookup and choice of move | Binary search over the file's bytes, tested on an in-memory file system |
+| `src/uci.blood` | UCI commands, options, output and time per move | `needs { std.sys.Stdio, std.sys.Clock, std.sys.Fs }` |
 | `src/link.blood` | Reads stdin on a second task, so commands are heard during a search | `scope` / `fork`, `std.sync.Channel` |
 | `src/main.blood` | Entry point. `provide { std.sys.Host }` is allowed only in roots (`main` and tests) and is lazy | `pub fn main() -> u8` |
+| `scripts/check_repo.blood` | Fails on new code that is not Blood and on missing license headers | A `std`-only script; reads the file list from stdin |
+| `trainer/` | Trains the nets with bullet, in Rust. Not part of the engine, see `docs/training.md` | — |
 | `src/*_tests.blood` | Perft suite, FEN round-trip tests, property tests, zero-alloc `@budget` tests, mocked UCI tests | `provide { ... }`, property shrinking |
 
 ---
@@ -139,6 +144,7 @@ flowchart LR
 | Hidden heap allocations slowing down search | `@budget(max_heap_allocs: 0)` wrapper test around `perft` and `search` |
 | Brittle UCI parsing / clock timeout bugs | Effect-mocked unit tests using `provide { ... }` for fake `Stdio` and deterministic `Clock` |
 | Mates announced that are not there | `src/mate_tests.blood`: 40 positions whose mate distances a separate brute-force solver confirms. No announced mate may be shorter, and each reported line must end in mate |
+| Scores outside the window clamped to it, `-INF` leaking out, or stored as the wrong kind | `src/search_tests.blood`: with pruning off, results for narrow windows are compared with the full-window value, and each table entry with the result it came from |
 | Performance regressions | `blood bench --save baseline` → `blood bench --compare baseline` + `blood profile --asm` |
 
 ### 4.5 Evaluation Rules
@@ -184,7 +190,9 @@ python scripts/match.py new.exe old.exe --tc 8+0.08          # needs an idle one
 - **One `stop` per search:** a search reads no further than the first `stop`, so a later one still ends the search it was meant for. Before, quick `go infinite` / `stop` pairs could leave the engine thinking forever.
 - **Hostile input:** `scripts/uci_fuzz.py` plays random scenarios with garbage, damaged FENs, impossible clocks, 1,000-ply games and broken pipes. It checks for crashes, silence over 2 seconds, illegal moves and wrong positions. Setting `Hash` to 1024 MB may take longer than that, because the table is cleared first.
 - **Shutting down:** `quit`, end of input, a closed stdout and Ctrl+C each end a running search in under 100 ms (`scripts/shutdown_test.py`). A closed stdout is noticed at the next write. Ctrl+C is left to the operating system: the engine has no files to save, so it needs no handler.
-- **Stopping mid-search:** the answer is always a legal move. It is the last whole depth's move, unless the unfinished depth has already shown another one to be better. From depth 5 on, a depth first looks only within 25 centipawns of the last score; if every move falls below that, nothing from that pass is played, because it says only that all moves are worse than hoped. Stopped before any move was judged, the engine plays the first legal one. `0000` is sent only if no legal move exists, or `searchmoves` allows none.
+- **Stopping mid-search:** the answer is always a legal move. It is the last whole depth's move, unless the unfinished depth has already shown another one to be better. From depth 3 on, a depth first looks only within 25 centipawns of the last score; if every move falls below that, nothing from that pass is played, because it says only that all moves are worse than hoped. Stopped before any move was judged, the engine plays the first legal one. `0000` is sent only if no legal move exists, or `searchmoves` allows none.
+- **Net files:** `EvalFile` keeps the capitals and spaces of a path. Any file that is not a good net gives an `info string` with the reason and the classical evaluation, see `docs/training.md`.
+- **Opening books:** `BookFile` takes the path of a Polyglot `.bin` book; none is included, and without one nothing changes. While the position is in the book, `go` answers at once with one of its moves, chosen at random in proportion to their weights, and says so in an `info string`. A move of weight 0 is never played, and neither is an illegal one. `go infinite`, `go ponder`, `go mate` and `searchmoves` always search, and `bench` never uses a book. The random choice comes from the clock, so leave the book off when comparing two builds. A file that is not a book gives an `info string` with the reason. Books are keyed by Polyglot's hash, not ours: besides the other numbers, it counts an en passant square even if the capture would be illegal.
 - **Bounds and lines:** when a depth must be searched again because its score fell outside the window, an `info` line says so with `lowerbound` or `upperbound`. A program that reads scores should skip those, as `scripts/match.py` does. After a drop the line shown is still the last depth's. Lines come only from the search's own line table, never from the hash table, whose entries can be overwritten or lead round in circles. The fuzz test replays every line shown to see that it is legal.
 - **Forced mates:** once a depth goes past the end of a forced mate, no further depth is started, so the clock is not spent on a decided position. This holds for `go depth` too. `go mate n` stops at the first mate in `n` moves or fewer. `go infinite` and `go ponder` keep searching.
 - **Between moves of a game:** each `go` clears the killers, halves the history scores and keeps the countermoves and the hash table. `ucinewgame` clears them all, so the same game gives the same moves again.
@@ -195,12 +203,26 @@ python scripts/match.py new.exe old.exe --tc 8+0.08          # needs an idle one
 
 ### 4.8 Bench Signature
 
-`bloodchess bench [depth]`, also a UCI command, searches the 24 positions in `src/bench.blood` to a fixed depth (5 by default) and prints the total number of nodes. The count is the same on every run and machine, so it identifies how the search and evaluation behave:
+`bloodchess bench [depth]`, also a UCI command, searches the 24 positions in `src/bench.blood` to a fixed depth (9 by default) and prints the total number of nodes. The count is the same on every run and machine, so it identifies how the search and evaluation behave:
 
 - **Same number:** the change only made the code faster or cleaner. Compare the nodes per second.
 - **Different number:** the engine plays differently. Test it with a match (section 4.6) and update `bench.txt` in the same commit.
 
-Each position gets a new 16 MB table and new search state, whatever `Hash` is set to. The same count does not prove that nothing changed: a rare case may not come up in these positions. `bench` does not listen for `stop`.
+Each position gets a new 16 MB table and new search state, whatever `Hash` is set to. The same count does not prove that nothing changed: a rare case may not come up in these positions. The time covers only the searches, not creating the tables. `bench` does not listen for `stop`.
+
+### 4.9 Comparing Speed
+
+```powershell
+python scripts/speed.py new.exe old.exe              # about 30 seconds
+python scripts/speed.py new.exe old.exe --core 8     # both on one logical processor
+```
+
+For changes that keep the node count. Build both engines with the same flags. After one discarded run each, the script runs `bench` on both in turn, 15 times, and compares each run with the one beside it. It prints nodes per second, CPU cost, peak memory and two ratios with a 95% range for the median. It stops if the node counts differ.
+
+- **Go by the CPU cost**, which is in cycles on Windows. Time spent waiting for a busy computer does not count. It covers the whole process, with startup and table creation, so it slightly understates a gain in the search. At depth 5 most of the cost is startup, so stay at depth 9 or more. Builds from before BC-166 also count table creation in their wall time.
+- **A gain is real only if its whole range is above 1**, and a small one only if a second run agrees.
+- **How repeatable it is:** on 2026-12-31, with 94% of the other cores busy, an engine against a copy of itself gave 0.994x (0.989 to 1.016) by CPU cost, and 1.000x (0.984 to 1.007) on one core. By wall time the ranges were 0.983 to 1.055 and 0.934 to 1.071. So do not claim less than about 2% from a busy computer. The script warns when other programs use more than 20% of the other cores.
+- `--core` is the same as starting with `start /affinity`. It did not narrow the range on a busy computer, where other programs use that core too.
 
 ## 5. Development Environment & Toolchain
 
@@ -211,7 +233,7 @@ Primary target is **native Windows 10/11 x86-64** (`x86_64-pc-windows-msvc`, exp
   - Visual Studio C++ Build Tools (desktop C++ workload)
   - Windows 10 or 11 SDK
   - CPU: `x86-64-v3` (AVX2) default; set `BLOOD_CPU=generic` or `x86-64` on older CPUs
-- **Release flags:** all of these build and run on Windows with Blood 0.0.27 and LLVM 23: `--opt 3`, `--lto thin`, `--lto full`, `BLOOD_CPU=native`, and PGO. No speed is claimed yet, since there is no engine to measure. For PGO:
+- **Release flags:** build every exe with `--opt 3 --lto full`, as the gate and CI do. This includes the ones for matches and data generation. Never compare two builds with different flags. A build takes about 15 to 20 s instead of a few (see section 7), so leave the flags out when speed does not matter. `BLOOD_CPU=native`, `--lto thin` and PGO also build and run on Windows with Blood 0.0.27 and LLVM 23, but brief trials showed no gain over this (BC-167). PGO has not been tried with a profile from a full LTO build. For PGO:
   1. `blood build main --pgo generate=prof -o pgo.exe`, then run it on a typical workload.
   2. `llvm-profdata merge -o m.profdata prof\*.profraw` (`C:\Program Files\LLVM\bin`).
   3. `blood build main --pgo use=m.profdata -o bloodchess.exe`.
@@ -312,6 +334,8 @@ Record one row per measured change, on an idle machine, with the exact build fla
 |---|---|---|---|---|---|---|---|---|---|
 | M1 move generator | 2026-12-30 | BC-026 | `blood test --release` (-O3) | Ryzen 5 5600X, 1 thread | 22.9 M | 19.5 M | — | — | Pseudo-legal moves, each played and undone; no bulk counting. Median of 3; other programs were running. |
 | Legal generation | 2026-12-30 | BC-070 | `blood build` | Ryzen 5 5600X, 1 thread | — | — | — | — | Only legal moves are generated, from the checkers and pinned pieces. Against a build of the commit before, alternating runs, best of 9: 1.35x as fast on `startpos` perft(5), 1.30x on Kiwipete perft(4), 1.47x on position 6 perft(4). Other programs were running, so only the ratios mean anything. |
+| Honest `bench` time | 2026-12-31 | BC-166 | `blood build` | Ryzen 5 5600X, 1 thread | — | — | 2.40 M | — | Same engine, new clock: `bench` no longer times the creation of its 24 tables. Best of 12 alternating runs, old against new: 0.68 M and 1.65 M at depth 5, 2.13 M and 2.40 M at depth 9, which is now the default. Other programs were running. Do not compare with numbers from before. |
+| Full link-time optimization | 2026-12-31 | BC-167 | `--opt 3 --lto full` | Ryzen 5 5600X, 1 thread | — | — | 3.14 M | — | Against `blood build` of the same commit, `bench` at depth 9, 20 alternating runs: 1.38x as fast by CPU cycles (median, from 1.19 to 1.58) and 1.45x by wall time (1.18 to 1.86). Best runs: 299 ms against 433 ms. With the CPU full, the cycles said 1.39x. Same node count at depths 5 and 9. Once the computer had warmed up, a build took 14 to 21 s instead of 3 to 5 s. Other programs used about half the CPU, so the gain on an idle PC is still to be measured. |
 
 ### 7.1 Match Log
 
@@ -350,3 +374,11 @@ One row per tested change, rejected ones included. All matches use `scripts/matc
 | 2026-12-31 | Rooks behind passed pawns of either color, 5 centipawns in the middlegame and 20 in the endgame (BC-055) | `157b1b9`, before check extensions | 5,000 nodes each | 5,130 | 1991 / 1243 / 1896 | +6 ± 7 | Undecided | Seed 110, stopped after 18 minutes. Not added. |
 | 2026-12-31 | Distance of both kings to passed pawns, in the endgame (BC-055) | `157b1b9`, before check extensions | 5,000 nodes, 5,110 for the old build | 5,018 | 1957 / 1207 / 1854 | +7 ± 8 | Undecided | Seed 109, stopped after 18 minutes. |
 | 2026-12-31 | The same king distance term (BC-055) | Check extensions (`b712bd4`) | 5,000 nodes, 5,040 for the old build | 3,012 | 1164 / 790 / 1058 | +12 ± 10 | Accepted | Seed 211. About 1% more CPU time per node (median of 14 alternating runs from 0.89 to 1.18 times, other programs running). |
+| 2026-12-31 | Adapting the time per move to how settled the choice is, on branch `bc-056-time-management` (BC-056) | The same build without it (`b712bd4`) | 3+0.03 | 300 | 78 / 129 / 93 | -17 ± 29 | Undecided | On top of the full share below, without its limit of a quarter, 300 games gave +26 ± 28, against +48 ± 28 for the full share alone. Not added. |
+| 2026-12-31 | Starting new depths until the whole share of the clock is used, not half of it, and never more than a quarter of the clock for one move (BC-056) | The same build without it (`f70146e`) | 3+0.03 | 800 | 287 / 295 / 218 | +30 ± 18 | Accepted | Checked every 100 games. Openings that Stockfish scores within 60 centipawns. The computer was busy, so the engines ran at raised priority and got 94% of a core while thinking. Lost 7 games on time, main none: in each, the last move had at most 31 ms of processor time but took 0.15 to 0.8 s. |
+| 2026-12-31 | The same, with a longer clock (BC-056) | The same build without it (`f70146e`) | 10+0.1 | 120 | 39 / 56 / 25 | +41 ± 47 | Undecided | A check for losses on time, not a search for Elo: there were none, and the clock never fell below 0.31 s. |
+| 2026-12-31 | Single ideas for more depth at 5,000 nodes, each tried alone (BC-144) | `0aa64a2` (BC-150) | 5,000 nodes each | 1,506 to 1,752 each | — | see notes | Mixed | Seeds 145 to 147. Stronger late move reductions, `1 + ln(d) ln(n) / 1.75`: +17 ± 14. Only captures in check once one way out holds: +8 ± 14. Still stronger reductions: +7 ± 13. One ply less without a table move: +4 ± 14. Check extensions only near the leaves: +1 ± 13. Losing captures skipped near the leaves: +1 ± 14. Only recaptures after 4 plies of quiescence search: -1 ± 14. Razoring: -1 ± 13. All undecided. |
+| 2026-12-31 | Deeper but weaker (BC-144) | `0aa64a2` (BC-150) | 5,000 nodes each | 558 to 1,494 each | — | see notes | Rejected | Seeds 146 to 148. No check extensions: -27 ± 20. Smaller margins when the position is improving, as first tried for BC-053: -37 ± 24. Reverse futility at 55 centipawns a ply: -11 ± 15. Only recaptures after 2 plies: -16 ± 17. Reducing into quiescence search: -15 ± 16. Piece-square gains, pawn attacks and continuation history in move ordering: -37 ± 24, and no deeper. |
+| 2026-12-31 | The harmless ideas together, first version (BC-144) | `0aa64a2` (BC-150) | 5,000 nodes each | 1,024 | 397 / 311 / 316 | +28 ± 17 | Accepted | Seed 151, a fresh match after picking the best of four stacks. At 40,000 nodes (seed 152, 598 games): +38 ± 21. It hid quick mates, among them Morphy's mate in two, so it was changed once more. |
+| 2026-12-31 | The same, but no razoring when there is a quiet check, and root moves keep half their depth (BC-144) | `0aa64a2` (BC-150) | 5,000 nodes each | 448 | 203 / 121 / 124 | +62 ± 28 | Accepted | Seed 161. CPU time per node is the same (median of 14 alternating runs 1.00, from 0.78 to 1.36, other programs running). Median depth 7 instead of 5. Of 28 known mates it finds 23 within 2,000 nodes and 27 within 10,000; before, 26 and 28. |
+| 2026-12-31 | The same, with longer searches (BC-144) | `0aa64a2` (BC-150) | 40,000 nodes each | 1,266 | 463 / 422 / 381 | +23 ± 15 | Accepted | Seed 162. |

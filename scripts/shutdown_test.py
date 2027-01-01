@@ -1,3 +1,6 @@
+# Copyright (C) 2026 Faltiy
+# SPDX-License-Identifier: GPL-3.0-only
+
 """Checks that the built engine ends quickly and cleanly however it is told to stop.
 
 Usage: python scripts/shutdown_test.py [path to the engine]

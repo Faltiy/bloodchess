@@ -1,0 +1,284 @@
+// Copyright (C) 2026 Faltiy
+// SPDX-License-Identifier: GPL-3.0-only
+
+// Neural nets: reading, checking and making their files, and scoring positions with them.
+// `tracker.blood` keeps a net's sums up to date during a search.
+//
+// A net is `(768 -> width)x2 -> 1` with `i16` weights, in the order bullet's `simple` example saves
+// them: `width` weights for each of the 768 inputs, `width` biases, `2 * width` output weights and
+// the output bias. All numbers are little-endian.
+//
+// bullet's own file says nothing about itself, so a file made for another width or scale would load
+// and play badly without any error. Ours puts a header in front:
+//
+//   0  "BCNN"            8  QA        14  zero
+//   4  format version   10  QB        16  checksum of bytes 0 to 15 and the weights (u64)
+//   6  width            12  SCALE     24  the weights
+
+namespace nnue
+
+pub const INPUTS: u64 = 768
+pub const QA: u16 = 255
+pub const QB: u16 = 64
+pub const SCALE: u16 = 400
+
+priv const MAGIC: u32 = 0x4E4E_4342
+priv const VERSION: u16 = 1
+priv const HEADER_BYTES: u64 = 24
+/// One SIMD register of `i16`, so the kernels never have a remainder to handle.
+priv const WIDTH_STEP: u64 = 16
+priv const MAX_WIDTH: u64 = 1024
+/// The largest weights bullet can save: its optimizer keeps every weight within 1.98, which is then
+/// multiplied by QA, QB or both. Nothing in this file can overflow as long as these hold:
+/// - a sum in the first layer is at most 33 * 505 = 16,665, since a board has no more than 32 pieces;
+/// - an activated input times an output weight is at most 255 * 127 = 32,385, so it fits `i16`;
+/// - one of the 8 lanes of the final sum is at most 2,114,092,800 at `MAX_WIDTH`, so it fits `i32`.
+priv const MAX_FEATURE: i16 = 505
+priv const MAX_OUTPUT: i16 = 127
+priv const MAX_OUTPUT_BIAS: i16 = 32_313
+/// bullet fills its file up to a multiple of this by repeating `PADDING`.
+priv const PADDED_TO: u64 = 64
+priv const PADDING: str = "bullet"
+
+pub struct Net {
+    pub width: u64
+    /// All weights, in file order.
+    pub weights: Vec<i16>
+}
+
+/// What is wrong with a file.
+@derive(Copy, Eq, Show)
+pub enum NetError {
+    TooShort
+    NotANet
+    WrongVersion { version: u16 }
+    BadWidth { width: u64 }
+    /// Trained with other values of QA, QB or SCALE.
+    WrongScales
+    WrongSize { want: u64, got: u64 }
+    BadChecksum
+    /// Weight number `index` is larger than the trainer can make it.
+    TooLarge { index: u64 }
+    /// Not a size that bullet gives any width we support.
+    UnknownSize { got: u64 }
+    BadPadding
+}
+
+pub fn NetError.to_text(e: NetError) -> str {
+    match e {
+        .TooShort => "it is too short"
+        .NotANet => "it is not a bloodchess net; make one with pack-net"
+        .WrongVersion { version } => "it has format version $version, and this engine reads $VERSION"
+        .BadWidth { width } => "its width is $width, not a multiple of $WIDTH_STEP up to $MAX_WIDTH"
+        .WrongScales => "it was not made for QA $QA, QB $QB and SCALE $SCALE"
+        .WrongSize { want, got } => "it has $got bytes instead of $want"
+        .BadChecksum => "it is damaged: the checksum does not match"
+        .TooLarge { index } => "weight $index is larger than training allows"
+        .UnknownSize { got } => "$got bytes is not the size of a net of this shape"
+        .BadPadding => "it does not end the way bullet ends its files"
+    }
+}
+
+priv fn weight_bytes(width: u64) -> u64 { 2 * (INPUTS * width + width + 2 * width + 1) }
+
+priv fn is_width(width: u64) -> bool { width > 0 && width <= MAX_WIDTH && width % WIDTH_STEP == 0 }
+
+priv fn checksum(file: [u8]) -> u64 {
+    std.hash.xxh64(file[HEADER_BYTES..file.len], std.hash.xxh64(file[0..16], 0))
+}
+
+/// Reads and checks a whole file. Never traps, whatever the bytes are.
+pub fn Net.parse(file: [u8]) -> Net fails { NetError } {
+    if file.len < HEADER_BYTES { fail NetError.TooShort }
+    if std.bytes.load_u32_le(file, 0) != MAGIC { fail NetError.NotANet }
+    let version = std.bytes.load_u16_le(file, 4)
+    if version != VERSION { fail NetError.WrongVersion { version } }
+    let width = std.bytes.load_u16_le(file, 6).to_u64()
+    if !is_width(width) { fail NetError.BadWidth { width } }
+    let same = std.bytes.load_u16_le(file, 8) == QA && std.bytes.load_u16_le(file, 10) == QB
+        && std.bytes.load_u16_le(file, 12) == SCALE
+    if !same { fail NetError.WrongScales }
+    let want = HEADER_BYTES + weight_bytes(width)
+    if file.len != want { fail NetError.WrongSize { want, got: file.len } }
+    if std.bytes.load_u64_le(file, 16) != checksum(file) { fail NetError.BadChecksum }
+
+    let weights: Vec<i16> = Vec.with_capacity(weight_bytes(width) / 2)
+    let at = HEADER_BYTES
+    while at < file.len {
+        weights.push(std.bytes.load_i16_le(file, at))
+        at += 2
+    }
+    for i in 0..weights.len() {
+        let limit = if i < OUTPUTS_AT * width { MAX_FEATURE } else if i < OUTPUT_BIAS_AT * width { MAX_OUTPUT } else { MAX_OUTPUT_BIAS }
+        if weights[i] > limit || weights[i] < -limit { fail NetError.TooLarge { index: i } }
+    }
+    Net { width, weights }
+}
+
+/// Turns the `quantised.bin` that bullet saves into our format. The width follows from the size.
+pub fn pack(raw: [u8]) -> std.bytes.Bytes fails { NetError } {
+    let width = WIDTH_STEP
+    while width <= MAX_WIDTH && raw.len > padded(weight_bytes(width)) { width += WIDTH_STEP }
+    let size = weight_bytes(width)
+    if !is_width(width) || raw.len != padded(size) { fail NetError.UnknownSize { got: raw.len } }
+    for i in size..raw.len {
+        if raw[i] != PADDING.byte((i - size) % PADDING.len()) { fail NetError.BadPadding }
+    }
+    let out = std.bytes.Bytes.with_capacity(HEADER_BYTES + size)
+    out.push_u32_le(MAGIC)
+    for n in [VERSION, width.to_u16(), QA, QB, SCALE, 0u16] { out.push_u16_le(n) }
+    out.push_u64_le(0)
+    out.push_bytes(raw[0..size])
+    let sum = checksum(out.view_of())
+    out.put_u64_le(16, sum)
+    // Finds weights that are too large before the file is used anywhere.
+    let _ = Net.parse(out.view_of())?
+    out
+}
+
+priv fn padded(bytes: u64) -> u64 { (bytes + PADDED_TO - 1) / PADDED_TO * PADDED_TO }
+
+/// Where the biases, output weights and output bias start, in units of the width.
+priv const BIASES_AT: u64 = 768
+priv const OUTPUTS_AT: u64 = 769
+priv const OUTPUT_BIAS_AT: u64 = 771
+
+/// The input for a piece: own pieces before the other side's, then by kind and square. Black sees
+/// the board turned over, so that both players' first rank is the same.
+priv fn input_of(view: Color, p: Piece, s: Square) -> u64 requires !p.is_none() && !s.is_none() {
+    let side: u64 = if p.color() == view { 0 } else { 384 }
+    side + 64 * p.kind().index() + (if view == Color.White { s } else { s.flip_rank() }).index()
+}
+
+/// The first layer's sums as `view` sees the board, worked out from nothing. They go into the
+/// `width` numbers from `to` on.
+pub fn Net.refresh(net: Net, b: board.Board, view: Color, mut sums: [i16], to: u64) {
+    let weights: [i16] = net.weights
+    let columns: [u64; 32] = [0; 32]
+    let count: u64 = 0
+    let left = b.occupied
+    while left != 0 {
+        let s = bitboard.pop_lsb(mut left)
+        columns[count] = input_of(view, b.piece_at(s), s) * net.width
+        count += 1
+    }
+    let at: u64 = 0
+    while at < net.width {
+        let sum = std.simd.i16x16.load_slice(weights, BIASES_AT * net.width + at)
+        for i in 0..count {
+            sum = std.simd.i16x16.wrapping_add(sum, std.simd.i16x16.load_slice(weights, columns[i] + at))
+        }
+        std.simd.i16x16.store_slice(sum, mut sums, to + at)
+        at += WIDTH_STEP
+    }
+}
+
+/// The second layer: the score in centipawns for the player to move, whose sums start at `us`.
+pub fn Net.output(net: Net, sums: [i16], us: u64, them: u64) -> i32 {
+    let first = OUTPUTS_AT * net.width
+    let lanes = std.simd.i32x8.wrapping_add(
+        activate(net, sums, us, first),
+        activate(net, sums, them, first + net.width),
+    ).to_array()
+    let sum: i64 = 0
+    for i in 0..8 { sum += lanes[i].to_i64() }
+    scale(net, sum)
+}
+
+/// `clamp(x, 0, QA)^2 * weight`, added up in 8 lanes. Multiplying by the weight first keeps the
+/// product in `i16`, and `madd` then does the second multiplication in `i32`.
+@inline
+priv fn activate(net: Net, sums: [i16], from: u64, first: u64) -> simd<i32, 8> {
+    let weights: [i16] = net.weights
+    let zero = std.simd.i16x16.splat(0)
+    let most = std.simd.i16x16.splat(QA.to_i16())
+    let total = std.simd.i32x8.splat(0)
+    let at: u64 = 0
+    while at < net.width {
+        let x = std.simd.i16x16.min(std.simd.i16x16.max(std.simd.i16x16.load_slice(sums, from + at), zero), most)
+        let w = std.simd.i16x16.load_slice(weights, first + at)
+        total = std.simd.i32x8.wrapping_add(total, std.simd.i16x16.madd(x * w, x))
+        at += WIDTH_STEP
+    }
+    total
+}
+
+/// Turns the sum into centipawns exactly as bullet's example does. Both divisions round towards
+/// zero. Done in `i64`: after the multiplication `i32` is too small even at width 128.
+priv fn scale(net: Net, sum: i64) -> i32 {
+    let bias = net.weights[OUTPUT_BIAS_AT * net.width].to_i64()
+    ((sum / QA.to_i64() + bias) * SCALE.to_i64() / (QA.to_i64() * QB.to_i64())).to_i32()
+}
+
+/// Centipawns from the side to move's point of view, worked out from nothing.
+pub fn Net.evaluate(net: Net, b: board.Board) -> i32 {
+    let sums: [i16; 2048] = [0; 2048]
+    net.refresh(b, b.side, mut sums, 0)
+    net.refresh(b, b.side.flip(), mut sums, net.width)
+    net.output(sums, 0, net.width)
+}
+
+/// The same one number at a time, as bullet's example has it. Slow, and with overflow checks: the
+/// tests compare `evaluate` with it.
+pub fn Net.evaluate_plain(net: Net, b: board.Board) -> i32 {
+    let sum: i64 = 0
+    for (view, first) in [(b.side, OUTPUTS_AT), (b.side.flip(), OUTPUTS_AT + 1)] {
+        for i in 0..net.width {
+            let x = net.weights[BIASES_AT * net.width + i]
+            let left = b.occupied
+            while left != 0 {
+                let s = bitboard.pop_lsb(mut left)
+                x += net.weights[input_of(view, b.piece_at(s), s) * net.width + i]
+            }
+            let y = std.num.clamp(x.to_i64(), 0, QA.to_i64())
+            sum += y * y * net.weights[first * net.width + i].to_i64()
+        }
+    }
+    scale(net, sum)
+}
+
+/// Reads the net in `path`, or says why it cannot be used. Looks at the size first, so a huge file
+/// named by mistake is not read into memory.
+pub fn load(path: str) -> Result<Net, str> needs { std.sys.Fs } {
+    let data = std.bytes.Bytes.new()
+    try {
+        let about = std.sys.Fs.stat(path)?
+        if about.kind == std.sys.FileKind.Dir { return .Err("it is a folder") }
+        // A device such as /dev/zero says it is empty and then never ends.
+        if about.kind != std.sys.FileKind.File { return .Err("it is not a regular file") }
+        if about.len > HEADER_BYTES + weight_bytes(MAX_WIDTH) { return .Err("it is too large to be a net") }
+        std.sys.Fs.read_into(path, mut data)?
+    } catch {
+        std.sys.IoError { kind, .. } => { return .Err("it cannot be read ($kind)") }
+    }
+    match try Net.parse(data.view_of()) {
+        .Ok(net) => .Ok(net)
+        .Err(e) => .Err(e.to_text())
+    }
+}
+
+/// `pack-net QUANTISED.BIN OUT`. Returns 0 if `OUT` was written and 2 if not.
+pub fn command(args: [str]) -> u8 needs { std.sys.Stdio, std.sys.Fs } {
+    if args.len != 2 {
+        std.sys.Stdio.eprintln("usage: bloodchess pack-net QUANTISED.BIN OUT")
+        return 2
+    }
+    let raw = std.bytes.Bytes.new()
+    std.sys.Fs.read_into(args[0], mut raw) catch { std.sys.IoError { kind, .. } => {
+        std.sys.Stdio.eprintln("bloodchess: cannot read ${args[0]}: $kind")
+        return 2
+    } }
+    match try pack(raw.view_of()) {
+        .Ok(file) => {
+            std.sys.Fs.write(args[1], file.view_of().to_vec()) catch { std.sys.IoError { kind, .. } => {
+                std.sys.Stdio.eprintln("bloodchess: cannot write ${args[1]}: $kind")
+                return 2
+            } }
+            0
+        }
+        .Err(e) => {
+            std.sys.Stdio.eprintln("bloodchess: cannot use ${args[0]}: ${e.to_text()}")
+            2
+        }
+    }
+}

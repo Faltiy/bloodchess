@@ -1,3 +1,6 @@
+// Copyright (C) 2026 Faltiy
+// SPDX-License-Identifier: GPL-3.0-only
+
 // Zobrist keys: one random 64-bit number per board feature. A position's hash is the XOR of
 // the keys of everything on the board, so a move updates it by XORing only what changed.
 

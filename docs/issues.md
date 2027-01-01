@@ -3,7 +3,7 @@
 > **Status:** Living backlog v0.4 (full overlap audit + missed gaps added)  
 > **Repository:** `Faltiy/bloodchess` (private)  
 > **Language:** Blood `v0.0.27` (pre-alpha; Windows `x86_64-pc-windows-msvc` is experimental)  
-> **Total Tracked Issues:** 165 (`BC-001` through `BC-165`)  
+> **Total Tracked Issues:** 171 (`BC-001` through `BC-171`)  
 > **Last Updated:** 2026-12-31
 
 This document captures every engineering issue required to take `bloodchess` from its current Milestone 0 scaffold (`src/main.blood` stub) to a verified, rock-solid, club-level UCI chess engine — plus polish and v2 stretch goals. It is structured so each issue can be promoted directly into a GitHub Issue on `Faltiy/bloodchess` once reviewed.
@@ -59,6 +59,8 @@ flowchart LR
 | **Neural Net Training** | `BC-142` – `BC-154` | 13 | Soft node limit, viriformat files, label quality, data generation runs, dataset checks, bullet trainer, weight loading, exactness tests, accumulators, net 1, net testing rules, score scale, later nets |
 | **Evaluation Research Gaps** | `BC-155` – `BC-162` | 8 | 50-move scores in the table, one adjusted evaluation, color-symmetric search, material scaling, evaluation doubt, optimism, false mates, evaluation error report |
 | **Where Stockfish Is Weak** | `BC-163` – `BC-165` | 3 | Mates and zugzwangs hidden by pruning, blocked positions and fortresses, real rating and distance to Stockfish |
+| **Same Search, Less Time** | `BC-166` – `BC-170` | 5 | Honest `bench` timing, full link-time optimization, cheaper evaluation, legality and check tests, all with the same node count |
+| **Attribution** | `BC-171` | 1 | Credit Claude Code in the README, not as a contributor |
 
 ---
 
@@ -734,7 +736,7 @@ Inspecting the repository against the locally installed Blood `v0.0.27` toolchai
 ### BC-057 — Set up SPRT & gauntlet Elo measurement pipeline (`scripts/` + `docs/writeup.md`)
 - **Priority:** `P2` | **Labels:** `testing`, `perf` | **Depends on:** `BC-039`
 - **Scope:**
-  - Add reproducible FastChess / CuteChess CLI scripts (`scripts/sprt.ps1`, `scripts/gauntlet.ps1`) with an unbiased opening suite (e.g., UHO/8moves_v3 EPD, documenting license/source).
+  - Add reproducible FastChess / CuteChess CLI scripts (`scripts/sprt.blood`, `scripts/gauntlet.blood`) with an unbiased opening suite (e.g., UHO/8moves_v3 EPD, documenting license/source).
   - Document standard test protocol (`elo0=0, elo1=5` or `10`, `alpha=0.05, beta=0.05`, TC `8+0.08` or `10+0.1`, fixed hash).
   - Enforce discipline: record every accepted AND rejected patch in `docs/writeup.md`.
 - **Acceptance Criteria:**
@@ -1116,7 +1118,7 @@ Inspecting the repository against the locally installed Blood `v0.0.27` toolchai
 - **Acceptance Criteria:**
   - Design note comparing accuracy/NPS of both approaches; verified top-`K` distinct legal PV lines emitted in descending score order.
 
-#### BC-090 — Build automated SPSA parameter tuning driver (`scripts/spsa.py` or `.ps1`)
+#### BC-090 — Build automated SPSA parameter tuning driver (`scripts/spsa.blood`)
 - **Priority:** `P2` | **Labels:** `testing`, `perf`, `enhancement` | **Depends on:** `BC-057`, `BC-075`
 - **Inspired by:** Andrew Grant's OpenBench & Stockfish Fishtest SPSA tuning.
 - **Scope:**
@@ -1691,11 +1693,11 @@ Critical correctness, Windows/Blood runtime, UCI compliance, and tooling gaps su
 ### BC-141 — Third-party data, table & code license attribution audit (`THIRD_PARTY_NOTICES.md`)
 - **Priority:** `P3` | **Labels:** `documentation` | **Depends on:** `BC-062`
 - **Scope:**
-  - Audit and credit all external assets/tables/references included or referenced by MIT-licensed `bloodchess`:
+  - Audit and credit all external assets/tables/references included or referenced by GPL-licensed `bloodchess`:
     - PeSTO evaluation tables (if adopted)
     - Magic constants (if pre-computed externally vs generated in-repo)
     - Perft suites, WAC 300, STS, UHO/8moves opening books
-    - Syzygy / Fathom license compatibility (`MIT` vs `GPL` if ever linked in `BC-067`!)
+    - Syzygy / Fathom license compatibility with GPL-3.0-only, if ever linked in `BC-067`
     - NNUE training datasets (`Lc0` ODbL vs clean-room self-play `BC-101`).
 - **Acceptance Criteria:**
   - `THIRD_PARTY_NOTICES.md` accurately lists every external asset and license with zero unattributed imports.
@@ -2001,6 +2003,87 @@ Problems that Stockfish's own developers and users report, where a different eng
 - **Acceptance Criteria:**
   - One command gives a rating with a margin and the current Stockfish handicap.
   - Both are logged in `docs/writeup.md` with versions, time control and hardware.
+
+---
+
+## Same Search, Less Time (`BC-166`–`BC-170`)
+
+Changes that make each node cheaper and leave the search exactly as it is. The rule for all of them: `bench` must give the same node count, at depth 5 and at depth 9. If it does not, the change belongs in a match (section 4.6 of `docs/writeup.md`), not here.
+
+**What was measured (2026-12-31, commit `6cffcf6`, Ryzen 5 5600X, other programs running):** no single function dominates, so gains will be small and have to add up. Blood's CPU sampler does not run on Windows, so the samples came from a small script of our own, which cannot tell some private functions apart. On this busy PC, wall time varied by more than the gain of any single code change, even over nine alternating runs. Counting the CPU cycles of the process (`QueryProcessCycleTime`) was steadier but still not enough for gains of a few percent. So do BC-138 (#138) before BC-168 to BC-170, and measure on an idle PC.
+
+**Tried without a gain:** finding the best remaining move in `best_left` with one loop inside `MoveScores`, to save bounds checks.
+
+**Older issues that also save time per node:** BC-074 (#74, generate moves in stages), BC-079 (#79, keep the evaluation in the table) and BC-094 (#94, prefetch the table). They can change the node count, so they may need a match.
+
+### BC-166 — Keep table setup out of the `bench` time (`src/bench.blood`) (#230)
+- **Priority:** `P1` | **Labels:** `bug`, `testing`, `perf` | **Depends on:** BC-072 (#72)
+- **Scope:**
+  - `bench.run` starts its clock before creating the 24 searchers, so the time includes filling 24 tables of 16 MB. That takes about 80 ms: `bench 1` searches 1,831 nodes in 86 ms.
+  - At the default depth 5 this is over half of the 105 to 170 ms total. `bench` then reports 0.4 to 0.6 M nodes per second, while the same build reports about 1.65 M at depth 9.
+  - Time only the searches. Add up the time around each `Searcher.run`, or create the searchers first.
+  - Depth 5 now searches only 64,340 nodes, too few to time. Either raise `DEFAULT_DEPTH`, as its comment suggests, which changes `bench.txt`, or document a deeper `bench N` for speed.
+- **Acceptance Criteria:**
+  - The node count at each depth is unchanged.
+  - Nodes per second at the default depth is no longer dominated by setup. The old and new numbers are in `docs/writeup.md`.
+
+### BC-167 — Build releases with full link-time optimization (`scripts/` + `docs/writeup.md`) (#231)
+- **Priority:** `P1` | **Labels:** `perf`, `toolchain` | **Depends on:** BC-166 (#230)
+- **Scope:**
+  - Build with `--opt 3 --lto full` instead of the defaults. This takes one experiment out of BC-058 (#58), because it looks like the largest single gain.
+  - Measured on `bench 9`, same 939,649 nodes, other programs running: 1.16 times as fast comparing best runs by wall time, and 1.11 times by CPU cycles. Medians said 1.2 to 1.36. A second, noisier wall time run disagreed with itself: 0.97 by best runs, 1.20 by median. So confirm the size of the gain on an idle PC first.
+  - `--opt 3` alone and `BLOOD_CPU=native` showed no gain in best runs. `--lto thin` gave about 1.08. One PGO trial showed no gain either, and with thin LTO its profile did not match the build. Retry PGO with a profile collected from a full LTO build.
+  - Use the same flags in `scripts/verify.ps1`, in CI and wherever an exe is built for matches or data generation. Never compare two builds with different flags.
+- **Acceptance Criteria:**
+  - `bench` gives the same node count at depths 5 and 9 with the old and new flags.
+  - `scripts/uci_fuzz.py` and `scripts/shutdown_test.py` pass on the new exe, and the deep perft tests still pass.
+  - The gain on an idle PC and the change in build time are in `docs/writeup.md`.
+
+### BC-168 — Stop recomputing what the evaluation already knows (`src/eval.blood` + `src/board.blood`) (#232)
+- **Priority:** `P2` | **Labels:** `perf`, `eval` | **Depends on:** BC-138 (#138), BC-167 (#231)
+- **Scope:**
+  - `piece_score` visits every piece on each call to add up piece values and the phase. Keep the three sums in `Board` instead, changed only by `put` and `take`, like the hash.
+  - `passed_pawns` is computed twice per color, in `passed_score` and again in `king_race`. Compute it once and pass it to both. `king_race` can also skip pawns whose `KING_RACE` weight is 0.
+  - `rook_files` computes the pawn files of both colors twice. Compute them once.
+  - Do these as separate commits and keep only those that measure faster. The first two were tried and keep the node count, but neither gain could be told from noise alone. Together with the changes in BC-169 (#233) and a tighter `best_left` they gave 1.07 to 1.17 times the speed on top of full LTO.
+  - A neural net (BC-151, #168) replaces this evaluation, so do not spend long here. Until then, data generation gets faster too.
+- **Acceptance Criteria:**
+  - Same `bench` node count at depths 5 and 9, and every evaluation test passes.
+  - `broken_invariant` checks the stored sums against a full recount, so the existing make and unmake tests cover them, FEN loading included.
+
+### BC-169 — Make legality tests cheaper (`src/movegen.blood` + `src/search.blood`) (#233)
+- **Priority:** `P2` | **Labels:** `perf`, `movegen`, `search` | **Depends on:** BC-138 (#138), BC-167 (#231)
+- **Scope:**
+  - `is_safe_for_king` collects every attacker of a square with `attackers_to`, then only asks whether there is one. Stop at the first, as `is_attacked` does, but with the king taken off the board. `attackers_to` took about 7% of samples. Exchange evaluation uses it as well, so not all of that can be saved.
+  - Quiescence search plays each capture, tests for check and takes illegal ones back. Use `movegen.is_legal` with one `king_threats` per position instead, and compute that only if there are captures. This is not certain to win: most captures are legal, and `king_threats` costs something too.
+  - Separate commits again. Both were tried and keep the node count, but neither gain could be told from noise alone.
+  - Different from BC-069 (#69), which would store the threats with each position, and from BC-074 (#74), which would generate fewer moves.
+- **Acceptance Criteria:**
+  - Same `bench` node count at depths 5 and 9. Perft and `scripts/diff_fuzz.py` pass.
+  - Each change that stays has its own measured gain in `docs/writeup.md`.
+
+### BC-170 — Ask about check and rare draws only once (`src/search.blood` + `src/rules.blood`) (#234)
+- **Priority:** `P2` | **Labels:** `perf`, `search` | **Depends on:** BC-138 (#138), BC-167 (#231)
+- **Scope:**
+  - Found by reading the code and not tried yet.
+  - After playing a late quiet move, `negamax` tests whether it gives check, to decide on a reduction. The child then tests the same thing on entry, and `movegen.legal` finds the checkers a third time. Pass the answer down, and reuse it when a reduced move is searched again.
+  - `is_insufficient_material` and `is_wrong_bishop_draw` run at every node, though both need very few pieces. Test something cheap first, such as whether both sides still have a piece other than king, pawns and bishops. The guard must never skip a real draw. `is_wrong_bishop_draw` took about 1.4% of samples.
+  - If BC-069 (#69) is done first, the check part is already covered.
+- **Acceptance Criteria:**
+  - Same `bench` node count at depths 5 and 9. All rules and mate tests pass.
+  - A test compares the guarded draw tests with the unguarded ones on random positions with few pieces.
+
+---
+
+## Attribution (`BC-171`)
+
+### BC-171 — Keep Claude out of the contributor list (`AGENTS.md` + `.github/`) (#245)
+- **Priority:** `P1` | **Labels:** `documentation`, `toolchain` | **Depends on:** nothing
+- **Scope:**
+  - GitHub counts co-authors as contributors, so commits must not name Claude. `README.md` credits Claude Code instead.
+  - Work through the checklist in #245 until one full pass finds nothing. It covers the rule, a CI check, the history and the other branches.
+- **Acceptance Criteria:**
+  - No commit on `main` names Claude as author, committer or co-author, and CI rejects new ones.
 
 ---
 

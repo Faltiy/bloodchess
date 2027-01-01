@@ -29,18 +29,146 @@ Steps 5 and 6 need only a small test file, so they can run alongside steps 1 to 
 
 **Why step 1 is first.** On 2026-12-30 (`4000e37`), over 180 positions, 5,000 nodes reached a median depth of only 3, and 41 positions got no further than depth 2. A net trained on that would learn from weak answers.
 
+**Step 1 is done (BC-144, 2026-12-31).** `blood run --release scripts/depth.blood -- bloodchess.exe` measures it: 180 positions after 8 to 40 random moves, and 180 from the engine's own games, each with an empty table.
+
+| Engine | Nodes | Random positions: median, mean | Own games: median, mean |
+|---|---|---|---|
+| `0aa64a2`, before | 5,000 | 5, 4.95 | 5, 4.92 |
+| BC-144 | 5,000 | **7**, 6.67 | 6, 6.40 |
+| `0aa64a2`, before | 20,000 | 7, 7.12 | 7, 7.07 |
+| BC-144 | 20,000 | 10, 9.80 | 10, 9.88 |
+
+The goal of 7 is for the random positions, as in the first measurement. Real games are about a quarter of a ply harder and still have a median of 6. The 7 also held on two sets of 400 other random positions (`--seed 2` and `3`), and every position finished depth 1. The few that stop at depth 2 have a forced mate, which ends the search.
+
+Depth alone proves little: several changes that searched deeper lost games. Measure depth and play a match, see the log in section 7.1 of `docs/writeup.md`.
+
 ## Net 1
 
 | | Choice | Reason |
 |---|---|---|
 | Shape | `(768 -> 128)x2 -> 1`, SCReLU | bullet's own starting point. Bigger designs need more data |
 | Numbers | `i16`, QA 255, QB 64, SCALE 400 | bullet's `simple` example, and its products fit `i16` |
-| Size | 98,689 weights, about 193 KB | Close to a `const` array Blood is known to compile |
+| Size | 98,689 weights, about 193 KB | Compiled into the engine, see [Loading a net](#loading-a-net) |
 | Final sum | `i64` | `i32` can overflow after scaling, and Blood traps on that |
 | Data file | viriformat | bullet reads it directly, at 4 bytes per move |
 | Held back | 5% of games | Splitting by position would leak near-copies |
 
 A Blood prototype of the SIMD output layer (`std.simd.i16x16`) matched plain code on 2,000 random inputs and on the worst case. Its speed has not been measured.
+
+## Training a net
+
+`trainer/` is a small Rust program that uses bullet at commit `43e36092f8d659da15de82e9c7c2267bda48afdb`, fixed in `trainer/Cargo.toml` and `Cargo.lock`. It is not part of the engine, and neither the gate nor CI builds it. Do not share built copies: bullet builds in GPL and AGPL crates, see [THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md).
+
+**Setup on Windows**, once:
+
+```powershell
+winget install --id Rustlang.Rustup -e
+winget install --id Nvidia.CUDA -e --version 13.3
+```
+
+- The CUDA version must not be newer than the one the graphics driver supports, which `nvidia-smi` shows at the top right. Plain `winget install` takes the newest.
+- The Visual Studio C++ tools are needed too, as for the engine.
+- Open a new terminal afterwards, so that `CUDA_PATH` and `PATH` are set. `trainer/rust-toolchain.toml` picks the Rust version by itself.
+
+**Build and train**, in the folder `trainer`:
+
+```powershell
+cargo build --release --locked
+.\target\release\trainer.exe D:\data\set1\seed-1.vf D:\data\set1\seed-2.vf --name net1
+..\bloodchess.exe pack-net checkpoints\net1-40\quantised.bin net1.net
+```
+
+Without arguments the trainer lists its options. The defaults are those of bullet's example: 40 superbatches of 6,104 batches, each of 16,384 positions. Several files are mixed game by game.
+
+**To compare a data file with bullet's own reader**, build its tool and count. Games and positions must equal those of `check-data`:
+
+```powershell
+cargo install --locked --git https://github.com/jw1912/bullet --rev 43e36092f8d659da15de82e9c7c2267bda48afdb bullet-utils --root tools
+.\tools\bin\bullet-utils.exe viribinpack count D:\data\set1\seed-1.vf
+```
+
+**bullet cannot measure the loss on held-back games.** At this commit its `test_set` setting only prints a warning. Until that is solved (#168), the loss it shows is on the training data and cannot reveal overfitting.
+
+**Smoke test** on 2026-12-31, RTX 3060, other programs running: 900 games at 1,000 nodes per move, 113,625 positions of which 70,036 are kept. bullet counted the same games and positions as `check-data`.
+
+| | Result |
+|---|---|
+| Length | 10 superbatches of 1,024 batches, 168 million positions, 39 s |
+| Loss | 0.0036 in the first superbatch, 0.000027 in the last |
+| Speed | 3.7 to 6.6 million positions per second |
+| GPU memory | Less than 0.5 GB |
+| `quantised.bin` | 197,440 bytes, as expected for width 128. `pack-net` and `EvalFile` accept it |
+| Largest weight | 304 of at most 505 in the first layer, 41 of at most 127 in the second |
+
+A loss this low means the net has learned 70,036 positions by heart, so this net is not for playing. Still, worked out with a separate script, it gives both colors the same score in mirrored positions, about 860 for an extra queen and 410 for an extra knight. So pieces, colors and squares are in the order we expect.
+
+## Loading a net
+
+**Decision (BC-148):** the net we ship is a `const` array inside the engine, so a release stays one file that needs nothing beside it. The UCI option `EvalFile` loads another net from a file, to test two nets without rebuilding.
+
+Measured on 2026-12-31 on the dev PC at `2d687f8`, with made-up weights: one `blood build main` each, and the median of 41 runs of `uci` and `quit`. Other programs were using the whole CPU, so small differences in time mean nothing.
+
+| Net inside the engine | Build | Size of the exe | Start to exit |
+|---|---|---|---|
+| None | 7.4 s | 1,799,680 bytes | 17.2 ms |
+| Width 128 | 7.8 s | 1,997,312 bytes | 15.5 ms |
+| Width 256 | 8.5 s | 2,194,432 bytes | 15.8 ms |
+
+So a compiled-in net costs its own size, about a second of building at width 256, and no measurable startup time.
+
+**Net files.** bullet's `quantised.bin` does not say what it holds, so a net of another width or scale could load and just play badly. Turn it into our format first:
+
+```powershell
+.\bloodchess.exe pack-net quantised.bin net1.net
+```
+
+This works out the width from the size and adds a header with the format version, width, QA, QB, SCALE and a checksum (layout in `src/nnue.blood`). Widths are multiples of 16 up to 1,024. Then, over UCI:
+
+```
+setoption name EvalFile value C:\nets\net1.net
+```
+
+The engine answers with an `info string`. If the file is missing, cut off, damaged or made for other settings, it says why and uses the classical evaluation, even if a good net was loaded before. `<empty>` removes the net.
+
+Files with weights larger than training can produce are refused too: 505 in the first layer and 127 in the second. With these limits no sum can overflow, at any width up to 1,024.
+
+**A loaded net plays.** The search judges every position with it instead of the classical evaluation, and `eval` also shows its score, as `Net: ` and centipawns for the side to move. Loading or removing a net clears the hash table, because the two kinds of score do not mix. `bench` and `datagen` still use the classical evaluation.
+
+## Following moves
+
+A move changes two to four of the net's 768 inputs, so `src/tracker.blood` works the first layer out from the position before instead of from nothing. It keeps one row of sums per ply, so undoing a move costs nothing. A move is only written down at first, and the sums follow when a score is needed.
+
+The tests compare the sums with a full rebuild after every move and every undone move, for each kind of move and in random games. They also check that whole searches visit the same number of positions either way.
+
+Search speed on the dev PC on 2026-12-31, over 4 positions of 300,000 nodes each, median of 9 runs. The net has width 128 and was trained on 900 games:
+
+| | Positions per second |
+|---|---|
+| Classical evaluation | 0.33 million |
+| Net, following moves | 0.40 million |
+
+The two search different trees, so this is not the cost of the evaluation alone.
+
+## Checking the math
+
+`src/nnue.blood` has the net's math twice: `evaluate` with SIMD, and `evaluate_plain` one number at a time with overflow checks. Both must give the same score, to the centipawn, as the integer code in bullet's example. `trainer/src/bin/reference.rs` holds that code and takes its inputs from bullet's own `Chess768`.
+
+- **In every test run:** 1,000 positions with a made-up net, against scores saved in `src/nnue_reference_tests.blood`. Half are from random games with either side to move, and half are their color-swapped twins.
+- **For every new net,** from the main folder:
+
+```powershell
+python scripts/net_check.py bloodchess.exe trainer/target/release/reference.exe --net trainer/checkpoints/net1-40/quantised.bin
+```
+
+On 2026-12-31 all 1,000 scores were equal for the made-up net and for one trained on 900 games.
+
+Speed for one middlegame position at width 128, from `blood bench` on the dev PC with other programs running:
+
+| | Time |
+|---|---|
+| Classical evaluation | 0.14 µs |
+| Net with SIMD, from nothing | 0.64 µs |
+| Net one number at a time | 20 µs |
 
 ## Making a dataset
 
@@ -49,13 +177,35 @@ A Blood prototype of the SIMD output layer (`std.simd.i16x16`) matched plain cod
 ```
 
 - **Stopping and continuing:** stop it at any time. The same command goes on after the last complete game, and the finished file is the same as from a run without a break. `--games` counts the whole file.
-- **Several processes:** give each its own file and seed. All seeds and numbers of games must be written down for the manifest (#101).
+- **Several processes:** use the script below. All seeds and numbers of games must be written down for the manifest (#101).
 - **A rebuilt engine** with a different search or evaluation cannot continue an old file, and says so. Start a new one.
 - **Openings:** 8 to 12 random moves. An opening is dropped if the first search scores it beyond 300 centipawns.
 - **End of a game:** by the rules, or early when the result is clear. That means a score of at least 1,500 for the same side 6 moves in a row, or, from move 40, scores within 10 of zero 12 moves in a row. Moves of both sides count.
 - **All positions are stored**, including noisy ones. The format needs every move, and the trainer's filter skips captures and checks.
 
 `--nodes` changes the 5,000 nodes per move.
+
+### Several processes at once
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts/datagen.ps1 D:\data\set1 -GamesPerFile 10000 -Processes 5 -Seed 1
+```
+
+This runs five engines below normal priority, so the PC stays usable. They write `seed-1.vf` to `seed-5.vf`, 10,000 games each. Every 30 seconds it prints the games, positions per second and disk use. The engines report every 100 games, so the numbers move in steps.
+
+- **Stopping and continuing:** press Ctrl+C at any time. The same command goes on, as above. More games or more processes may be asked for later; with fewer processes, the other files are left as they are.
+- **The engine is copied into the folder** on the first run, and later runs use that copy. So rebuilding the engine does not stop a dataset from being continued. A new engine needs a new folder.
+- **If only the script is killed**, for example in Task Manager, the engines go on. The script then refuses to start again on their files until they are done or ended.
+
+Speed on the dev PC, measured on 2026-12-31 with the engine at `5208434`, 5,000 nodes per move and 100 games per process. One run each, with no other matches running:
+
+| Processes | Positions per second | Compared with one |
+|---|---|---|
+| 1 | 290 | 1.0 |
+| 5 | 1,102 | 3.8 |
+| 10 | 1,727 | 6.0 |
+
+These count all positions, before filtering, over the whole run including its start and end. Ten processes are the fastest, but they use nearly the whole CPU (6 cores, 12 threads), so the default is five.
 
 ## Checking a dataset
 
@@ -71,7 +221,7 @@ A file is rejected for:
 - **A wrong result:** the last position is mate, stalemate or a draw by the rules, and the stored result differs. A game stopped earlier may have any result.
 - **Scores that do not point to the winner.** For each won game, the check asks whether most scores of at least 100 centipawns favored the winner. At least two thirds of the games must agree. White and Black to move are judged separately, because storing scores from the mover's side turns only Black's around. Fewer than 20 such games is too few to judge: the file passes, and the report says so.
 
-"Kept" positions follow the default filter of bullet's viriformat loader: from move 9 on, no mate scores, at least 4 pieces, no capture or promotion played, and not in check. If training (#164) uses another filter, change `skip_reason` in `src/dataset.blood` to match.
+"Kept" positions follow the default filter of bullet's viriformat loader: from move 9 on, no mate scores, at least 4 pieces, no capture or promotion played, and not in check. The trainer uses this filter too. If you change it in `trainer/src/main.rs`, change `skip_reason` in `src/dataset.blood` to match.
 
 Datasets stay outside git: `*.vf` and `*.report.txt` are ignored.
 
@@ -79,10 +229,10 @@ Datasets stay outside git: `*.vf` and `*.report.txt` are ignored.
 
 Dev PC: Ryzen 5 5600X (6 cores), RTX 3060 12 GB, 32 GB RAM, about 960 GB free disk.
 
-- **Data:** 5,000 nodes took a median of 2.7 ms with 3 processes. Five processes would then make about 1,800 positions per second. If half survive filtering, 50 million take roughly 15 hours. This is an estimate until #162 measures it, and stronger pruning or slower evaluation will change it.
+- **Data:** five processes make about 1,100 positions per second at 5,000 nodes per move (measured below). If half survive filtering, 50 million take roughly 25 hours, or 16 with ten processes. Stronger pruning or slower evaluation will change it.
 - **Disk:** about 4 bytes per move, so 100 million moves is about 0.4 GB.
-- **Training:** unknown until #164 measures it.
-- **Still to install:** Rust and the NVIDIA CUDA Toolkit.
+- **Training:** about 4 to 6 million positions per second, so the full default schedule of 4 billion positions should take 11 to 17 minutes (see [Training a net](#training-a-net)).
+- **Installed:** Rust 1.101.0 through rustup, and the NVIDIA CUDA Toolkit 13.3.
 
 ## Why not something else
 

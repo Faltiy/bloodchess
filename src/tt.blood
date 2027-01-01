@@ -1,3 +1,6 @@
+// Copyright (C) 2026 Faltiy
+// SPDX-License-Identifier: GPL-3.0-only
+
 // The transposition table: results of earlier searches, found again by position hash. The same
 // position is often reached by different move orders, and at every new depth.
 //

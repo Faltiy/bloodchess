@@ -1,3 +1,6 @@
+// Copyright (C) 2026 Faltiy
+// SPDX-License-Identifier: GPL-3.0-only
+
 namespace uci
 
 /// Hands stdin over one byte per read, the worst a pipe can do.
@@ -153,8 +156,8 @@ test "the clock is never overspent" {
             }
         }
     }
-    // A minute for the game: start no new depth after one second, stop after six.
-    assert share_of_clock(60_030, 0, 0, 30) == (1000, 6000)
+    // A minute for the game: start no new depth after two seconds, stop after six.
+    assert share_of_clock(60_030, 0, 0, 30) == (2000, 6000)
 }
 
 /// `go` for one side, with the other side's clock and increment set to `theirs`.
@@ -175,14 +178,19 @@ test "extreme clocks" {
                 // The last move before new time is added still keeps the overhead, and more.
                 ("1030", "0", " movestogo 1", 500u64, 800u64),
                 // No moves to go means the same as not saying.
-                ("60030", "0", " movestogo 0", 1000, 6000),
-                ("60030", "0", "", 1000, 6000),
+                ("60030", "0", " movestogo 0", 2000, 6000),
+                ("60030", "0", "", 2000, 6000),
+                // With a given number of moves, half as long.
+                ("60030", "0", " movestogo 30", 1000, 6000),
                 // The increment arrives only after the move, so it cannot be spent on it.
-                ("50", "2000", "", 16, 16),
+                ("50", "2000", "", 5, 5),
+                // A low clock keeps three quarters in reserve, a full one is not affected.
+                ("430", "100", "", 88, 100),
+                ("10030", "100", "", 408, 1224),
                 ("30", "2000", "", 0, 0),
                 ("-5", "2000", "", 0, 0),
                 // Eleven days.
-                ("1000000000", "0", "", 16_666_666, 99_999_996),
+                ("1000000000", "0", "", 33_333_332, 99_999_996),
             ] {
                 let limits = go_on_clock(side, left, increment, rest, theirs)
                 assert (limits.soft_ms, limits.hard_ms) == (soft, hard)
@@ -314,5 +322,43 @@ test "each stop ends one search, even if several searches and stops are waiting"
         Link.close(move link)
         assert first && next == .Some("go infinite")
         assert second && last == .Some("position startpos")
+    }
+}
+
+test "the path of EvalFile is taken as it was written" {
+    for (line, want) in [
+        ("setoption name EvalFile value C:\\My Nets\\Net  1.net", Option.Some("C:\\My Nets\\Net  1.net")),
+        ("setoption  name\tevalfile   value \t value.net ", .Some("value.net")),
+        ("setoption name EvalFile value", .Some("")),
+        ("setoption name EvalFile", .Some("")),
+        ("setoption name EvalFile2 value x", .None),
+        ("setoption name Eval File value x", .None),
+        ("setoption name Hash value 1", .None),
+        ("setoption", .None),
+    ] {
+        assert file_option(line, split_words(line), "evalfile") == want
+    }
+    let line = "setoption name BookFile value D:\\My Books\\a.bin"
+    assert file_option(line, split_words(line), "bookfile") == .Some("D:\\My Books\\a.bin")
+    assert file_option(line, split_words(line), "evalfile") == .None
+}
+
+test "EvalFile loads a good net and drops it for anything else" {
+    provide { std.sys.MemFs } {
+        // Width 16, all weights zero.
+        let raw = Vec.filled(2 * (771 * 16 + 1), 0u8)
+        while raw.len() % 64 != 0 { raw.push("bullet".byte((raw.len() - 2 * (771 * 16 + 1)) % 6)) }
+        let file = nnue.pack(raw)?
+        std.sys.Fs.write("good.net", file.view_of().to_vec())?
+        std.sys.Fs.write("cut.net", file.view_range(0, 1000).to_vec())?
+        let s = Session.new()
+        for (path, loaded, said) in [
+            ("good.net", true, "width 16"), ("cut.net", false, "1000 bytes"), ("good.net", true, "width 16"),
+            ("missing.net", false, "cannot use missing.net"), ("good.net", true, "width 16"),
+            ("<empty>", false, "no net"), ("", false, "no net"),
+        ] {
+            let text = use_net(mut s, path)
+            assert text.contains(said) && text.contains("classical evaluation") != loaded && s.searcher.net_score(board.Board.startpos()).is_some() == loaded
+        }
     }
 }

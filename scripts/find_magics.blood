@@ -1,3 +1,6 @@
+// Copyright (C) 2026 Faltiy
+// SPDX-License-Identifier: GPL-3.0-only
+
 // Finds the magic multipliers in `src/attacks.blood` from a fixed seed, so anyone can reproduce
 // them: `blood run --release scripts/find_magics.blood`. Self-contained, because a script cannot
 // use the package. It walks rays by file and rank, unlike the engine, which shifts bitboards.

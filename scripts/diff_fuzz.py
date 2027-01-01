@@ -1,3 +1,6 @@
+# Copyright (C) 2026 Faltiy
+# SPDX-License-Identifier: GPL-3.0-only
+
 """Compares our move generator with Stockfish's on thousands of random positions.
 
     python scripts/diff_fuzz.py path/to/stockfish [engine] [--positions 10000] [--seed 0]
