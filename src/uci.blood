@@ -464,6 +464,7 @@ pub fn parse_go(p: params.TuneParams, words: Vec<str>, side: Color, overhead_ms:
         let (soft, hard) = share_of_clock(p, left, increment, moves_to_go, overhead_ms)
         go.limits.soft_ms = std.num.min(go.limits.soft_ms, soft)
         go.limits.hard_ms = std.num.min(go.limits.hard_ms, hard)
+        go.limits.adapt = true
         limited = true
     }
     if !limited { go.infinite = true }
