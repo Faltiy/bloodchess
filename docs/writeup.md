@@ -107,6 +107,7 @@ Commit `7dac46b` of `main`. The project is still changing, and this is not a rel
 | `src/score.blood` | Score limits, mate distances, UCI score text | Overflow checks stay on |
 | `src/tt.blood` | Transposition table: 16 bytes per slot, one result in each, any size from 1 to 1024 MB. Threads can share it without locks (section 4.29) | `std.u64.mul_hi` indexing (no `%`), `std.sync.Atomic<u64>` |
 | `src/eval.blood` | Material, piece-square bonuses, mobility, passed and isolated pawns, rook files and king distance to passed pawns, tapered from middlegame to endgame, and the drive against a bare king | Pure `Copy` arithmetic |
+| `src/blocked.blood` | Whether a position is blocked for good, so that extra pieces do not help (section 4.31) | Tested against a solver that tries every move |
 | `src/evals.blood` | A small table of evaluations of recent positions, classical or by a net | Tested to match `evaluate`, and a net search without it, exactly |
 | `src/eval_trace.blood` | The `eval` command: every evaluation term as a table, for both sides | Never called by the search; tested to match `evaluate` exactly |
 | `src/eval_terms.blood` | The evaluation as a sum of weights times counts, for the tuner | Never called by the search; tested to match `evaluate` |
@@ -226,6 +227,7 @@ Add terms in this order, each measured before the next: tapered piece-square tab
 | Rooks on open files, 20 and 10 centipawns, and half-open ones, 10 and 8 | A file without its own pawns is a rook's way into the enemy position. Closest term: mobility, which counts the squares but not that they stay free. | +27 ± 17, see section 7.1 |
 | Distance of both kings to passed pawns, in the endgame | A pawn that its king escorts, and the enemy king cannot reach, wins games. Closest terms: passed pawns, which looks at the path and not at the kings, and the king's piece-square bonuses, which do not know where the pawns are. | +12 ± 10, see section 7.1 |
 | Driving a bare king: 30 centipawns per step from the center, or 60 per step towards a corner of the bishop's color with bishop and knight, and 20 per step the kings are closer | Without it the score hardly moves while the engine shuffles, and won endings end as draws. Closest term: the king's piece-square bonuses, which do not know where the other king is or which corner is right. Counts only when one side has a bare king and the other can force mate. Not for strength, but to win such endings: see section 7.7. | Nothing lost: +7 ± 9, see section 7.1 |
+| Blocked positions: 1/16 of the whole score, without mobility | Extra pieces are worth nothing if no pawn can ever move and nobody can get at one. Closest term: mobility, which counts a piece's squares but not whether they lead anywhere. Not for strength, but to know such draws: see section 4.31. | Nothing lost, because it never mattered in 1,000 games, see section 7.1 |
 
 ### 4.6 Measuring Strength
 
@@ -874,6 +876,29 @@ For the speed, send `setoption name Threads value N`, `position startpos` and `g
 
 **Not checked:** files with 5 men, which are supported but were not downloaded, and the gain in strength.
 
+### 4.31 Blocked Positions
+
+Engines are known to report a winning score in positions that can never be won (BC-164). `src/blocked.blood` recognizes the plainest kind, and the evaluation then keeps 1/16 of the score and no mobility, with or without a net. Not 0, so that the better side still has something to play for. A position is blocked if:
+
+- every pawn has a pawn right in front of it, of either color, and no pawn can take anything, and
+- neither king can walk to an enemy pawn that no pawn guards, and no other piece can reach any enemy pawn. Enemy pieces are ignored, so this errs towards "not blocked".
+
+The king must avoid squares that pawns guard, but the other pieces need not: in `k7/6p1/5pP1/p3pP1p/Pp1pP2P/1PpP4/K1P5/4R3 w` the rook goes to g5, and Black must take it and open the position or lose a pawn. The first version missed that, and the solver below found it.
+
+**Proof:** `src/blocked_tests.blood` has a solver of its own that uses neither the evaluation, the search nor the move generator. It tries every move of both sides and shows that each side can avoid mate forever without changing the pawns. It is careful too: if it finds no such defense, the position may still be a draw.
+
+| 6,000 random positions with locked pawns and 0 to 2 pieces besides the kings | Positions | Above 1.5 pawns before | Above 1.5 pawns now |
+|---|---:|---:|---:|
+| Certain draws | 408 | 203 | 90 |
+| Of these, recognized as blocked | 261 | 113 | 0 |
+| No proof of a draw, or too much work | 5,592 | 3,957 | 3,957 |
+
+- **No false alarm:** every position it calls blocked was proven to be a draw. A slow test repeats this with other positions.
+- **Near misses:** six positions that look much like such draws, but are won, keep their score. A slow test checks that the search announces a mate in each.
+- **Not recognized:** the other 147 certain draws. The rule gives up as soon as a king or piece could get through with the other side doing nothing, even if that side can stop it. Blocked positions in which a pawn can still move are not recognized either.
+- **Not tried:** the second idea of BC-164, to notice that the score has not moved over many depths.
+
+
 ---
 
 ## 5. Development Environment & Toolchain
@@ -1086,6 +1111,8 @@ One row per tested change, rejected ones included. All matches use `scripts/matc
 | 2027-01-01 | Trying half as many quiet moves, from depth 2 on, and reducing late moves by one ply more where the static value is no better than on the side's last turn (BC-053, retest for BC-172) | The same build without it (`3cbc7a8`) | 10,000 nodes, 10,300 for the old build | 1,804 | 588 / 591 / 625 | -7 ± 13 | Rejected at 10,000 nodes | Seed 53. The idea of the earlier BC-053 match, but every position not in check has a static value to compare, and after a check the turn before counts. 1.028 times the CPU time per node (median of 24 alternating runs from 1.001 to 1.047). Halving at depth 1 too hid Morphy's mate in two again, which was seen before any match. |
 | 2027-01-01 | The same, moved to a newer `main`, with longer searches (BC-053, retest for BC-172) | The same build without it (`d218dcd`) | 100,000 nodes, 101,000 for the old build | 1,368 | 399 / 528 / 441 | -11 ± 14 | Rejected | Seed 1053, chosen before the first game. 1.012 times the CPU time per node (median of 24 alternating runs from 0.994 to 1.039). Longer searches did not help this idea. Only this pair of numbers was tried, the two parts were not tested alone, and the margin of reverse futility pruning was left as it is. Played before BC-125 was merged. The code is on branch `bc-053-improving`. |
 | 2027-01-01 | Driving a bare king to the edge, or to the right corner with bishop and knight, and bringing the own king closer (BC-182) | `a491b74` | 10,000 nodes each | 100 | 34 / 34 / 32 | +7 ± 9 | Accepted | Seed 182, with `--elo0 -10 --elo1 0`, a test that nothing is lost. The term only counts against a bare king. What it is for is in section 7.7. |
+| 2027-01-01 | Blocked positions keep 1/16 of their score and no mobility (BC-164) | The same build without it (`098cd70`) | 10,000 nodes each | 100 | 39 / 22 / 39 | 0 | Accepted | Seed 210, with `--elo0 -10 --elo1 0`, a test that nothing is lost. Every pair of games ended level, so the script stopped at once and its margin means nothing. |
+| 2027-01-01 | The same, to see how often it matters (BC-164) | The same build without it (`098cd70`) | 10,000 nodes each | 1,000 | 363 / 274 / 363 | 0 | Fixed length | Seed 2100, with the test that stops a match early turned off. Again every pair ended level: such positions are too rare to change a game between our own builds. This shows that nothing is lost, and no gain either. `bench` stays at 189,549, because none of its positions is blocked. 0.994 times as fast by CPU cost (95% 0.986 to 1.009, 40 runs, idle cloud machine). What it is for is in section 4.31. |
 | 2027-01-01 | Seeing a repetition one move early: where a draw is enough for a cutoff, a cuckoo hash table tells whether one move repeats a position, in the main and the quiescence search (BC-078) | The same build without it (`2ea3288`) | 10,000 nodes each | 19,916 | 6976 / 6187 / 6753 | +4 ± 4 | Rejected at 10,000 nodes | Seed 78, limits and seed chosen before the first game. Probably a small gain, but less than the test asks for. `bench` goes from 202,166 to 196,904. CPU time per node is the same (speed 1.001 times, 95% 0.981 to 1.023, other programs running), measured with a build that asks and ignores the answer. The detector agrees with trying every legal move in 600 random games. No longer match was played. The code is on branch `bc-078-cuckoo`. |
 | 2027-01-01 | Singular extensions from depth 8, with 4 centipawns per ply, and a cutoff where the other moves reach beta too (BC-080, retest for BC-172) | The same build without it (`3cbc7a8`) | 10,000 nodes each | 2,000 | 701 / 620 / 679 | +4 ± 12 | Undecided | Seed 8010, stopped at the 2,000 games set before it began. Only a check for crashes and large losses: at 10,000 nodes few positions are searched deep enough to be extended. The CPU time per node is the same (median of 9 alternating runs 1.01, from 0.98 to 1.05, other programs running). |
 | 2027-01-01 | The same with moves generated in stages (BC-074), and longer searches (BC-080, retest for BC-172) | The same build without it (`afefbec`) | 100,000 nodes each | 2,474 | 749 / 952 / 773 | -3 ± 10 | Rejected | Seed 80100, chosen before the first game. The CPU time per node is the same (0.99, from 0.98 to 1.01). At depth 13 on the `bench` positions, before BC-074, 35% of 4,182 tries extended the move and 18% cut off, for 23% more nodes. Solves 258 of 300 tactical positions at 100,000 nodes, against 264 without it. Double and negative extensions and other margins were not tried, and nothing was tried with a net. The code, with tests for BC-139, is in commit `7d11f36`. |
