@@ -487,7 +487,7 @@ Log both parts in section 7.5.
 - **Files:** there are none, so `EvalFile` and `BookFile` only report an error.
 - **Memory:** 42 MiB with the default 16 MB hash table, after `bench` and a search of one second (Node.js 22).
 - **JavaScript:** browsers can only start WebAssembly from it, so `web/board.html` is the one page that `scripts/check_repo.blood` allows.
-- **Tested** in Edge 159 on Windows 11, without a window, opened from disk with the network off: the engine against itself to mate, and random legal moves by mouse against the engine to mate. Stockfish 19 agreed that every move was legal and that both ended in mate. Castling, en passant, promotion, "Move now" and "Take back" were tried by mouse too. Other browsers and phones were not tested.
+- **Tested** in Edge 159 on Windows 11, without a window, opened from disk with the network off: whole games of the engine against itself, and of random legal moves by mouse against the engine. They ended in mate or, once, by repetition. Stockfish 19 agreed with every move and every ending. Castling, en passant, promotion, "Move now" and "Take back" were tried by mouse too. Other browsers and phones were not tested.
 
 ---
 
