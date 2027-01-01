@@ -5,23 +5,21 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
-    inputs:
-      slow:
-        description: Also run tests tagged slow
-        type: boolean
-        default: false
 
 permissions:
   contents: read
 
 concurrency:
-  group: verify-${{ github.ref }}
+  # A new push to a pull request replaces its last run. Any other run has a group of its own, so
+  # that each merge gets a result.
+  group: verify-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
   cancel-in-progress: true
 
 env:
-  # Change both together. The digest is in SHA256SUMS.txt of the Blood release.
+  # Change all three together. The digests are in SHA256SUMS.txt of the Blood release.
   BLOOD_VERSION: 0.0.28
   BLOOD_SHA256: 6722f48ec0407017595c0539682077132385607710f1657e3766884a6483365b
+  BLOOD_SHA256_WINDOWS: 096ab95093b94792736121437f43f5eed7a240d14030196c126db79dd1f6aa0b
 
 jobs:
   linux:
@@ -74,8 +72,8 @@ jobs:
         run: git log --no-notes --format=fuller "$BASE..$HEAD" | blood run scripts/check_commits.blood
       - run: blood check
       - run: blood lint
-      - name: blood test
-        run: blood test ${{ inputs.slow && '--release' || '--skip-tag slow' }}
+      - name: blood test, slow ones too
+        run: blood test --release
       - run: blood build main --opt 3 --lto full -o bloodchess
       - name: Smoke test
         run: |
@@ -161,3 +159,29 @@ jobs:
           test $code = 2
       - name: PGN analysis test
         run: python3 scripts/analyze_pgn_test.py ./bloodchess
+
+  windows:
+    runs-on: windows-2025
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install Blood
+        shell: bash
+        run: |
+          cd "$(cygpath "$RUNNER_TEMP")"
+          curl -fsSL --retry 3 -o blood.zip \
+            "https://github.com/anomalyco/blood/releases/download/v$BLOOD_VERSION/blood-$BLOOD_VERSION-windows-x86_64.zip"
+          echo "$BLOOD_SHA256_WINDOWS  blood.zip" | sha256sum -c -
+          mkdir blood
+          "$(cygpath "$SYSTEMROOT")/System32/tar.exe" -xf blood.zip -C blood  # Git Bash has no unzip
+          exe=$(find "$PWD/blood" -name blood.exe)
+          test -f "$exe"
+          cygpath -w "$(dirname "$exe")" >> "$GITHUB_PATH"
+      - run: clang --version
+      - name: The gate, without the slow tests
+        shell: powershell
+        run: scripts/verify.ps1
+      - name: Shutdown test
+        run: python scripts/shutdown_test.py bloodchess.exe
+      - name: UCI fuzz test
+        run: python scripts/uci_fuzz.py bloodchess.exe --scenarios 300 --timeout 5

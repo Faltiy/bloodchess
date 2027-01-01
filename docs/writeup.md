@@ -939,7 +939,7 @@ Primary target is **native Windows 10/11 x86-64** (`x86_64-pc-windows-msvc`, exp
 - **Fastest build:** `blood run scripts/build_fast.blood -- bloodchess.exe "C:\Program Files\LLVM\bin\llvm-profdata.exe"` adds profile-guided optimization, with a profile from a full LTO build. On Linux arm64 it was about 1.15 times as fast as the release flags, with the same node count (section 7), and on x86-64 Linux 1.14 times (section 4.24). It takes three times as long and needs Clang's profiling runtime. Brief trials on Windows, without such a profile, had shown no gain (BC-167), and the script has not been run there yet. Use it for the engine you play with, not in the gate.
 - **Release build:** `blood run scripts/build_release.blood` builds from a clean checkout with the release flags, checks the program (`uci`, `perft 6` against 119,060,324 and `bench` against `bench.txt`) and fills `target/release` with it, its SHA-256 and the license files. It refuses uncommitted changes, another Blood version and a set `BLOOD_CPU`.
 - **Reproducible:** on 2027-01-01 two fresh clones in different folders, each with an empty Blood cache, gave the same file byte for byte. This held on Linux (Clang 21.1.8, WSL) and on Windows 11 (Clang 21.1.8, MSVC 14.44), each on one PC. Expect another Clang, linker or C library to give another file.
-- **CI:** `.github/workflows/verify.yml` runs the gate on Linux x86-64 with Blood pinned to 0.0.28 by SHA-256. It covers the Linux build; Windows is checked with `scripts/verify.ps1`.
+- **CI:** `.github/workflows/verify.yml` runs the gate on x86-64 with Blood pinned to 0.0.28 by SHA-256, for each pull request and each merge. On Linux it includes the slow tests and the scripts. On Windows it runs `scripts/verify.ps1` without the slow tests, the shutdown test and a short fuzz test.
 - **Fallback:** WSL2 Linux x86-64 if experimental Windows quirks block progress (WSL2 also supports `blood rewrite`).
 
 ### 5.1 Windows setup notes
@@ -978,7 +978,7 @@ Blood promises no backward compatibility before 1.0, and new versions can come o
    blood rewrite --to X.Y.Z --from 0.0.28 --apply    # makes them
    ```
    If it stops at a bridge release, upgrade to that one first.
-7. Change the version everywhere: `git grep -n "0\.0\.27"` lists the places. The ones that decide something are `$bloodVersion` in `scripts/verify.ps1`, `BLOOD` in `scripts/build_release.blood`, and `BLOOD_VERSION` with `BLOOD_SHA256` in `.github/workflows/verify.yml`. The digest is the `linux-x86_64` line of the release's `SHA256SUMS.txt`. Leave notes about what was measured on an old version, unless you measure again. `docs/issues.md` is history.
+7. Change the version everywhere: `git grep -n "0\.0\.27"` lists the places. The ones that decide something are `$bloodVersion` in `scripts/verify.ps1`, `BLOOD` in `scripts/build_release.blood`, and `BLOOD_VERSION` with both checksums in `.github/workflows/verify.yml`. They are the `linux-x86_64` and `windows-x86_64` lines of the release's `SHA256SUMS.txt`. Leave notes about what was measured on an old version, unless you measure again. `docs/issues.md` is history.
 
 **Before merging**
 
