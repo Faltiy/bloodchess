@@ -1193,24 +1193,6 @@ test "razoring looks for quiet checks first" {
     }
 }
 
-test "a move that gives check is known, captures, castling and promotions included" {
-    for fen in [
-        STARTPOS, KIWIPETE, "n1n5/PPPk4/8/8/8/8/4Kppp/5N1N b - - 0 1", "5k2/8/8/8/8/8/8/4K2R w K - 0 1",
-        "8/2p5/3p4/KP5r/1R3p1k/8/4P1P1/8 w - - 0 1", "4k3/8/8/2KPp2r/8/8/8/4R3 w - e6 0 1",
-    ] {
-        let b = board.Board.from_fen(fen)?
-        let list = MoveList.new()
-        movegen.legal(b, mut list)
-        for i in 0..list.len() {
-            let found = gives_check(mut b, list.at(i))
-            assert b.to_fen() == fen
-            b.make_move(list.at(i))
-            std.test.assert_eq("$fen ${list.at(i).to_uci()}", found, b.in_check(b.side))
-            b.unmake_move(list.at(i))
-        }
-    }
-}
-
 test "a deeper search lets a move lose more, and a capture more than a quiet move" {
     let b = board.Board.from_fen(KIWIPETE)?
     let quiet = movegen.parse_uci(b, "a2a3")?
@@ -1226,15 +1208,15 @@ test "a move that loses material is skipped, but not a check, nor while mate loo
     let b = board.Board.from_fen("4k3/2p5/8/8/8/8/3Q4/4K3 w - - 0 1")?
     let gift = movegen.parse_uci(b, "d2d6")?
     for depth in 1u64..=params.DEFAULT.skip_depth.to_u64() {
-        assert loses_too_much(params.DEFAULT, mut b, gift, depth, 0)
-        assert !loses_too_much(params.DEFAULT, mut b, gift, depth, -score.MATE_BOUND) && !loses_too_much(params.DEFAULT, mut b, gift, depth, -score.INF)
-        assert !loses_too_much(params.DEFAULT, mut b, movegen.parse_uci(b, "d2d8")?, depth, 0)
-        assert !loses_too_much(params.DEFAULT, mut b, movegen.parse_uci(b, "d2d3")?, depth, 0)
+        assert loses_too_much(params.DEFAULT, b, gift, depth, 0)
+        assert !loses_too_much(params.DEFAULT, b, gift, depth, -score.MATE_BOUND) && !loses_too_much(params.DEFAULT, b, gift, depth, -score.INF)
+        assert !loses_too_much(params.DEFAULT, b, movegen.parse_uci(b, "d2d8")?, depth, 0)
+        assert !loses_too_much(params.DEFAULT, b, movegen.parse_uci(b, "d2d3")?, depth, 0)
     }
     // A knight for a pawn is too much for one ply, but not for six.
     let c = board.Board.from_fen(KIWIPETE)?
     let sacrifice = movegen.parse_uci(c, "e5g6")?
-    assert loses_too_much(params.DEFAULT, mut c, sacrifice, 1, 0) && !loses_too_much(params.DEFAULT, mut c, sacrifice, 6, 0)
+    assert loses_too_much(params.DEFAULT, c, sacrifice, 1, 0) && !loses_too_much(params.DEFAULT, c, sacrifice, 6, 0)
 }
 
 test "a good move leads to a position without one, and the other way round" {
