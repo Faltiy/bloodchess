@@ -523,6 +523,7 @@ blood run scripts/build_tune.blood -- tune.exe
 - If time runs out during a depth, the engine plays the best of the lines finished in it, or what the first one had found so far.
 - Only the first search of a depth stores the root in the hash table. The others leave out the best move, so their result is not the position's value.
 - It slows the search down, so leave it at 1 for games. With 1 nothing changes: the search visits the same positions, and the lines carry no `multipv`.
+- Finding all lines in one pass over the root moves was tried and saves little: see section 4.26.
 
 ### 4.23 Packed Magic Tables
 
@@ -579,6 +580,53 @@ The calibration error sorts the positions into ten groups by the given chance an
 - Scores stay in plain centipawns: +1.00 does not mean a 50% chance to win.
 
 ---
+
+### 4.26 One Pass for Several Lines
+
+A design note for #89: can `MultiPV` (section 4.22) find its `K` lines in one pass over the root moves, instead of one search of the root per line? It can, but it saves too little to be worth a second root search, so `MultiPV` stays as it is. The prototype is on the branch `bc-089-prototype`.
+
+**How the two work:**
+
+- **One search per line** (`deepen_all`, in the engine): each search leaves out the moves that already have a line. It is the normal search of the root in a loop, so it gets every improvement of that search for free. A move that is not among the best has to fail up to `K` times, against a lower score each time, but the hash table can answer part of that.
+- **One pass** (`deepen_once`, in the prototype): the moves that had a line in the last depth go first and get exact scores, each with its own window around its last score. From then on, alpha is the score of the `K`-th best line so far. Every other move only has to show that it is no better. One that is better gets an exact score and pushes out the last line.
+
+In both, `K` moves need an exact score with an open window. That is probably most of the work, and one pass does not avoid it.
+
+**Nodes to reach a depth.** 200 quiet positions (every fifth of `src/scale_positions.blood`) and the 24 of `bench`, measured at `ca96d7b` with a new 16 MB table for each search. The ratio is one pass divided by one search per line, as the geometric mean over the positions with its 95% interval. Below 1, one pass needs fewer.
+
+| Positions | Depth | `MultiPV` 3 | `MultiPV` 5 |
+|---|---|---|---|
+| quiet | 8 | 0.931 (0.900 to 0.963) | 0.907 (0.882 to 0.934) |
+| quiet | 10 | 0.950 (0.915 to 0.987) | 0.938 (0.910 to 0.966) |
+| quiet | 12 | 0.960 (0.926 to 0.996) | 0.928 (0.902 to 0.954) |
+| `bench` | 8 | 0.917 (0.867 to 0.970) | 0.875 (0.822 to 0.932) |
+| `bench` | 10 | 0.864 (0.804 to 0.928) | 0.910 (0.857 to 0.967) |
+| `bench` | 12 | 0.832 (0.769 to 0.900) | 0.926 (0.861 to 0.996) |
+
+It differs much from one position to the next: on the quiet ones, one pass needed fewer nodes in 121 to 140 of 200. At depth 12, one search per line visits 2.5 times the nodes of a single line for 3 lines and 3.8 times for 5, in total over the quiet positions. So the loop is already far from `K` times as slow.
+
+**Time.** 50 quiet positions to depth 12, five runs on a busy PC, with the two ways taking turns to go first. One pass took 0.984 to 0.996 of the time for 3 lines and 0.927 to 0.975 for 5. On these 50 positions it visited 0.994 and 0.918 of the nodes. The speed differed more between runs (2.0 to 2.7 million nodes per second) than between the two ways.
+
+**Accuracy.** As the truth we took a search of every legal move alone, 4 plies deeper. "Found" is the share of the lines whose move is among the true best `K`. "Lost" is how many centipawns worse a line's move is than the true move of that rank, and "off" how far its score is from the true one, both as averages per line, with scores limited to 1,000 centipawns. Each cell has one search per line first, then one pass.
+
+| Positions | Depth, truth | `MultiPV` | Found | Lost | Off |
+|---|---|---|---|---|---|
+| quiet | 8, 12 | 3 | 60.8%, 61.2% | 14.9, 12.5 | 25.6, 24.4 |
+| quiet | 8, 12 | 5 | 70.9%, 70.2% | 11.1, 11.7 | 25.8, 27.1 |
+| quiet | 10, 14 | 3 | 64.5%, 63.7% | 11.0, 12.1 | 24.7, 26.4 |
+| quiet | 10, 14 | 5 | 70.6%, 71.6% | 10.1, 9.1 | 25.4, 25.7 |
+| `bench` | 8, 12 | 3 | 73.6%, 73.6% | 26.9, 25.6 | 52.6, 52.2 |
+| `bench` | 8, 12 | 5 | 82.1%, 79.5% | 22.0, 21.1 | 56.2, 56.2 |
+| `bench` | 10, 14 | 3 | 69.4%, 75.0% | 5.4, 3.6 | 64.3, 64.2 |
+| `bench` | 10, 14 | 5 | 82.1%, 79.5% | 6.6, 6.0 | 66.5, 64.2 |
+
+Neither is more accurate: every difference in "lost" and "off" is within its 95% interval, and the signs go both ways.
+
+**Why it is not in the engine:** the saving is 4 to 9% of the nodes on quiet positions and 7 to 17% on those of `bench`, for analysis only, since games use one line. It costs about 100 lines: a second loop over the root moves, with its own copy of the reductions and of the rules for storing the root. Each later change to the root would have to be made twice. Putting it into `negamax` instead would add work to the search that games use.
+
+**Worth another look if** `MultiPV` with many lines becomes important, or if the root gets a loop of its own for another reason.
+
+**Limits:** only the built-in evaluation, one thread, a 16 MB table, and no depth above 12. The deeper search used as the truth is the same engine, so it shares its blind spots.
 
 ## 5. Development Environment & Toolchain
 
