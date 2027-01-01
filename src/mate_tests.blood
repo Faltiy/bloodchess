@@ -114,7 +114,8 @@ priv layer Announced: Control, Seen {
     let text: std.sync.Shared<std.sync.Mutex<str>> = std.sync.Shared.new_mutex<str>("")
     fn stop_requested() -> bool { false }
     fn report(p: Progress, line: [Move]) {
-        if score.is_mate(p.score) {
+        // A bound says nothing about the line shown with it.
+        if score.is_mate(p.score) && p.bound == tt.Bound.Exact {
             let shown = p
             shown.depth = score.mate_plies(p.score)
             record(text, shown, line)

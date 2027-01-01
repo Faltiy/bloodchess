@@ -304,6 +304,98 @@ test "each depth is reported with a line of legal moves" {
     }
 }
 
+/// Collects the depth, kind and score of each report.
+priv layer Kinds: Control, Seen {
+    let text: std.sync.Shared<std.sync.Mutex<str>> = std.sync.Shared.new_mutex<str>("")
+    fn stop_requested() -> bool { false }
+    fn report(p: Progress, line: [Move]) {
+        let kind = match p.bound { .Exact => "exact", .Lower => "lower", .Upper => "upper", .None => "none" }
+        std.sync.Shared.with_mutex(text) { mut t => t.push("${p.depth} $kind ${p.score} ${line.len()}\n") }
+    }
+    fn all() -> str { recorded(text) }
+}
+
+test "a score outside the window is reported as a bound, and then exactly" {
+    // From self-play. A change to the search may move the jump to another depth; then pick others.
+    for (fen, kind) in [
+        ("1nr3k1/3q1pp1/4b3/p3Q2p/8/2b1PN2/4P1PP/1K3B1R w - - 0 23", "upper"),
+        ("rnbqkb2/pp4r1/2p1pBN1/1B1p1p1p/3P4/2N5/PPP2PPP/R2QK2R b KQq - 0 12", "upper"),
+        ("4r1k1/p3pp2/2p3p1/B1P5/2Brn1q1/8/1PQ2P1K/R3R3 b - - 13 32", "lower"),
+        ("2bRQ3/p1q4k/1p2p1p1/5p1p/2P5/1P5P/P4rP1/1K6 b - - 1 27", "lower"),
+    ] {
+        provide { std.sys.Clock.Fixed, Kinds } {
+            let found = solve(fen, NARROW_FROM)?
+            let lines = Seen.all().lines()
+            let last = ""
+            let exact: u64 = 0
+            let before: i64 = 0
+            for text in lines {
+                let words = text.split(" ")
+                let value = std.num.parse_i64(words[2])?
+                // Even a bound comes with a line to show.
+                assert words[3] != "0"
+                if words[1] == "exact" {
+                    exact += 1
+                    std.test.assert_eq(fen, words[0], "$exact")
+                    before = value
+                } else {
+                    std.test.assert_eq(fen, words[0], "$NARROW_FROM")
+                    if last.is_empty() {
+                        last = words[1].clone()
+                        let off = if last == "upper" { before - value } else { value - before }
+                        assert off >= FIRST_MARGIN.to_i64()
+                    }
+                }
+            }
+            std.test.assert_eq(fen, last, kind)
+            assert exact == NARROW_FROM && before == found.score.to_i64()
+        }
+    }
+}
+
+/// How many moves of a reported line can be played one after the other from `b`, and how many
+/// there are.
+priv fn playable(mut b: board.Board, text: str) -> (u64, u64) {
+    let words = text.split(" ")
+    let played: Vec<Move> = []
+    for w in 1..words.len() {
+        let m = (try movegen.parse_uci(b, words[w])).ok() ?? MOVE_NONE
+        if m.is_none() { break }
+        b.make_move(m)
+        played.push(m)
+    }
+    for i in 0..played.len() { b.unmake_move(played[played.len() - 1 - i]) }
+    (played.len(), words.len() - 1)
+}
+
+test "lines stay legal where positions repeat" {
+    for fen in [
+        // Perpetual check, a fortress, locked pawns, rooks with nothing to do, and a game close to
+        // the 50-move rule.
+        "6k1/6p1/8/7Q/8/8/qr6/7K w - - 0 1"
+        "8/4kp2/2b3p1/4p2p/4P2P/3B1PP1/5K2/8 w - - 0 45"
+        "8/k7/3p4/p2P1p2/P2P1P2/8/8/K7 w - - 0 1"
+        "r5k1/8/8/8/8/8/8/R5K1 w - - 0 1"
+        "4k3/8/8/8/8/2N5/1B6/4K3 w - - 90 120"
+    ] {
+        // One small table for the whole game, so that it is full of other positions' entries.
+        let s = Searcher.new(1)
+        let b = board.Board.from_fen(fen)?
+        for _ in 0..12 {
+            provide { std.sys.Clock.Fixed, Recorder } {
+                let found = s.run(mut b, Limits { nodes: 15_000 })
+                for text in Seen.all().lines() {
+                    let (played, all) = playable(mut b, text)
+                    std.test.assert_eq("${b.to_fen()}, line $text", played, all)
+                    assert all > 0
+                }
+                if found.best.is_none() { break }
+                b.make_move(found.best)
+            }
+        }
+    }
+}
+
 test "stopping anywhere gives a legal move and an intact board" {
     provide { std.sys.Clock.Fixed, Control.Quiet } {
         let s = Searcher.new(1)

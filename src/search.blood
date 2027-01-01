@@ -7,7 +7,8 @@ namespace search
 pub service Control {
     /// Whether to give up now. Asked every 1,024 positions.
     fn stop_requested() -> bool;
-    /// Called after each finished depth with the best line so far.
+    /// Called after each finished depth with the best line so far, and also when a depth has to be
+    /// searched again because its score fell outside the window. `Progress.bound` tells which.
     fn report(p: Progress, line: [Move]);
 }
 
@@ -23,6 +24,8 @@ pub struct Progress {
     /// The deepest ply reached, counting quiescence search.
     pub seldepth: u64
     pub score: i32
+    /// `Lower` or `Upper` if the true score is at least or at most `score`, and the depth goes on.
+    pub bound: tt.Bound = tt.Bound.Exact
     pub nodes: u64
     pub time_ms: u64
     /// How full the transposition table is, in thousandths.
@@ -207,7 +210,10 @@ needs { std.sys.Clock, Control } {
                 found.best = s.line[0]
                 found.score = s.root_score
             }
+            let bound = if value <= window.low { tt.Bound.Upper } else { tt.Bound.Lower }
             if s.stopped || !widen(mut window, value) { break }
+            // After a drop this still shows the last depth's line, the best one known.
+            let _ = s.report(depth, value, bound)
         }
         if s.stopped {
             // Its exact score is not known, but that it is better is.
@@ -220,15 +226,24 @@ needs { std.sys.Clock, Control } {
             break
         }
         found.depth = depth
-        let time_ms = s.elapsed_ms()
-        let nodes = s.nodes
-        let hashfull = s.table.permille_used()
-        Control.report(Progress { depth, seldepth: s.seldepth, score: found.score, nodes, time_ms, hashfull }, s.line)
-        if time_ms >= limits.soft_ms || nodes >= limits.soft_nodes { break }
+        let time_ms = s.report(depth, found.score, tt.Bound.Exact)
+        if time_ms >= limits.soft_ms || s.nodes >= limits.soft_nodes { break }
         if is_settled(limits, found.score, depth) { break }
     }
     found.nodes = s.nodes
     found
+}
+
+/// Reports the best line so far. Returns the time spent, in milliseconds.
+///
+/// The line must come from `pv`, never from following best moves through the table: entries get
+/// overwritten, and in repeated positions they can lead round in circles.
+priv fn Searcher.report(s: Searcher, depth: u64, value: i32, bound: tt.Bound) -> u64
+needs { std.sys.Clock, Control } {
+    let time_ms = s.elapsed_ms()
+    let hashfull = s.table.permille_used()
+    Control.report(Progress { depth, seldepth: s.seldepth, score: value, bound, nodes: s.nodes, time_ms, hashfull }, s.line)
+    time_ms
 }
 
 /// The scores a search from the root expects. A narrow range makes for more cutoffs, but if the
