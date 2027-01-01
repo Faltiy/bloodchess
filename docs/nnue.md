@@ -16,22 +16,26 @@ The score in centipawns, with both divisions rounding towards zero:
 
 ```
 sum   = Σ clamp(x, 0, QA)² * weight
-score = (sum / QA + output bias) * SCALE / (QA * QB)
+score = (sum / QA + output bias) * SCALE * factor / (QA * QB * 1000)
 ```
+
+The factor puts the scores of different nets on one scale ([Keeping one scale](training.md#keeping-one-scale)). At 1,000, which is a factor of 1, the score is exactly bullet's.
 
 The file is little-endian. A 24-byte header comes before the weights:
 
 | Byte | Content |
 |---|---|
 | 0 | `BCNN` |
-| 4 | Format version, 1 |
+| 4 | Format version, 2 |
 | 6 | Width |
 | 8, 10, 12 | QA, QB, SCALE |
-| 14 | Zero |
+| 14 | Factor in thousandths, 100 to 10,000 |
 | 16 | xxh64 checksum of bytes 0 to 15 and the weights |
 | 24 | `768 * width` input weights, `width` biases, `2 * width` output weights, 1 output bias |
 
 **Trainer:** the weights have the order and rounding of bullet's `simple` example, at the commit fixed in `trainer/Cargo.toml`. `pack-net` checks bullet's `quantised.bin` and adds the header. Nets from `nnue-pytorch` are not supported.
+
+**Version 1** had a zero instead of the factor. It still loads, with a factor of 1. The factor needed a new version because engines that know only version 1 do not look at those two bytes: they would play the net on the wrong scale without saying so. Now they refuse it.
 
 **Any other shape needs a new format version.** An older engine then refuses the file instead of reading it wrongly.
 
@@ -48,6 +52,7 @@ bullet keeps every weight within ±1.98, multiplies it by its scale and rounds. 
 | Activated input times weight | 255 * 127 = 32,385 | `i16` | 32,767 |
 | One of 8 lanes of the sum, width 1,024 | 2,114,092,800 | `i32` | 2,147,483,647 |
 | All lanes, and the scaling | More than `i32` | `i64` | — |
+| The score at the largest factor | 16,263,920 | `i32` | 2,147,483,647 |
 
 `src/nnue_tests.blood` checks this twice. One test works the table out from the constants, so it fails if QA, QB or the largest width changes without a new proof. Another runs nets made of the largest weights at four widths, with SIMD and in plain code with overflow checks.
 
@@ -118,5 +123,7 @@ Keep `768 -> 128` until a net beats the classical evaluation (#168). Then go one
 2. **King buckets with mirroring and a Finny table.** Start with few: each bucket gets only a part of the data.
 3. **Threats,** if a profile leaves room for about 3.5 times as many changed columns as pieces alone. Train with the smaller weight limit, and compare with a net from the same data and recipe without threats.
 4. **Pawn pairs,** last. They change little per move, but the one separate measurement above is small.
+
+Two small layers after the first come between steps 2 and 3. The full order, with the data others needed, is in [training.md](training.md#after-width-512).
 
 Steps 2 to 4 need more data than step 1, because they have many times as many input weights to learn.

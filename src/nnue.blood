@@ -11,9 +11,14 @@
 // bullet's own file says nothing about itself, so a file made for another width or scale would load
 // and play badly without any error. Ours puts a header in front:
 //
-//   0  "BCNN"            8  QA        14  zero
+//   0  "BCNN"            8  QA        14  factor, in thousandths
 //   4  format version   10  QB        16  checksum of bytes 0 to 15 and the weights (u64)
 //   6  width            12  SCALE     24  the weights
+//
+// Every score is multiplied by the factor, so that a new net's scores are as large as the old one's
+// and the margins of the search still fit. `net_scale.blood` measures it. Version 1 had a zero in its
+// place and still loads, with a factor of 1. The factor needed a new version because older engines
+// ignore those two bytes: they would play the net on the wrong scale without saying so.
 
 namespace nnue
 
@@ -23,8 +28,15 @@ pub const QB: u16 = 64
 pub const SCALE: u16 = 400
 
 priv const MAGIC: u32 = 0x4E4E_4342
-priv const VERSION: u16 = 1
+priv const VERSION: u16 = 2
+/// The version without a factor.
+priv const OLD_VERSION: u16 = 1
 priv const HEADER_BYTES: u64 = 24
+/// A factor of 1.
+pub const FACTOR_ONE: u64 = 1000
+/// A net that needs more than ten times as much or as little is broken, not on another scale.
+pub const MIN_FACTOR: u64 = 100
+pub const MAX_FACTOR: u64 = 10_000
 /// One SIMD register of `i16`, so the kernels never have a remainder to handle.
 priv const WIDTH_STEP: u64 = 16
 priv const MAX_WIDTH: u64 = 1024
@@ -44,6 +56,8 @@ pub struct Net {
     pub width: u64
     /// All weights, in file order.
     pub weights: Vec<i16>
+    /// What every score is multiplied by, in thousandths.
+    pub factor: u64 = FACTOR_ONE
 }
 
 /// What is wrong with a file.
@@ -57,6 +71,7 @@ pub enum NetError {
     WrongScales
     WrongSize { want: u64, got: u64 }
     BadChecksum
+    BadFactor { factor: u64 }
     /// Weight number `index` is larger than the trainer can make it.
     TooLarge { index: u64 }
     /// Not a size that bullet gives any width we support.
@@ -68,11 +83,12 @@ pub fn NetError.to_text(e: NetError) -> str {
     match e {
         .TooShort => "it is too short"
         .NotANet => "it is not a bloodchess net; make one with pack-net"
-        .WrongVersion { version } => "it has format version $version, and this engine reads $VERSION"
+        .WrongVersion { version } => "it has format version $version, and this engine reads $OLD_VERSION and $VERSION"
         .BadWidth { width } => "its width is $width, not a multiple of $WIDTH_STEP up to $MAX_WIDTH"
         .WrongScales => "it was not made for QA $QA, QB $QB and SCALE $SCALE"
         .WrongSize { want, got } => "it has $got bytes instead of $want"
         .BadChecksum => "it is damaged: the checksum does not match"
+        .BadFactor { factor } => "its factor is $factor thousandths, not $MIN_FACTOR to $MAX_FACTOR"
         .TooLarge { index } => "weight $index is larger than training allows"
         .UnknownSize { got } => "$got bytes is not the size of a net of this shape"
         .BadPadding => "it does not end the way bullet ends its files"
@@ -92,7 +108,7 @@ pub fn Net.parse(file: [u8]) -> Net fails { NetError } {
     if file.len < HEADER_BYTES { fail NetError.TooShort }
     if std.bytes.load_u32_le(file, 0) != MAGIC { fail NetError.NotANet }
     let version = std.bytes.load_u16_le(file, 4)
-    if version != VERSION { fail NetError.WrongVersion { version } }
+    if version != VERSION && version != OLD_VERSION { fail NetError.WrongVersion { version } }
     let width = std.bytes.load_u16_le(file, 6).to_u64()
     if !is_width(width) { fail NetError.BadWidth { width } }
     let same = std.bytes.load_u16_le(file, 8) == QA && std.bytes.load_u16_le(file, 10) == QB
@@ -101,6 +117,10 @@ pub fn Net.parse(file: [u8]) -> Net fails { NetError } {
     let want = HEADER_BYTES + weight_bytes(width)
     if file.len != want { fail NetError.WrongSize { want, got: file.len } }
     if std.bytes.load_u64_le(file, 16) != checksum(file) { fail NetError.BadChecksum }
+    let stored = std.bytes.load_u16_le(file, 14).to_u64()
+    let factor = if version == OLD_VERSION && stored == 0 { FACTOR_ONE } else { stored }
+    if version == OLD_VERSION && stored != 0 { fail NetError.BadFactor { factor } }
+    if factor < MIN_FACTOR || factor > MAX_FACTOR { fail NetError.BadFactor { factor } }
 
     let weights: Vec<i16> = Vec.with_capacity(weight_bytes(width) / 2)
     let at = HEADER_BYTES
@@ -112,10 +132,11 @@ pub fn Net.parse(file: [u8]) -> Net fails { NetError } {
         let limit = if i < OUTPUTS_AT * width { MAX_FEATURE } else if i < OUTPUT_BIAS_AT * width { MAX_OUTPUT } else { MAX_OUTPUT_BIAS }
         if weights[i] > limit || weights[i] < -limit { fail NetError.TooLarge { index: i } }
     }
-    Net { width, weights }
+    Net { width, weights, factor }
 }
 
-/// Turns the `quantised.bin` that bullet saves into our format. The width follows from the size.
+/// Turns the `quantised.bin` that bullet saves into our format, with a factor of 1. The width follows from
+/// the size.
 pub fn pack(raw: [u8]) -> std.bytes.Bytes fails { NetError } {
     let width = WIDTH_STEP
     while width <= MAX_WIDTH && raw.len > padded(weight_bytes(width)) { width += WIDTH_STEP }
@@ -126,13 +147,25 @@ pub fn pack(raw: [u8]) -> std.bytes.Bytes fails { NetError } {
     }
     let out = std.bytes.Bytes.with_capacity(HEADER_BYTES + size)
     out.push_u32_le(MAGIC)
-    for n in [VERSION, width.to_u16(), QA, QB, SCALE, 0u16] { out.push_u16_le(n) }
+    for n in [VERSION, width.to_u16(), QA, QB, SCALE, FACTOR_ONE.to_u16()] { out.push_u16_le(n) }
     out.push_u64_le(0)
     out.push_bytes(raw[0..size])
     let sum = checksum(out.view_of())
     out.put_u64_le(16, sum)
     // Finds weights that are too large before the file is used anywhere.
     let _ = Net.parse(out.view_of())?
+    out
+}
+
+/// A good net file with another factor. The weights stay as they are.
+pub fn with_factor(file: [u8], factor: u64) -> std.bytes.Bytes fails { NetError } {
+    if factor < MIN_FACTOR || factor > MAX_FACTOR { fail NetError.BadFactor { factor } }
+    let _ = Net.parse(file)?
+    let out = std.bytes.Bytes.from_vec(file.to_vec())
+    out.put_u16_le(4, VERSION)
+    out.put_u16_le(14, factor.to_u16())
+    let sum = checksum(out.view_of())
+    out.put_u64_le(16, sum)
     out
 }
 
@@ -203,11 +236,13 @@ priv fn activate(net: Net, sums: [i16], from: u64, first: u64) -> simd<i32, 8> {
     total
 }
 
-/// Turns the sum into centipawns exactly as bullet's example does. Both divisions round towards
-/// zero. Done in `i64`: after the multiplication `i32` is too small even at width 128.
+/// Turns the sum into centipawns, and with a factor of 1 exactly as bullet's example does. Both
+/// divisions round towards zero. Done in `i64`: after the multiplication `i32` is too small even at
+/// width 128. Not limited to the scores the search may use: that is `eval.adjust`.
 priv fn scale(net: Net, sum: i64) -> i32 {
     let bias = net.weights[OUTPUT_BIAS_AT * net.width].to_i64()
-    ((sum / QA.to_i64() + bias) * SCALE.to_i64() / (QA.to_i64() * QB.to_i64())).to_i32()
+    let most = (sum / QA.to_i64() + bias) * SCALE.to_i64() * net.factor.to_i64()
+    (most / (QA.to_i64() * QB.to_i64() * FACTOR_ONE.to_i64())).to_i32()
 }
 
 /// Centipawns from the side to move's point of view, worked out from nothing.

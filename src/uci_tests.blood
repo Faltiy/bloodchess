@@ -353,7 +353,7 @@ test "EvalFile loads a good net and drops it for anything else" {
         std.sys.Fs.write("cut.net", file.view_range(0, 1000).to_vec())?
         let s = Session.new()
         for (path, loaded, said) in [
-            ("good.net", true, "width 16"), ("cut.net", false, "1000 bytes"), ("good.net", true, "width 16"),
+            ("good.net", true, "width 16, its scores times 1.000"), ("cut.net", false, "1000 bytes"), ("good.net", true, "width 16"),
             ("missing.net", false, "cannot use missing.net"), ("good.net", true, "width 16"),
             ("<empty>", false, "no net"), ("", false, "no net"),
         ] {
