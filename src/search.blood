@@ -493,7 +493,7 @@ needs { std.sys.Clock, Control } {
                 if low >= beta {
                     s.cutoffs += 1
                     if first { s.first_cutoffs += 1 }
-                    if m.is_quiet() { s.ordering.learn(b, s.moves[ply], i, ply, depth, s.last_move(ply)) }
+                    s.ordering.learn(b, s.moves[ply], i, ply, depth, s.last_move(ply))
                     break
                 }
             }
