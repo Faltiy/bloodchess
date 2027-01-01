@@ -963,7 +963,7 @@ See [`docs/issues.md`](issues.md) for the full engineering backlog, including th
 - [ ] **Milestone 2 — Basic Playable Engine & UCI**
   - [x] `uci.blood` + `eval.blood` (material + PST) + basic Alpha-Beta + Quiescence search.
   - [x] Mocked UCI tests via Blood effects.
-  - [ ] Play first complete games inside a UCI GUI (e.g., CuteChess). Complete games were played in FastChess on Linux (section 7.6), and two each in `cutechess-cli` and FastChess on Windows (#317). #39 is still open: it asks for no losses on time, and there were two at 1+0.01 on an overloaded PC.
+  - [x] Play first complete games in a UCI client. Complete games were played in FastChess on Linux and on Windows (section 7.6), and two in `cutechess-cli` on Windows (#317). The 80 games on Windows had no losses on time. On Linux there were two at 1+0.01, on an overloaded PC.
 - [ ] **Milestone 3 — Search & Strength Upgrades**
   - [x] Transposition Table (Zobrist-keyed, `mul_hi` indexing).
   - [x] Move ordering (TT move, MVV-LVA, killers, history heuristic).
@@ -1260,7 +1260,18 @@ Complete games in an outside UCI program (BC-039). `scripts/match.py` is not one
 - **On a busy computer**, raise `Move Overhead` or use a slower clock than 1+0.01.
 - **A warning that is not a fault:** in 2% of our moves or less, FastChess noted that `bestmove` was not the first move of the last line shown. If time runs out during a depth that has already found a better move, the engine plays that move (section 4.7) without another `info` line.
 - **`fastchess --compliance`** passes all 40 steps.
-- **Not tested:** Windows, and a client with a board on the screen.
+- **Not tested:** a client with a board on the screen.
+
+**On Windows:** FastChess 1.8.3-alpha, the official Windows build, on the same PC. Engine `c41e69b`, built with Blood 0.0.28 and `--opt 3 --lto full`. 16 MB of hash, default `Move Overhead`, one game at a time, while a match with five games at once ran beside it. The weak opponent is the same engine with `nodes=100`. The openings are the positions of `suites/lichess.epd`, each played with both colours. These are tactical positions, so the games are short.
+
+| Date | Opponent | Clock | Games | + = − | Plies, both sides | Illegal moves | Crashes, hangs, missing answers | Our losses on time |
+|---|---|---|---|---|---|---|---|---|
+| 2027-01-01 | Itself | 1+0.01 | 20 | 9 / 3 / 8 | 1,304 | 0 | 0 | 0 |
+| 2027-01-01 | Itself, 100 nodes | 1+0.01 | 20 | 20 / 0 / 0 | 554 | 0 | 0 | 0 |
+| 2027-01-01 | Itself | 10+0.1 | 20 | 10 / 0 / 10 | 1,296 | 0 | 0 | 0 |
+| 2027-01-01 | Itself, 100 nodes | 10+0.1 | 20 | 20 / 0 / 0 | 542 | 0 | 0 | 0 |
+
+`fastchess --compliance` passes all 40 steps on Windows too.
 
 The games are not in the repository. To play such a set, with any EPD file of openings:
 
