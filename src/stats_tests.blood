@@ -1,0 +1,36 @@
+// Copyright (C) 2026 Faltiy
+// SPDX-License-Identifier: GPL-3.0-only
+
+namespace stats
+
+test "counts as a table" {
+    let text = Counts { cutoffs: 8, first_cutoffs: 7, quiets_made: 30, quiets_played: 10, late_moves: 12 }.to_text(100)
+    assert text.starts_with("\nSearch statistics\nFirst move cutoffs                  7   87.5% of 8 cutoffs\n")
+    assert text.contains("\nQuiet moves not played             20   66.6% of 30 generated\n")
+    assert text.contains("\nLate pruned moves                  12\n")
+    // Nothing to divide by.
+    assert text.contains("\nNull move cutoffs                   0    0.0% of 0 tries\n")
+}
+
+test "a normal build counts nothing, and one with statistics counts consistently" {
+    provide { std.sys.Clock.Fixed, search.Control.Quiet } {
+        let s = search.Searcher.new(1)
+        let b = board.Board.from_fen("r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1")?
+        let nodes = s.run(mut b, search.Limits { depth: 7 }).nodes
+        let c = std.mem.replace(mut s.stats, Counts {})
+        if !ENABLED {
+            assert c == Counts {}
+            return
+        }
+        assert c.first_cutoffs > 0 && c.first_cutoffs <= c.cutoffs
+        assert c.table_cutoffs > 0 && c.table_cutoffs <= c.table_exact + c.table_lower + c.table_upper
+        assert c.table_misses > 0
+        assert c.quiesce_nodes > 0 && c.quiesce_nodes < nodes
+        assert c.quiets_played > 0
+        // The moves pruned late or as futile are quiet moves never played.
+        assert c.quiets_played + c.futile_moves + c.late_moves <= c.quiets_made
+        assert c.null_cutoffs > 0 && c.null_cutoffs <= c.null_tries
+        assert c.reduced > 0 && c.researched <= c.reduced
+        assert c.standing_cutoffs > 0 && c.late_moves > 0 && c.losing_moves > 0 && c.check_extensions > 0
+    }
+}
