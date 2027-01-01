@@ -1,0 +1,85 @@
+// Copyright (C) 2026 Faltiy
+// SPDX-License-Identifier: GPL-3.0-only
+
+// Endings where the sum of the pieces misleads: exact results for king and pawn against king,
+// less for an advantage that hardly ever wins, and the way to mate with bishop and knight.
+
+namespace eval
+
+/// A scale that changes nothing.
+priv const FULL_SCALE: i32 = 64
+/// Bishops on opposite colors and no other pieces: an extra pawn or two often does not win.
+priv const OPPOSITE_BISHOPS: i32 = 32
+/// No pawns, and at most a minor piece more: against at most one minor piece, and against more.
+priv const HARDLY_WINS: i32 = 4
+priv const SELDOM_WINS: i32 = 14
+
+/// For a won king and pawn ending. Less than what the new queen adds, so that promoting pays.
+priv const WON_PAWN_ENDING: i32 = 300
+
+/// Shrinks a score, toward zero for both signs.
+priv fn scaled(x: i32, scale: i32) -> i32 { x * scale / FULL_SCALE }
+
+/// What the kind of ending adds to `white`, White's score of the pieces, and the scale for
+/// the sum. The scale is never negative or above `FULL_SCALE`, so it can neither turn a score
+/// around nor raise mobility above its limit.
+priv fn ending(b: board.Board, white: i32) -> (i32, i32) {
+    if b.phase == 0 {
+        if !kpk.applies(b) { return (0, FULL_SCALE) }
+        if !kpk.is_won(b) { return (0, 0) }
+        return (if b.pieces_of(Color.White, PieceType.Pawn) != 0 { WON_PAWN_ENDING } else { -WON_PAWN_ENDING }, FULL_SCALE)
+    }
+    if white == 0 { return (0, FULL_SCALE) }
+    let strong = if white > 0 { Color.White } else { Color.Black }
+    if b.pieces_of(strong, PieceType.Pawn) == 0 { return pawnless(b, strong) }
+    (0, if b.phase == 2 && opposite_bishops(b) { OPPOSITE_BISHOPS } else { FULL_SCALE })
+}
+
+/// Whether each side has one bishop, on different colors. Other pieces are not looked at.
+priv fn opposite_bishops(b: board.Board) -> bool {
+    let white = b.pieces_of(Color.White, PieceType.Bishop)
+    let black = b.pieces_of(Color.Black, PieceType.Bishop)
+    white.popcount() == 1 && black.popcount() == 1 && ((white | black) & bitboard.DARK_SQUARES).popcount() == 1
+}
+
+/// The pieces of a color, counting a rook as two minor pieces and a queen as four.
+priv fn minors_worth(b: board.Board, color: Color) -> u64 {
+    (b.pieces_of(color, PieceType.Knight) | b.pieces_of(color, PieceType.Bishop)).popcount()
+        + 2 * b.pieces_of(color, PieceType.Rook).popcount() + 4 * b.pieces_of(color, PieceType.Queen).popcount()
+}
+
+/// `ending` when `strong`, the side that is ahead, has no pawns.
+priv fn pawnless(b: board.Board, strong: Color) -> (i32, i32) {
+    let weak = strong.flip()
+    let ours = minors_worth(b, strong)
+    let theirs = minors_worth(b, weak)
+    let knights = b.pieces_of(strong, PieceType.Knight).popcount()
+    let bishops = b.pieces_of(strong, PieceType.Bishop).popcount()
+    if ours == 2 && theirs == 0 {
+        // Two knights cannot force mate, unless a pawn keeps the other side from stalemate.
+        if knights == 2 { return (0, if b.pieces_of(weak, PieceType.Pawn) == 0 { 0 } else { HARDLY_WINS }) }
+        if knights == 1 && bishops == 1 && b.pieces_of(weak, PieceType.Pawn) == 0 {
+            let push = corner_push(b, strong)
+            return (if strong == Color.White { push } else { -push }, FULL_SCALE)
+        }
+    }
+    if ours > theirs + 1 { return (0, FULL_SCALE) }
+    // One minor piece cannot mate. Two bishops usually beat a knight.
+    if ours <= 1 { return (0, 0) }
+    if bishops == 2 && ours == 2 && b.pieces_of(weak, PieceType.Knight) != 0 { return (0, FULL_SCALE) }
+    (0, if theirs <= 1 { HARDLY_WINS } else { SELDOM_WINS })
+}
+
+/// Bishop and knight mate only in a corner of the bishop's color. Grows as the lone king gets
+/// nearer to one and as the kings get closer.
+priv fn corner_push(b: board.Board, strong: Color) -> i32 {
+    let king = b.king_square(strong.flip())
+    let ours = b.king_square(strong)
+    let file = king.file().to_i32()
+    let rank = king.rank().to_i32()
+    let dark = b.pieces_of(strong, PieceType.Bishop) & bitboard.DARK_SQUARES != 0
+    // 7 in the right corners, a1 and h8 if the bishop is dark, and 0 in the wrong ones.
+    let near = (7 - rank - (if dark { file } else { 7 - file })).abs()
+    let apart = std.num.max((file - ours.file().to_i32()).abs(), (rank - ours.rank().to_i32()).abs())
+    40 * near + 10 * (7 - apart)
+}

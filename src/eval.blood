@@ -333,8 +333,9 @@ priv fn king_race(b: board.Board, color: Color, passed: u64) -> i32 {
     eg
 }
 
-/// The score without mobility, from the side to move's point of view, and the phase.
-priv fn piece_score(b: board.Board) -> (i32, i32) {
+/// The score without mobility, from the side to move's point of view, the phase, and the scale that
+/// mobility still needs.
+priv fn piece_score(b: board.Board) -> (i32, i32, i32) {
     let mg = b.mg
     let eg = b.eg
     let white_passed = passed_pawns(b, Color.White)
@@ -352,7 +353,9 @@ priv fn piece_score(b: board.Board) -> (i32, i32) {
     eg += EG_ISOLATED * isolated + EG_OPEN * open + EG_HALF_OPEN * half_open
     eg += king_race(b, Color.White, white_passed) - king_race(b, Color.Black, black_passed)
     let white = taper(mg, eg, b.phase)
-    (TEMPO + (if b.side == Color.White { white } else { -white }), b.phase)
+    let (bonus, scale) = ending(b, white)
+    let sum = white + bonus
+    (scaled(TEMPO + (if b.side == Color.White { sum } else { -sum }), scale), b.phase, scale)
 }
 
 /// How much better the side to move's mobility is, never more than `MAX_MOBILITY` either way.
@@ -373,18 +376,18 @@ pub fn adjust(raw: i32) -> i32 { std.num.clamp(raw, -score.MATE_BOUND, score.MAT
 /// Centipawns from the side to move's point of view: positive means it stands better. Never a
 /// mate score.
 pub fn evaluate(b: board.Board) -> i32 {
-    let (pieces, phase) = piece_score(b)
-    adjust(pieces + mobility_score(b, phase))
+    let (pieces, phase, scale) = piece_score(b)
+    adjust(pieces + scaled(mobility_score(b, phase), scale))
 }
 
 /// `evaluate` for a search that only needs the exact score between `alpha` and `beta`. If
 /// mobility cannot bring the score back there, it is not counted. The result is then a bound:
 /// at least `beta` and no more than the exact score, or at most `alpha` and no less than it.
 pub fn evaluate_within(b: board.Board, alpha: i32, beta: i32) -> i32 {
-    let (pieces, phase) = piece_score(b)
+    let (pieces, phase, scale) = piece_score(b)
     let least = adjust(pieces - MAX_MOBILITY)
     if least >= beta { return least }
     let most = adjust(pieces + MAX_MOBILITY)
     if most <= alpha { return most }
-    adjust(pieces + mobility_score(b, phase))
+    adjust(pieces + scaled(mobility_score(b, phase), scale))
 }

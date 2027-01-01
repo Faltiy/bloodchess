@@ -1,0 +1,56 @@
+// Copyright (C) 2026 Faltiy
+// SPDX-License-Identifier: GPL-3.0-only
+
+namespace eval
+
+/// The bonus and the scale for a position, from White's point of view.
+priv fn ending_of(fen: str) -> (i32, i32) fails { board.FenError } {
+    let b = board.Board.from_fen(fen)?
+    let t = trace(b)
+    assert ending(b, t.pieces_mixed) == (t.ending, t.scale)
+    (t.ending, t.scale)
+}
+
+test "the scale of each ending, the same for both colors" {
+    for (name, fen, scale) in [
+        ("opposite bishops", "4kb2/pp6/8/8/8/3B4/PPP5/4K3 w - - 0 1", OPPOSITE_BISHOPS),
+        ("bishops of one color", "4kb2/pp6/8/8/8/4B3/PPP5/4K3 w - - 0 1", FULL_SCALE),
+        ("opposite bishops and rooks", "r3kb2/pp6/8/8/8/3B4/PPP5/R3K3 w - - 0 1", FULL_SCALE),
+        ("rook against bishop", "4kb2/8/8/8/8/8/8/R3K3 w - - 0 1", HARDLY_WINS),
+        ("rook against knight", "4kn2/8/8/8/8/8/8/R3K3 b - - 0 1", HARDLY_WINS),
+        ("rook and bishop against rook", "4k1r1/8/8/8/3B4/8/8/R3K3 w - - 0 1", SELDOM_WINS),
+        ("rook and knight against rook", "4k1r1/8/8/8/3N4/8/8/R3K3 w - - 0 1", SELDOM_WINS),
+        ("rook and bishop and a pawn", "4k1r1/8/8/8/3B4/8/P7/R3K3 w - - 0 1", FULL_SCALE),
+        ("two knights", "4k3/8/8/8/3NN3/8/8/4K3 w - - 0 1", 0),
+        ("two knights against a pawn", "4k3/p7/8/8/3NN3/8/8/4K3 w - - 0 1", HARDLY_WINS),
+        ("a bishop against a pawn", "4k3/p7/8/8/3B4/8/8/4K3 w - - 0 1", 0),
+        ("two bishops against a knight", "4kn2/8/8/8/3BB3/8/8/4K3 w - - 0 1", FULL_SCALE),
+        ("two bishops against a bishop", "4kb2/8/8/8/3BB3/8/8/4K3 w - - 0 1", HARDLY_WINS),
+        ("queen against rook", "4kr2/8/8/8/3Q4/8/8/4K3 w - - 0 1", FULL_SCALE),
+        ("rook", "4k3/8/8/8/3R4/8/8/4K3 w - - 0 1", FULL_SCALE),
+        ("a won pawn", "4k3/8/4K3/4P3/8/8/8/8 w - - 0 1", FULL_SCALE),
+        ("a drawn pawn", "4k3/8/3KP3/8/8/8/8/8 b - - 0 1", 0),
+    ] {
+        let (bonus, got) = ending_of(fen)?
+        std.test.assert_eq(name, got, scale)
+        assert ending_of(mirror(fen))? == (-bonus, scale)
+        assert eval_of(mirror(fen))? == eval_of(fen)?
+        if scale == 0 { assert eval_of(fen)? == 0 }
+    }
+}
+
+test "promoting a won pawn pays" {
+    let before = eval_of("2k5/P7/2K5/8/8/8/8/8 w - - 0 1")?
+    let after = eval_of("Q1k5/8/2K5/8/8/8/8/8 b - - 0 1")?
+    assert before > 500 && -after > before
+}
+
+test "bishop and knight drive the king to a corner of the bishop's color" {
+    // The bishop on e1 is dark, the one on d1 light. White's king is always two steps away.
+    let dark_right = ending_of("8/8/8/8/8/2K5/8/k3BN2 w - - 0 1")?
+    let dark_wrong = ending_of("k7/8/2K5/8/8/8/8/4BN2 w - - 0 1")?
+    assert dark_right == (40 * 7 + 50, FULL_SCALE) && dark_wrong == (50, FULL_SCALE)
+    assert ending_of("8/8/8/8/8/2K5/8/k2B1N2 w - - 0 1")? == dark_wrong
+    assert ending_of("k7/8/2K5/8/8/8/8/3B1N2 w - - 0 1")? == dark_right
+    assert ending_of(mirror("k7/8/2K5/8/8/8/8/3B1N2 w - - 0 1"))? == (-330, FULL_SCALE)
+}
