@@ -15,6 +15,9 @@ target/
 *.report.txt
 seed-*.log
 
+# Saved matches
+*.jsonl
+
 # OS & editor files
 .DS_Store
 Thumbs.db
