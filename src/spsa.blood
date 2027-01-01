@@ -1,0 +1,310 @@
+// Copyright (C) 2026 Faltiy
+// SPDX-License-Identifier: GPL-3.0-only
+
+// `bloodchess spsa ENGINE --log FILE.csv`: tunes the numbers of `params.blood` by playing games
+// (BC-090, section 4.21 of docs/writeup.md). SPSA moves all numbers at once, each up or down at
+// random, plays that engine against the opposite one, and goes a little towards the winner.
+//
+// ENGINE is a tuning build (`scripts/build_tune.blood`) of the same source. `scripts/match.py` plays
+// the games. The steps (`widths`, `gain`, `learn`) are pure, so the tests need no games.
+
+namespace spsa
+
+priv const USAGE: str = "usage: bloodchess spsa ENGINE --log FILE.csv [--only NAME,NAME..] [--iterations N] [--games N] [--nodes N] [--rate X] [--seed N] [--concurrency N] [--python NAME]"
+
+/// How fast the distance tried and the distance moved shrink. The usual values for SPSA.
+priv const WIDTH_DECAY: f64 = 0.101
+priv const GAIN_DECAY: f64 = 0.602
+
+/// `match.py` may end a match early from 50 pairs on, so an iteration must stay below.
+priv const MAX_GAMES: u64 = 98
+
+/// Time for one iteration, after which the match must be stuck.
+priv const PATIENCE_NS: u64 = 7_200_000_000_000
+
+priv struct Plan {
+    engine: str
+    log: str
+    only: str = ""
+    iterations: u64 = 1000
+    games: u64 = 32
+    nodes: u64 = 10_000
+    rate: f64 = 10.0
+    seed: u64 = 1
+    concurrency: u64 = 4
+    python: str = "python"
+}
+
+/// `None` if the arguments make no sense.
+priv fn settings(args: [str]) -> Option<Plan> {
+    if args.len() == 0 || args.len() % 2 == 0 || args[0].starts_with("--") { return .None }
+    let o = Plan { engine: args[0].clone(), log: "" }
+    for i in 0..args.len() / 2 {
+        let name = args[2 * i + 1]
+        let value = args[2 * i + 2]
+        let number = (try std.num.parse_u64(value)).ok() ?? 0
+        match name {
+            "--log" => { o.log = value.clone() }
+            "--only" => { o.only = value.clone() }
+            "--python" => { o.python = value.clone() }
+            "--rate" => { o.rate = (try std.num.parse_f64(value)).ok() ?? 0.0 }
+            "--seed" => { o.seed = number }
+            "--iterations" => { o.iterations = number }
+            "--games" => { o.games = number }
+            "--nodes" => { o.nodes = number }
+            "--concurrency" => { o.concurrency = number }
+            _ => { return .None }
+        }
+    }
+    if o.log.is_empty() || !(o.rate > 0.0 && o.rate <= 1000.0) { return .None }
+    // The seed of a match is made from both.
+    if o.seed == 0 || o.seed > 1_000_000 || o.iterations == 0 || o.iterations > 1_000_000 { return .None }
+    if o.games == 0 || o.games % 2 != 0 || o.games > MAX_GAMES { return .None }
+    if o.nodes == 0 || o.concurrency == 0 { return .None }
+    .Some(o)
+}
+
+/// The numbers to tune, or `None` if a name in `only` is unknown or there twice.
+priv fn chosen(only: str) -> Option<Vec<params.Knob>> {
+    if only.is_empty() { return .Some(params.knobs()) }
+    let out: Vec<params.Knob> = []
+    for name in only.split(",") {
+        for k in out { if k.name == name { return .None } }
+        let before = out.len()
+        for k in params.knobs() { if k.name == name { out.push(k.clone()) } }
+        if out.len() == before { return .None }
+    }
+    .Some(out)
+}
+
+/// How far iteration `k`, from 0, moves each number away from its value: the step at first, then
+/// less, but at least 1, because an engine only takes whole numbers.
+priv fn widths(knobs: [params.Knob], k: u64) -> Vec<f64> {
+    let shrink = std.f64.pow((k + 1).to_f64(), WIDTH_DECAY)
+    let out: Vec<f64> = []
+    for knob in knobs { out.push(std.num.max(knob.step.to_f64() / shrink, 1.0)) }
+    out
+}
+
+/// How much iteration `k` learns from its games. The first tenth is slowed down, as is usual.
+priv fn gain(o: Plan, k: u64) -> f64 {
+    o.rate / std.f64.pow((o.iterations / 10 + k + 1).to_f64(), GAIN_DECAY)
+}
+
+/// Up (1) or down (-1) for each number. Depends only on the seed and `k`, so a run can go on later.
+priv fn signs(seed: u64, k: u64, count: u64) -> Vec<f64> {
+    let rng = std.rand.seeded(std.rand.splitmix_word(seed, k))
+    let out: Vec<f64> = []
+    for _ in 0..count { out.push(if rng.below(2) == 0 { 1.0 } else { -1.0 }) }
+    out
+}
+
+priv fn inside(knob: params.Knob, x: f64) -> f64 {
+    std.num.min(std.num.max(x, knob.min.to_f64()), knob.max.to_f64())
+}
+
+/// The whole numbers an engine gets: `side` is 1 for the one that follows the signs, -1 for the
+/// opposite one, and 0 for the values themselves.
+priv fn played(knobs: [params.Knob], values: [f64], o: Plan, k: u64, side: f64) -> Vec<i32> {
+    let width = widths(knobs, k)
+    let sign = signs(o.seed, k, knobs.len())
+    let out: Vec<i32> = []
+    for i in 0..knobs.len() {
+        out.push(std.f64.round(inside(knobs[i], values[i] + side * sign[i] * width[i])).to_i32())
+    }
+    out
+}
+
+/// Wins, draws and losses of the engine that follows the signs.
+@derive(Copy, Eq)
+priv struct Score { wins: u64, draws: u64, losses: u64 }
+
+/// The values after iteration `k`. Rounded to what the log holds, so going on from the log gives the
+/// same run.
+priv fn learn(knobs: [params.Knob], values: [f64], o: Plan, k: u64, s: Score) -> Vec<f64> {
+    let width = widths(knobs, k)
+    let sign = signs(o.seed, k, knobs.len())
+    let lead = (s.wins.to_f64() - s.losses.to_f64()) / (s.wins + s.draws + s.losses).to_f64()
+    let out: Vec<f64> = []
+    for i in 0..knobs.len() {
+        let step = knobs[i].step.to_f64()
+        // Measured in steps, so that numbers of any size learn equally fast.
+        let slope = lead * sign[i] / (2.0 * width[i] / step)
+        let x = inside(knobs[i], values[i] + gain(o, k) * slope * step)
+        out.push(std.f64.round(x * 10_000.0) / 10_000.0)
+    }
+    out
+}
+
+/// The top of the log: the settings that change the run, the columns and the values at the start.
+priv fn log_start(o: Plan, knobs: [params.Knob]) -> str {
+    let out = "# iterations ${o.iterations} games ${o.games} nodes ${o.nodes} rate ${o.rate} seed ${o.seed}\n"
+    out.push("iteration,wins,draws,losses")
+    for k in knobs { out.push(",${k.name}") }
+    out.push("\n")
+    out.push(log_row(0, Score { wins: 0, draws: 0, losses: 0 }, defaults(knobs)))
+    out
+}
+
+priv fn defaults(knobs: [params.Knob]) -> Vec<f64> {
+    let out: Vec<f64> = []
+    for k in knobs { out.push((k.get)(params.DEFAULT).to_f64()) }
+    out
+}
+
+/// One line of the log: the score of an iteration, counted from 1, and the values after it.
+priv fn log_row(number: u64, s: Score, values: [f64]) -> str {
+    let out = "$number,${s.wins},${s.draws},${s.losses}"
+    for v in values { out.push(",$v") }
+    out.push("\n")
+    out
+}
+
+/// Where a log stopped.
+priv struct Progress { done: u64, values: Vec<f64> }
+
+/// `None` if `log` is not from a run with the same `start`, or is damaged.
+priv fn progress(log: str, start: str, knobs: [params.Knob]) -> Option<Progress> {
+    if !log.starts_with(start) || !log.ends_with("\n") { return .None }
+    let out = Progress { done: 0, values: defaults(knobs) }
+    for line in log[start.len()..log.len()].lines() {
+        let cells: Vec<str> = []
+        for c in line.split(",") { cells.push(c.clone()) }
+        if cells.len() != 4 + knobs.len() || cells[0] != "${out.done + 1}" { return .None }
+        out.done += 1
+        for i in 0..knobs.len() {
+            let .Ok(v) = try std.num.parse_f64(cells[4 + i]) else { return .None }
+            if !(v == inside(knobs[i], v)) { return .None }
+            out.values[i] = v
+        }
+    }
+    .Some(out)
+}
+
+/// The final score in the output of `match.py`, whose lines look like `64 games: +20 =30 -14  Elo ..`.
+/// `None` if it did not play exactly `games`.
+priv fn score_in(text: str, games: u64) -> Option<Score> {
+    let found: Option<Score> = .None
+    for line in text.lines() {
+        if !line.starts_with("$games games: +") { continue }
+        let cells: Vec<str> = []
+        for c in line.trim().split(" ") { cells.push(c.clone()) }
+        if cells.len() < 5 { continue }
+        let .Some(wins) = count_after(cells[2], "+") else { continue }
+        let .Some(draws) = count_after(cells[3], "=") else { continue }
+        let .Some(losses) = count_after(cells[4], "-") else { continue }
+        if wins + draws + losses == games { found = .Some(Score { wins, draws, losses }) }
+    }
+    found
+}
+
+priv fn count_after(text: str, mark: str) -> Option<u64> {
+    if !text.starts_with(mark) { return .None }
+    (try std.num.parse_u64(text[mark.len()..text.len()])).ok()
+}
+
+/// A match that could not be played.
+@derive(Show)
+priv struct NoMatch { why: str }
+
+/// The arguments of `match.py` that set the numbers of one engine.
+priv fn options(flag: str, knobs: [params.Knob], values: [i32]) -> Vec<str> {
+    let out: Vec<str> = []
+    for i in 0..knobs.len() {
+        out.push(flag.clone())
+        out.push("${knobs[i].name}=${values[i]}")
+    }
+    out
+}
+
+priv fn play(o: Plan, knobs: [params.Knob], values: [f64], k: u64) -> Score
+needs { std.sys.Process } fails { NoMatch } {
+    let cmd = std.sys.command(o.python)
+    cmd.timeout_ns = PATIENCE_NS
+    for a in ["scripts/match.py", "${o.engine}", "${o.engine}", "--nodes", "${o.nodes}", "--games", "${o.games}",
+              "--concurrency", "${o.concurrency}", "--seed", "${o.seed * 1_000_000 + k}"] {
+        std.sys.arg(mut cmd, a)
+    }
+    for a in options("--new-option", knobs, played(knobs, values, o, k, 1.0)) { std.sys.arg(mut cmd, a) }
+    for a in options("--old-option", knobs, played(knobs, values, o, k, -1.0)) { std.sys.arg(mut cmd, a) }
+    // It exits with 2 when the match decides nothing, which is usual for so few games.
+    let output = std.sys.Process.run(cmd) catch {
+        std.sys.Nonzero { output } => output
+        std.sys.IoError { .. } => { fail NoMatch { why: "cannot run ${o.python}" } }
+    }
+    let .Some(s) = score_in(output.stdout, o.games) else {
+        fail NoMatch { why: "the match failed\n${output.stdout}${output.stderr}" }
+    }
+    s
+}
+
+/// The result, and the match that has to confirm it.
+priv fn summary(o: Plan, knobs: [params.Knob], values: [f64]) -> str {
+    let out = ""
+    let last: Vec<i32> = []
+    for i in 0..knobs.len() {
+        last.push(std.f64.round(values[i]).to_i32())
+        out.push("${knobs[i].name}: ${(knobs[i].get)(params.DEFAULT)} -> ${last[i]}\n")
+    }
+    out.push("Nothing is proven yet. Play these values against the defaults:\n")
+    out.push("${o.python} scripts/match.py ${o.engine} --nodes ${o.nodes}")
+    for a in options("--new-option", knobs, last) { out.push(" $a") }
+    out.push("\n")
+    out
+}
+
+priv fn run(o: Plan, knobs: [params.Knob]) -> u8
+needs { std.sys.Process, std.sys.Stdio, std.sys.Fs } fails { std.sys.IoError, std.Malformed, NoMatch } {
+    let log = log_start(o, knobs)
+    let at = Progress { done: 0, values: defaults(knobs) }
+    if std.sys.Fs.exists(o.log)? {
+        let old = std.sys.Fs.read_text(o.log)?
+        let .Some(p) = progress(old, log, knobs) else {
+            std.sys.Stdio.eprintln("spsa: ${o.log} is from a run with other settings or numbers, or is damaged")
+            return 1
+        }
+        log = old
+        at = p
+        std.sys.Stdio.write_out(std.bytes.of_str("going on after ${at.done} iterations\n"))?
+    }
+    while at.done < o.iterations {
+        let s = play(o, knobs, at.values, at.done)?
+        at.values = learn(knobs, at.values, o, at.done, s)
+        at.done += 1
+        let row = log_row(at.done, s, at.values)
+        log.push(row)
+        // All of it each time, so that a crash leaves the old log or the new one.
+        std.sys.Fs.write_atomic(o.log, std.bytes.of_str(log))?
+        std.sys.Stdio.write_out(std.bytes.of_str(row))?
+    }
+    std.sys.Stdio.write_out(std.bytes.of_str(summary(o, knobs, at.values)))?
+    0
+}
+
+/// Runs the command with what follows `spsa` and returns the exit status.
+pub fn command(args: [str]) -> u8
+needs { std.sys.Stdio, std.sys.Process, std.sys.Fs } {
+    let .Some(o) = settings(args) else {
+        std.sys.Stdio.eprintln(USAGE)
+        return 1
+    }
+    let .Some(knobs) = chosen(o.only) else {
+        std.sys.Stdio.eprintln("spsa: --only has an unknown or repeated name. Known are:")
+        std.sys.Stdio.eprintln(params.table())
+        return 1
+    }
+    run(o, knobs) catch {
+        std.sys.IoError { path, .. } => {
+            std.sys.Stdio.eprintln("spsa: cannot use $path")
+            1
+        }
+        std.Malformed { .. } => {
+            std.sys.Stdio.eprintln("spsa: ${o.log} is not valid text")
+            1
+        }
+        NoMatch { why } => {
+            std.sys.Stdio.eprintln("spsa: $why")
+            1
+        }
+    }
+}

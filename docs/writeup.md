@@ -84,6 +84,7 @@ flowchart LR
 | `src/see.blood` | Whether a series of captures on one square wins enough | Stops once the answer is certain; tested against the full exchange |
 | `src/ordering.blood` | Which moves to try first: MVV-LVA with capture history, killers, countermoves, history, losing captures | Scores bounded by construction, so no overflow |
 | `src/params.blood` | Every number of the search, move ordering, clock and evaluation terms that can be tuned (section 4.19) | One `Copy` struct, constant in normal builds |
+| `src/spsa.blood` | The `spsa` command: tunes those numbers by playing games (section 4.21) | Pure steps, so the tests need no games |
 | `src/stack.blood` | What the search remembers about each ply: move, killers, static value, check, counters | Empty frames on both sides, so looking back from the root needs no test and no bounds check |
 | `src/checks.blood` | Which quiet moves give check, told without making them | Tested against making every move |
 | `src/search.blood` | Iterative deepening, principal variation search with pruning and reductions, quiescence search | `needs { std.sys.Clock, Control }`, so tests can fake time and `stop` |
@@ -493,6 +494,23 @@ blood run scripts/build_tune.blood -- tune.exe
 - Evaluation weights are not UCI options. The `tune` command fits those to game results (`docs/training.md`).
 - With default values a tuning build prints the same `bench` as a normal one. It is slower, so never use it in a speed test or against a normal build.
 - A new default is a functional change and must win a match (section 4.10).
+
+### 4.21 SPSA Tuning
+
+`bloodchess spsa` looks for better values of the numbers in section 4.19 by playing games. In each iteration it moves every number up or down at random, plays that engine against the opposite one, and moves all numbers a little towards the winner.
+
+```
+blood run scripts/build_tune.blood -- tune.exe
+bloodchess.exe spsa tune.exe --log spsa.csv --only RfpMargin,LmrBase,LmrScale --iterations 1000 --games 32 --nodes 10000
+```
+
+- **Run it** from the top folder, with both engines built from the same source. `scripts/match.py` plays the games. On Linux add `--python python3`. Without `--only` it tunes all numbers.
+- **Settings:** an iteration plays at most 98 games, because `match.py` may end longer matches early. `--rate` (10) sets how fast it learns, `--seed` the directions and openings. Each number is first moved by its step, and by half of that after 1,000 iterations, but at least by 1.
+- **The log** is a CSV file with the score of each iteration and the values after it, so a spreadsheet can plot them. The same command goes on after a stop, and refuses a log made with other settings, ranges or defaults. It cannot tell if the engine changed.
+- **The result is only a suggestion.** At the end it prints a match of the new values against the defaults (`--new-option` of `match.py`). If that is accepted, put the values in `DEFAULT`, and follow section 4.10 as for any functional change.
+- **Tested without games** in `src/spsa_tests.blood`: with a made-up strength whose best values are known, and drawn results, 1,000 iterations of 32 games bring four numbers from 154 Elo below the best to less than 3 below, with each of ten seeds. If the numbers do not matter, they end about one step from the start. Real numbers interact and matter less, so expect to need more games.
+
+No real tuning run has been made yet.
 
 ---
 
