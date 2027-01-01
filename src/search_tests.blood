@@ -803,9 +803,9 @@ test "a depth stopped when its score drops keeps the last depth's move" {
         // From self-play, each worth at least a pawn less at depth 3 than at depth 2. A change to
         // the search may end that and fail the first check below: then pick other positions.
         for fen in [
-            "r2qk3/pp2bp1Q/2p1bB2/8/2pPP3/2P5/P4PPP/RN3RK1 b q - 0 18"
-            "rn1qk2r/1pp1pp1p/p6b/8/2P1bP2/N5Q1/PP4PP/3RKBNR b Kkq - 1 10"
-            "r1b1k1nr/ppppqpp1/3b4/7p/2Bn4/4PP2/PPP3PP/R1BQK1NR w KQkq - 0 8"
+            "rnb1kb1r/pp3ppp/2p5/q2p4/PP1Pp1n1/6PP/1BP1PPK1/RN1Q1BNR b kq - 3 11"
+            "2rqkb2/1pp2pp1/p3p3/3NP3/3PPB1r/1P6/P4PP1/2RQK1N1 w - - 0 18"
+            "rn1qk1nr/ppp1pp1p/8/3p2p1/3P4/1P3b2/P1PNBPPP/R1BQK2R b KQkq - 0 7"
         ] {
             let s = Searcher.new(1)
             let b = board.Board.from_fen(fen)?
@@ -979,4 +979,48 @@ test "razoring looks for quiet checks first" {
             std.test.assert_eq(fen, has_quiet_check(mut s, b, 3), there)
         }
     }
+}
+
+test "a move that gives check is known, captures, castling and promotions included" {
+    for fen in [
+        STARTPOS, KIWIPETE, "n1n5/PPPk4/8/8/8/8/4Kppp/5N1N b - - 0 1", "5k2/8/8/8/8/8/8/4K2R w K - 0 1",
+        "8/2p5/3p4/KP5r/1R3p1k/8/4P1P1/8 w - - 0 1", "4k3/8/8/2KPp2r/8/8/8/4R3 w - e6 0 1",
+    ] {
+        let b = board.Board.from_fen(fen)?
+        let list = MoveList.new()
+        movegen.legal(b, mut list)
+        for i in 0..list.len() {
+            let found = gives_check(mut b, list.at(i))
+            assert b.to_fen() == fen
+            b.make_move(list.at(i))
+            std.test.assert_eq("$fen ${list.at(i).to_uci()}", found, b.in_check(b.side))
+            b.unmake_move(list.at(i))
+        }
+    }
+}
+
+test "a deeper search lets a move lose more, and a capture more than a quiet move" {
+    let b = board.Board.from_fen(KIWIPETE)?
+    let quiet = movegen.parse_uci(b, "a2a3")?
+    let capture = movegen.parse_uci(b, "e5g6")?
+    for depth in 1u64..=MAX_SKIP_DEPTH {
+        assert 0 < max_loss(depth, quiet) && max_loss(depth, quiet) < max_loss(depth, capture)
+        assert max_loss(depth, quiet) < max_loss(depth + 1, quiet)
+    }
+}
+
+test "a move that loses material is skipped, but not a check, nor while mate looms" {
+    // The pawn takes the queen on d6 and the king takes it on d8.
+    let b = board.Board.from_fen("4k3/2p5/8/8/8/8/3Q4/4K3 w - - 0 1")?
+    let gift = movegen.parse_uci(b, "d2d6")?
+    for depth in 1u64..=MAX_SKIP_DEPTH {
+        assert loses_too_much(mut b, gift, depth, 0)
+        assert !loses_too_much(mut b, gift, depth, -score.MATE_BOUND) && !loses_too_much(mut b, gift, depth, -score.INF)
+        assert !loses_too_much(mut b, movegen.parse_uci(b, "d2d8")?, depth, 0)
+        assert !loses_too_much(mut b, movegen.parse_uci(b, "d2d3")?, depth, 0)
+    }
+    // A knight for a pawn is too much for one ply, but not for six.
+    let c = board.Board.from_fen(KIWIPETE)?
+    let sacrifice = movegen.parse_uci(c, "e5g6")?
+    assert loses_too_much(mut c, sacrifice, 1, 0) && !loses_too_much(mut c, sacrifice, 6, 0)
 }
