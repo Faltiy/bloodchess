@@ -121,6 +121,7 @@ Commit `7dac46b` of `main`. The project is still changing, and this is not a rel
 | `src/stack.blood` | What the search remembers about each ply: move, killers, static value, check, counters | Empty frames on both sides, so looking back from the root needs no test and no bounds check |
 | `src/checks.blood` | Which quiet moves give check, told without making them | Tested against making every move |
 | `src/search.blood` | Iterative deepening, principal variation search with pruning and reductions, quiescence search | `needs { std.sys.Clock, Control }`, so tests can fake time and `stop` |
+| `src/timing.blood` | How much of the planned time a move gets, by the share of the work that went into it | Plain counting, so the tests need no clock |
 | `src/helpers.blood` | Threads that search along and share the table (section 4.29) | `scope` / `fork`, `std.tasks.par_for_chunks_mut`, `std.sync.Mutex` |
 | `src/hidden.blood` | The `hidden` command: short mates and zugzwangs that pruning can hide, and the nodes to find each | Same count on every run and machine |
 | `src/bench.blood` | The `bench` command: 24 fixed positions and the node count that `bench.txt` records | Same count on every run and machine |
@@ -267,6 +268,7 @@ python scripts/match.py new.exe old.exe --nodes 100000 --save games.jsonl   # ca
 - **Forced mates:** once a depth goes past the end of a forced mate, no further depth is started, so the clock is not spent on a decided position. This holds for `go depth` too. `go mate n` stops at the first mate in `n` moves or fewer. `go infinite` keeps searching. `go ponder` stops searching, but holds its answer back (section 4.22).
 - **Between moves of a game:** each `go` clears the killers, halves the history scores and keeps the countermoves and the hash table. `ucinewgame` clears them all, so the same game gives the same moves again.
 - **Clocks:** each side reads only its own time and increment. `movestogo 0` means the same as leaving it out. A search stops with at least a fifth of the remaining time, plus `Move Overhead`, still on the clock, even on the last move before new time is added. The increment is never spent before it arrives. In 260 games at 1+0.01 and 10+0.1 (section 7.1, BC-056) neither side lost on time, and no clock fell below 63 ms.
+- **Easy and hard choices:** the plan for a move is stretched or shrunk after each depth by the share of all positions so far that were searched after the best move. Refuting the other moves takes much work only if they come close. The plan is 180% of the usual time if that share is 0, and 60% if it is everything; in test games at 3+0.03 the share was 64% on average, so the time used overall hardly changes. The hard limit stays as it was. Only play by the clock does this: `movetime`, `nodes`, `depth` and analysis are exact, and so is a search for several lines. While pondering the count goes on, but the time starts at `ponderhit`.
 - **End of input with a limited search:** the search finishes first, so commands can be piped in from a file.
 
 **Looking at real games:** `python scripts/analyze_pgn.py games.pgn` searches every position of every game and prints each side's average loss, the inaccuracies, mistakes and blunders, and what the engine would have played. It is also a UCI test on real input. A move is flagged by how far it lowers the expected score, not by centipawns, since half a pawn matters less when a rook ahead. The curve from centipawns to expected score is a plain Elo one, not the one of section 4.25. CI runs `scripts/analyze_pgn_test.py` on awkward PGN and random games.
@@ -469,8 +471,8 @@ Sizes and alignments in bytes, from `std.mem.size_of` and `align_of` on x86-64 L
 | `stack.SearchStack` | 3,264 | 8 | 136 frames, inside `Searcher` |
 | A slot of `tt.Table` | 16 | 8 | Two `Atomic<u64>` (section 4.29). No `TTCluster`: a position has one slot, and four slots fill a line |
 | `tt.Table` | 32 | 8 | The slots are on the heap |
-| `ordering.Ordering` | 552 | 8 | 476 of it is a copy of `TuneParams`, which only a tuning build reads. Heap tables: counters 1,536, history 131,072, captures 18,432 |
-| `search.Searcher` | 4,944 | 8 | One per search, with two copies of `TuneParams` |
+| `ordering.Ordering` | 560 | 8 | 484 of it is a copy of `TuneParams`, which only a tuning build reads. Heap tables: counters 1,536, history 131,072, captures 18,432 |
+| `search.Searcher` | 5,184 | 8 | One per search, with two copies of `TuneParams` |
 
 - **Padding:** Blood orders fields itself, so sorting them by hand saves nothing: `{ u8, u64, u8 }` takes 16 bytes, not the 24 of C.
 - **Alignment:** `@align(64)` works, also for the elements of a `Vec`. We do not use it.
@@ -1120,6 +1122,7 @@ One row per tested change, rejected ones included. All matches use `scripts/matc
 | 2027-01-01 | Late move reductions added up in 1024ths of a ply and rounded once, instead of rounding the table and the history apart (BC-097) | The same build without it (`22269c4`) | 10,000 nodes each | 3,304 | 1158 / 969 / 1177 | -2 ± 9 | Rejected at 10,000 nodes | Seed 97. No longer match was played. In places it takes off one ply more from moves with a bad history, and one less from those with a good one. Median depth at 5,000 nodes stays 7, all 18 hidden mates are found, and `bench` goes from 189,549 to 196,135. About 1.03 times the CPU time per node (median of 20 alternating runs from 0.94 to 1.11). The depth itself stays whole: carrying the fraction on to the next ply was not tried. The code is in commit `38b3ba6`. |
 | 2027-01-01 | Quiet history kept apart by whether the enemy attacks the square a move starts on and the one it ends on (BC-098) | The same build without it (`098cd70`) | 10,000 nodes, 10,500 for the old build | 6,672 | 2386 / 1930 / 2356 | +2 ± 7 | Rejected at 10,000 nodes | Seed 98, limits and seed chosen before the first game. 1.045 times the CPU time per node (median of 30 alternating runs, the middle half from 1.032 to 1.066). `bench` goes from 189,549 to 180,273, and at depth 13 from 1,169,631 to 1,041,420, but the first move causes 92.2% of the cutoffs with and without it. Solves 262 of 300 tactical positions at 100,000 nodes, against 258. Only attacks by any piece were tried, not by less valuable ones, and not as a term added to the plain history. Accepted with longer searches, see the next row. |
 | 2027-01-01 | The same, with longer searches (BC-098) | The same build without it (`098cd70`) | 100,000 nodes, 105,000 for the old build | 496 | 188 / 181 / 127 | +43 ± 23 | Accepted | Seed 9800, chosen before the first game. The same two builds as in the row above. The match stopped early, so it overstates the gain. At 10,000 nodes the scores, split four ways, may be learned too slowly to help; that was not tested. Merged for this result, which is nearer to a real game. |
+| 2027-01-01 | More time for a move if little of the work so far went into the best one, and less if most of it did (BC-086) | The same build without it (`098cd70`) | 3+0.03 | 1,560 | 480 / 674 / 406 | +16 ± 12 | Accepted | Seed 86. The numbers, 180% of the plan less 120% times the share, were set before the first game, so that the average time stays the same: in test games it was 1.34 times the plan against 1.40 without. No game was lost on time. Cloud machine, Xeon at 2.10 GHz, 3 games at once for the first 30 and then 4, with other work on the fourth core during those 30 and short status checks later. CPU time per node did not measurably change (0.993x as fast, 0.977 to 1.014). Not tested with a longer clock. Played before merging Blood 0.0.28, BC-098 and BC-164. |
 
 #### Gains of the accepted changes
 
@@ -1129,9 +1132,9 @@ Each bar is one match from the table above: a change against the build without i
 %%{init: {"themeVariables": {"xyChart": {"plotColorPalette": "#4477aa"}}}}%%
 xychart-beta horizontal
     title "Elo of each change against the build without it (do not add up)"
-    x-axis ["1 Tapered tables", "2 Side to move", "3 Killers, history", "4 Mobility", "5 Losing captures", "6 Passed pawns", "7 PVS", "8 Isolated pawns", "9 Rook files", "10 Four prunings", "11 Check extensions", "12 Aspiration", "13 King distance", "14 Use of the clock", "15 More depth", "16 SEE, captures", "17 Table in QS", "18 Attacked squares"]
+    x-axis ["1 Tapered tables", "2 Side to move", "3 Killers, history", "4 Mobility", "5 Losing captures", "6 Passed pawns", "7 PVS", "8 Isolated pawns", "9 Rook files", "10 Four prunings", "11 Check extensions", "12 Aspiration", "13 King distance", "14 Use of the clock", "15 More depth", "16 SEE, captures", "17 Table in QS", "18 Attacked squares", "19 Time by work"]
     y-axis "Elo" 0 --> 320
-    bar [148, 40, 147, 35, 45, 19, 25, 15, 27, 315, 23, 39, 12, 30, 62, 57, 29, 43]
+    bar [148, 40, 147, 35, 45, 19, 25, 15, 27, 315, 23, 39, 12, 30, 62, 57, 29, 43, 16]
 ```
 
 | Bar | Change | Elo | Limit, new / old build |
@@ -1154,6 +1157,7 @@ xychart-beta horizontal
 | 16 | Skipping moves that lose material, and capture history (BC-084, BC-082) | +57 ± 26 | 10,000 / 10,600 nodes |
 | 17 | Quiescence search uses the transposition table (BC-125), tested for no loss | +29 ± 21 | 40,000 / 41,600 nodes |
 | 18 | Quiet history by whether the squares are attacked (BC-098); +2 ± 7 at 10,000 nodes | +43 ± 23 | 100,000 / 105,000 nodes |
+| 19 | More time where the best move took little of the work, less where it took most (BC-086) | +16 ± 12 | 3+0.03 |
 
 - **What it shows:** which changes won clearly, and by roughly how much, each in its own match.
 - **What it does not show:** a rating, or a total. Every match had another opponent and often another limit, and a match that stops early overstates the gain, so the bars do not add up. The same change can also differ by limit: late move reductions alone gained 57 at 10,000 nodes and 101 at 100,000.
