@@ -48,7 +48,7 @@ pub fn engine_line(engine: u64, text: [u8]) needs { Page } {
             return
         }
         // `stop` could never arrive, and only it ends such a search.
-        if !words.is_empty() && words[0] == "go" && uci.parse_go(words, Color.White, 0).infinite {
+        if !words.is_empty() && words[0] == "go" && uci.parse_go(params.DEFAULT, words, Color.White, 0).infinite {
             std.sys.Stdio.eprintln("info string give go a limit for both sides: this build cannot hear stop")
             return
         }
