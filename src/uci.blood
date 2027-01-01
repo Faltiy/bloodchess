@@ -202,8 +202,9 @@ priv fn use_net(mut s: Session, path: str) -> str needs { std.sys.Fs } {
     match nnue.load(path) {
         .Ok(net) => {
             let width = net.width
+            let factor = net_scale.factor_text(net.factor)
             s.searcher.use_net(.Some(net))
-            "EvalFile: using $path, a net of width $width"
+            "EvalFile: using $path, a net of width $width, its scores times $factor"
         }
         .Err(why) => "EvalFile: cannot use $path: $why. Using the classical evaluation"
     }
