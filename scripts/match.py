@@ -1,11 +1,12 @@
 # Copyright (C) 2026 Faltiy
 # SPDX-License-Identifier: GPL-3.0-only
 
-"""Plays two engine builds against each other and says whether the new one is stronger.
+"""Plays two engine builds, or two nets, against each other and says whether the new one is stronger.
 
     python scripts/match.py NEW.exe OLD.exe --nodes 20000
     python scripts/match.py NEW.exe OLD.exe --nodes 10000 --old-nodes 11500
     python scripts/match.py NEW.exe OLD.exe --tc 8+0.08 --elo1 10
+    python scripts/match.py ENGINE.exe --new-net NEW.net --old-net OLD.net --nodes 10000 --tc 8+0.08
 
 Needs only Python. Every opening is a few random legal moves from the starting position that
 the old build scores as roughly level, and is played twice with the colors swapped. The match
@@ -15,12 +16,19 @@ stops as soon as a sequential probability ratio test (SPRT) decides between `--e
 `--nodes` gives the same games on a busy machine as on an idle one, but does not notice a change
 in speed. If the new build searches fewer nodes per second, give the old one as many more with
 `--old-nodes`, as it would have had in the same time. `--tc` (seconds + increment) does, and needs an idle machine.
+With both, it plays one match of each kind, and only the timed one decides.
+
+`--new-net` and `--old-net` are loaded through `EvalFile`. A side without one uses the classical
+evaluation. If OLD is left out, both sides run the same exe. The match breaks if a net does not
+load, because the engine would go on without it.
 Only engines with the debug commands `d` and `perft` work, because they supply the chess rules.
 Exits with 0 if the new build is accepted, 1 if it is rejected, 2 if undecided, 3 if the match broke.
 """
 
 import argparse
+import hashlib
 import math
+import os
 import queue
 import random
 import subprocess
@@ -39,16 +47,27 @@ class EngineError(Exception):
 
 
 class Engine:
-    def __init__(self, path, hash_mb):
+    def __init__(self, path, hash_mb, net=None):
         self.path = path
+        # Of all searches so far, without the last depth of each if it was not finished.
+        self.searched, self.ms = 0, 0
         self.proc = subprocess.Popen([path], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                                     text=True, bufsize=1)
+                                     encoding="utf-8", errors="replace", bufsize=1)
         self.lines = queue.Queue()
         threading.Thread(target=self._pump, daemon=True).start()
         self.send("uci")
         self.until("uciok")
         self.send(f"setoption name Hash value {hash_mb}")
+        if net:
+            self.load(net)
         self.new_game()
+
+    def load(self, net):
+        self.send(f"setoption name EvalFile value {net}")
+        self.send("isready")
+        said = [x for x in self.until("readyok") if x.startswith("info string EvalFile: ")]
+        if not said or not said[-1].startswith("info string EvalFile: using "):
+            raise EngineError(f"{self.path} did not load {net}: {said[-1][12:] if said else 'no answer'}")
 
     def _pump(self):
         for line in self.proc.stdout:
@@ -98,13 +117,17 @@ class Engine:
     def go(self, limit):
         self.send("go " + limit)
         got = self.until("bestmove")
-        score = None
+        score, searched, ms = None, 0, 0
         for line in got:
             words = line.split()
+            if "nodes" in words and "time" in words:
+                searched, ms = (int(words[words.index(x) + 1]) for x in ("nodes", "time"))
             # A bound is not the score, only what is known before the depth is searched again.
             if "score" in words and "lowerbound" not in words and "upperbound" not in words:
                 i = words.index("score")
                 score = (words[i + 1], int(words[i + 2]))
+        self.searched += searched
+        self.ms += ms
         return got[-1].split()[1], score
 
     def close(self):
@@ -171,11 +194,11 @@ def random_opening(rng, judge, plies):
             return moves
 
 
-def play(white, black, opening, args):
+def play(white, black, opening, args, tc):
     """Returns White's points (0, 0.5 or 1) and why the game ended."""
     moves = list(opening)
     players = [white, black]
-    clocks = [args.tc[0], args.tc[0]] if args.tc else None
+    clocks = [tc[0], tc[0]] if tc else None
     seen = {}
     for e in players:
         e.new_game()
@@ -198,13 +221,13 @@ def play(white, black, opening, args):
             return 0.5, "too long"
         if clocks:
             w, b = (max(1, int(c * 1000)) for c in clocks)
-            inc = int(args.tc[1] * 1000)
+            inc = int(tc[1] * 1000)
             start = time.perf_counter()
             move, _ = me.go(f"wtime {w} btime {b} winc {inc} binc {inc}")
             clocks[side] -= time.perf_counter() - start
             if clocks[side] < 0:
                 return float(side), "time forfeit"
-            clocks[side] += args.tc[1]
+            clocks[side] += tc[1]
         else:
             move, _ = me.go(f"nodes {me.nodes}")
         if move not in legal:
@@ -244,16 +267,30 @@ def time_control(text):
     return float(base), float(inc or 0)
 
 
+def net_path(text):
+    if not os.path.isfile(text):
+        raise argparse.ArgumentTypeError(f"there is no file {text}")
+    return os.path.abspath(text)
+
+
+def describe_net(net):
+    if not net:
+        return "classical evaluation"
+    with open(net, "rb") as f:
+        return f"{net}, SHA-256 {hashlib.sha256(f.read()).hexdigest()}"
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("new")
-    p.add_argument("old")
-    limit = p.add_mutually_exclusive_group(required=True)
-    limit.add_argument("--nodes", type=int, help="positions per move")
+    p.add_argument("old", nargs="?", help="may be left out to compare nets")
+    p.add_argument("--new-net", type=net_path, help="net file for NEW")
+    p.add_argument("--old-net", type=net_path, help="net file for OLD")
+    p.add_argument("--nodes", type=int, help="positions per move")
     p.add_argument("--old-nodes", type=int, help="positions per move for OLD, if not the same")
-    limit.add_argument("--tc", type=time_control, help="seconds+increment, such as 8+0.08")
-    p.add_argument("--games", type=int, default=20000, help="give up after this many")
-    p.add_argument("--minutes", type=float, default=math.inf, help="give up after this long")
+    p.add_argument("--tc", type=time_control, help="seconds+increment, such as 8+0.08")
+    p.add_argument("--games", type=int, default=20000, help="give up a match after this many")
+    p.add_argument("--minutes", type=float, default=math.inf, help="give up a match after this long")
     p.add_argument("--elo0", type=float, default=0)
     p.add_argument("--elo1", type=float, default=10)
     p.add_argument("--alpha", type=float, default=0.05, help="chance of accepting a change worth elo0")
@@ -264,12 +301,35 @@ def main():
     p.add_argument("--max-plies", type=int, default=600, help="then it is a draw")
     p.add_argument("--seed", type=int, default=1, help="picks the openings")
     args = p.parse_args()
+    if not args.nodes and not args.tc:
+        p.error("give --nodes, --tc or both")
     if args.old_nodes and not args.nodes:
         p.error("--old-nodes needs --nodes")
+    if not args.old:
+        if not args.new_net and not args.old_net:
+            p.error("give OLD, or a net to compare")
+        args.old = args.new
 
+    if args.new_net or args.old_net:
+        print(f"new: {describe_net(args.new_net)}\nold: {describe_net(args.old_net)}", flush=True)
+    code = 3
+    if args.nodes:
+        if args.tc:
+            print("== fixed nodes", flush=True)
+        code = match(args, None)
+    if args.tc and not (args.nodes and code == 3):
+        if args.nodes:
+            print("== on the clock, which decides", flush=True)
+        code = match(args, args.tc)
+    return code
+
+
+def match(args, tc):
+    """Plays one match, on the clock if `tc` is given, and returns the exit code."""
     lower = math.log(args.beta / (1 - args.alpha))
     upper = math.log((1 - args.beta) / args.alpha)
     pairs, results, reasons, errors = [], {1: 0, 0.5: 0, 0: 0}, {}, []
+    speed = {"new": [0, 0], "old": [0, 0]}
     lock = threading.Lock()
     done = threading.Event()
     numbers = iter(range((args.games + 1) // 2))
@@ -284,7 +344,8 @@ def main():
     def worker():
         engines = []
         try:
-            engines += [Engine(args.new, args.hash), Engine(args.old, args.hash)]
+            engines += [Engine(args.new, args.hash, args.new_net)]
+            engines += [Engine(args.old, args.hash, args.old_net)]
             new, old = engines
             new.nodes, old.nodes = args.nodes, args.old_nodes or args.nodes
             while not done.is_set():
@@ -294,14 +355,18 @@ def main():
                     return
                 old.new_game()
                 opening = random_opening(random.Random(f"{args.seed}/{number}"), old, args.opening_plies)
-                first, why_first = play(new, old, opening, args)
-                second, why_second = play(old, new, opening, args)
+                new.searched = new.ms = old.searched = old.ms = 0
+                first, why_first = play(new, old, opening, args, tc)
+                second, why_second = play(old, new, opening, args, tc)
                 with lock:
                     if done.is_set():
                         return
                     for points, why in ((first, why_first), (1 - second, why_second)):
                         results[points] += 1
                         reasons[why] = reasons.get(why, 0) + 1
+                    for name, e in (("new", new), ("old", old)):
+                        speed[name][0] += e.searched
+                        speed[name][1] += e.ms
                     pairs.append((first + 1 - second) / 2)
                     llr = summary(pairs, args.elo0, args.elo1)[2]
                     if len(pairs) % 25 == 0:
@@ -326,6 +391,10 @@ def main():
     if pairs:
         llr = report()
         print("ended by: " + ", ".join(f"{k} {v}" for k, v in sorted(reasons.items())))
+        # With few nodes per move, times in whole milliseconds are too coarse.
+        if tc and speed["new"][1] and speed["old"][1]:
+            print("speed: " + ", ".join(f"{k} {n / ms / 1000:.2f}" for k, (n, ms) in speed.items())
+                  + " million nodes per second")
     if errors:
         print(f"FAILED: {errors[0]}")
         return 3
