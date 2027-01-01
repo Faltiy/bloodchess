@@ -106,3 +106,25 @@ test "a helper values draws as the main thread does" {
         assert kept is .Some(e) && e.score_at(0) == -40
     }
 }
+
+test "what a helper learns is there for the main thread, until a new game" {
+    provide { std.sys.Clock.Fixed } {
+        let b = board.Board.from_fen("r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1")?
+        let s = Searcher.new(1)
+        let helpers = s.make_helpers(1)
+        let k = corrections.Keys.of(b)
+        assert s.corrections.at(b.side, k, params.DEFAULT) == 0
+        let shared = s.lend()
+        help(mut helpers[0], shared, b, Crew.new(1), 0, Limits { depth: 7 })
+        // The main thread has not searched at all.
+        let learned = shared.corrections.at(b.side, k, params.DEFAULT)
+        assert learned != 0
+        s.take_back(move shared)
+        assert s.corrections.at(b.side, k, params.DEFAULT) == learned
+        // A new game for the helper leaves the table alone, as it has none of its own.
+        helpers[0].clear()
+        assert s.corrections.at(b.side, k, params.DEFAULT) == learned
+        s.clear()
+        assert s.corrections.at(b.side, k, params.DEFAULT) == 0
+    }
+}

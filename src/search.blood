@@ -131,7 +131,8 @@ pub struct Searcher {
     /// classical evaluation judged it, so `use_net` clears them.
     priv evals: eval.Cache
     priv ordering: ordering.Ordering
-    /// What searches taught about the static value. Not used without `trust_order`.
+    /// What searches taught about the static value. Not used without `trust_order`. During a search
+    /// it is in `Shared`, as all threads learn into it.
     priv corrections: corrections.Corrections
     /// Change them only through `set_params`.
     priv params: params.TuneParams
@@ -205,11 +206,12 @@ priv fn narrow_child(n: Node) -> Node { if n == Node.Cut { .All } else { .Cut } 
 priv fn first_child(n: Node) -> Node { if is_pv(n) { .Pv } else { narrow_child(n) } }
 
 /// What all threads of a search use at the same time. None of them can change it, except the slots of
-/// the transposition table.
+/// the transposition table and of the corrections.
 pub struct Shared {
     pub table: tt.Table
     /// Endgame tables.
     pub tables: syzygy.Tables
+    pub corrections: corrections.Corrections
 }
 
 /// Call this before a search with `limits`. Empties the table if its scores were found with draws
@@ -231,13 +233,15 @@ pub fn Searcher.lend(mut s: Searcher) -> Shared {
     Shared {
         table: std.mem.replace(mut s.table, tt.Table.none())
         tables: std.mem.replace(mut s.tables, syzygy.Tables.none())
+        corrections: std.mem.replace(mut s.corrections, corrections.Corrections.none())
     }
 }
 
 pub fn Searcher.take_back(mut s: Searcher, move shared: Shared) {
-    let Shared { table, tables } = move shared
+    let Shared { table, tables, corrections: learned } = move shared
     s.table = move table
     s.tables = move tables
+    s.corrections = move learned
 }
 
 /// Uses a table of `hash_mb` megabytes.
@@ -574,19 +578,19 @@ priv fn net_evaluate(mut s: Searcher, b: board.Board, ply: u64) -> i32 {
 }
 
 /// The static value of the position at `ply`, corrected by what searches found. Never a mate score.
-priv fn Searcher.evaluate(mut s: Searcher, b: board.Board, ply: u64) -> i32 {
+priv fn Searcher.evaluate(mut s: Searcher, shared: Shared, b: board.Board, ply: u64) -> i32 {
     let value = if s.tracker.is_on() { net_evaluate(mut s, b, ply) } else { s.evals.evaluate(b) }
-    eval.adjust(value + s.correction(b, ply))
+    eval.adjust(value + s.correction(shared, b, ply))
 }
 
-priv fn Searcher.correction(s: Searcher, b: board.Board, ply: u64) -> i32 {
-    if s.trust_order { s.corrections.at(b.side, s.keys[ply], s.params) } else { 0 }
+priv fn Searcher.correction(s: Searcher, shared: Shared, b: board.Board, ply: u64) -> i32 {
+    if s.trust_order { shared.corrections.at(b.side, s.keys[ply], s.params) } else { 0 }
 }
 
 /// The same, but only exact between `alpha` and `beta`. See `eval.evaluate_within`.
-priv fn Searcher.evaluate_within(mut s: Searcher, b: board.Board, ply: u64, alpha: i32, beta: i32) -> i32 {
-    if s.tracker.is_on() { return s.evaluate(b, ply) }
-    let more = s.correction(b, ply)
+priv fn Searcher.evaluate_within(mut s: Searcher, shared: Shared, b: board.Board, ply: u64, alpha: i32, beta: i32) -> i32 {
+    if s.tracker.is_on() { return s.evaluate(shared, b, ply) }
+    let more = s.correction(shared, b, ply)
     eval.adjust(s.evals.evaluate_within(b, alpha - more, beta - more) + more)
 }
 
@@ -643,7 +647,7 @@ needs { std.sys.Clock, Control } {
     s.enter(ply)
     if s.stopped { return 0 }
     if ply > 0 && s.is_draw(mut b, ply) { return s.draw_at(ply) }
-    if ply >= score.MAX_PLY - 1 { return s.evaluate(b, ply) }
+    if ply >= score.MAX_PLY - 1 { return s.evaluate(shared, b, ply) }
     // No line from here can end better than with mate on the next move, or worse than with being
     // mated now. If a mate already found beats that, nothing here matters.
     if ply > 0 && s.trust_order {
@@ -686,7 +690,7 @@ needs { std.sys.Clock, Control } {
     // Whether moves that lose material may be skipped.
     let may_drop = false
     if !has_window && !checked && !s.verifying && !score.is_proven(beta) {
-        let static_eval = s.evaluate(b, ply)
+        let static_eval = s.evaluate(shared, b, ply)
         s.stack.frames[stack.slot(ply)].static_eval = static_eval
         may_skip = depth <= s.tune().skip_depth.to_u64() && s.trust_order
         may_drop = may_skip
@@ -831,9 +835,9 @@ needs { std.sys.Clock, Control } {
     // the static value.
     if is_true && s.trust_order && !checked && !score.is_proven(best) && s.clock_draws == clock_draws
         && (best_move.is_none() || best_move.is_quiet()) {
-        let off = best - s.evaluate(b, ply)
+        let off = best - s.evaluate(shared, b, ply)
         let teaches = match bound { .Lower => off > 0, .Upper => off < 0, _ => true }
-        if teaches { s.corrections.learn(b.side, s.keys[ply], off, depth, s.params) }
+        if teaches { shared.corrections.learn(b.side, s.keys[ply], off, depth, s.params) }
     }
     if is_true {
         if s.clock_draws == clock_draws || b.halfmove_clock >= NEAR_FIFTY {
@@ -909,14 +913,11 @@ priv fn many(p: params.TuneParams, depth: u64) -> u64 {
     params.live(p).lmp_base.to_u64() + depth * depth * params.live(p).lmp_scale.to_u64() / 100
 }
 
-/// One ply, where parts of a ply are added up.
-priv const PLY: i32 = 1_024
+/// Late move reductions: plies to take off, by depth and by how many moves came before.
+priv const REDUCTIONS: [[u8; 64]; 64] = reduction_table()
 
-/// Late move reductions: what to take off, by depth and by how many moves came before.
-priv const REDUCTIONS: [[i32; 64]; 64] = reduction_table()
-
-priv fn reduction_table() -> [[i32; 64]; 64] {
-    let t: [[i32; 64]; 64] = [[0; 64]; 64]
+priv fn reduction_table() -> [[u8; 64]; 64] {
+    let t: [[u8; 64]; 64] = [[0; 64]; 64]
     for depth in 1..64 {
         for tried in 1..64 {
             t[depth][tried] = usual_reduction(params.DEFAULT, depth, tried)
@@ -925,23 +926,22 @@ priv fn reduction_table() -> [[i32; 64]; 64] {
     t
 }
 
-/// In parts of a `PLY`.
-priv fn usual_reduction(p: params.TuneParams, depth: u64, tried: u64) -> i32 {
+priv fn usual_reduction(p: params.TuneParams, depth: u64, tried: u64) -> u8 {
     let product = std.f64.ln(depth.to_f64()) * std.f64.ln(tried.to_f64())
-    ((p.lmr_base.to_f64() + p.lmr_scale.to_f64() * product) / 100.0 * PLY.to_f64()).to_i32()
+    (p.lmr_base.to_f64() / 100.0 + p.lmr_scale.to_f64() / 100.0 * product).to_u8()
 }
 
 /// How much less deep to search a quiet move that was tried after `tried` others. `rating` is
-/// what `Ordering.rate` gave it. At least one ply is always left. Rounded only once, at the end.
+/// what `Ordering.rate` gave it. At least one ply is always left.
 priv fn reduction(p: params.TuneParams, depth: u64, tried: u64, rating: i32, is_pv: bool) -> u64 {
     if depth < params.live(p).lmr_depth.to_u64() || tried < params.live(p).lmr_moves.to_u64() { return 0 }
     let row = std.num.min(depth, 63)
     let column = std.num.min(tried, 63)
-    let less = if params.ENABLED { usual_reduction(p, row, column) } else { REDUCTIONS[row][column] }
-    if is_pv { less -= PLY }
+    let less = (if params.ENABLED { usual_reduction(p, row, column) } else { REDUCTIONS[row][column] }).to_i32()
+    if is_pv { less -= 1 }
     // Killers and countermoves have refuted something similar. For the rest, history decides.
-    less -= if ordering.is_refutation(rating) { PLY } else { rating * PLY / params.live(p).lmr_history }
-    std.num.clamp(less / PLY, 0, depth.to_i32() - 2).to_u64()
+    less -= if ordering.is_refutation(rating) { 1 } else { rating / params.live(p).lmr_history }
+    std.num.clamp(less, 0, depth.to_i32() - 2).to_u64()
 }
 
 /// Whether passing here can tell anything. Not twice in a row, which would only search the same
@@ -1019,7 +1019,7 @@ needs { std.sys.Clock, Control } {
     if stats.ENABLED { s.stats.quiesce_nodes += 1 }
     if s.stopped { return 0 }
     if ply > 0 && s.is_draw(mut b, ply) { return s.draw_at(ply) }
-    if ply >= score.MAX_PLY - 1 { return s.evaluate(b, ply) }
+    if ply >= score.MAX_PLY - 1 { return s.evaluate(shared, b, ply) }
 
     // A result of any depth will do here.
     let hint = MOVE_NONE
@@ -1040,7 +1040,7 @@ needs { std.sys.Clock, Control } {
     if checked {
         movegen.legal(b, mut s.moves[ply])
     } else {
-        best = s.evaluate_within(b, ply, alpha, beta)
+        best = s.evaluate_within(shared, b, ply, alpha, beta)
         if best >= beta { return best }
         if best > low { low = best }
         movegen.captures(b, mut s.moves[ply])

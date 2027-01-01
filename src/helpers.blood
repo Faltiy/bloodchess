@@ -2,8 +2,9 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 // Searching with several threads ("Lazy SMP"). Helpers search the same position as the main
-// thread, each with its own board, history and evaluations. They share nothing but the
-// transposition table, where the main thread finds what they stored. It alone decides the move
+// thread, each with its own board, move history and evaluations. They share the
+// transposition table, where the main thread finds what they stored, and the correction history,
+// where each learns from the errors that the others found. The main thread alone decides the move
 // and the time, and ends the helpers when it is done. Section 4.29 of docs/writeup.md.
 
 namespace search
@@ -67,9 +68,11 @@ priv fn help(mut s: Searcher, shared: Shared, b: board.Board, crew: Crew, index:
     }
 }
 
-/// A searcher to help `s`: the same numbers and net, no table of its own, and nothing learned yet.
+/// A searcher to help `s`: the same numbers and net, no table or corrections of its own, and nothing
+/// learned yet.
 priv fn Searcher.helper(s: Searcher) -> Searcher {
     let h = Searcher.with_table(tt.Table.none())
+    h.corrections = corrections.Corrections.none()
     h.set_params(s.params)
     if s.tracker.is_on() { h.use_net(.Some(s.tracker.net.clone())) }
     h
