@@ -275,10 +275,12 @@ priv fn passed_pawns(b: board.Board, color: Color) -> u64 {
 }
 
 /// The middlegame and endgame bonus for one color's passed pawns.
-priv fn passed_score(b: board.Board, color: Color) -> (i32, i32) {
+priv fn passed_score(b: board.Board, color: Color) -> (i32, i32) { score_passed(b, color, passed_pawns(b, color)) }
+
+priv fn score_passed(b: board.Board, color: Color, passed: u64) -> (i32, i32) {
     let mg: i32 = 0
     let eg: i32 = 0
-    let left = passed_pawns(b, color)
+    let left = passed
     while left != 0 {
         let s = bitboard.pop_lsb(mut left)
         let pawn = bitboard.of(s)
@@ -299,13 +301,18 @@ priv const EG_ISOLATED: i32 = 12
 /// can defend.
 priv fn isolated_pawns(b: board.Board, color: Color) -> u64 {
     let ours = b.pieces_of(color, PieceType.Pawn)
-    let files = fill_north(fill_south(ours))
-    ours & ~(bitboard.east(files) | bitboard.west(files))
+    isolated_among(ours, files_of(ours))
 }
 
-/// How many more isolated pawns Black has than White.
-priv fn isolated_balance(b: board.Board) -> i32 {
-    isolated_pawns(b, Color.Black).popcount().to_i32() - isolated_pawns(b, Color.White).popcount().to_i32()
+priv fn isolated_among(pawns: u64, files: u64) -> u64 { pawns & ~(bitboard.east(files) | bitboard.west(files)) }
+
+/// Every square of the files that `bb` has a square on.
+@overflow(wrap)
+priv fn files_of(bb: u64) -> u64 {
+    let x = bb | bb >> 32
+    x |= x >> 16
+    x |= x >> 8
+    (x & 0xFF) * 0x0101_0101_0101_0101
 }
 
 /// Centipawns for each rook on a file with no pawns, and on one with enemy pawns only.
@@ -316,9 +323,12 @@ priv const EG_HALF_OPEN: i32 = 8
 
 /// How many of a color's rooks are on open files, and how many on half-open ones.
 priv fn rook_files(b: board.Board, color: Color) -> (i32, i32) {
-    let ours = fill_north(fill_south(b.pieces_of(color, PieceType.Pawn)))
-    let theirs = fill_north(fill_south(b.pieces_of(color.flip(), PieceType.Pawn)))
-    let free = b.pieces_of(color, PieceType.Rook) & ~ours
+    let ours = files_of(b.pieces_of(color, PieceType.Pawn))
+    free_rooks(b.pieces_of(color, PieceType.Rook) & ~ours, files_of(b.pieces_of(color.flip(), PieceType.Pawn)))
+}
+
+/// The same for rooks on files without pawns of their own, given the files of the enemy's.
+priv fn free_rooks(free: u64, theirs: u64) -> (i32, i32) {
     ((free & ~theirs).popcount().to_i32(), (free & theirs).popcount().to_i32())
 }
 
@@ -336,12 +346,15 @@ priv fn king_steps(a: Square, b: Square) -> i32 {
 
 /// The endgame bonus for passed pawns whose next square is near their own king and far from the
 /// enemy's. The enemy king counts more: it is the one that can stop the pawn for good.
-priv fn king_race(b: board.Board, color: Color) -> i32 {
+priv fn king_race(b: board.Board, color: Color) -> i32 { score_race(b, color, passed_pawns(b, color)) }
+
+priv fn score_race(b: board.Board, color: Color, passed: u64) -> i32 {
     let eg: i32 = 0
-    let left = passed_pawns(b, color)
+    let left = passed
     while left != 0 {
         let s = bitboard.pop_lsb(mut left)
         let rank = if color == Color.White { s.rank() } else { 7 - s.rank() }
+        if KING_RACE[rank] == 0 { continue }
         let next = Square.new(s.file(), if color == Color.White { s.rank() + 1 } else { s.rank() - 1 })
         let ours = king_steps(b.king_square(color), next)
         let theirs = king_steps(b.king_square(color.flip()), next)
@@ -353,18 +366,31 @@ priv fn king_race(b: board.Board, color: Color) -> i32 {
 /// The score without mobility, from the side to move's point of view, and the phase.
 priv fn piece_score(b: board.Board) -> (i32, i32) {
     let (mg, eg, phase) = unpack(b.placed)
-    let (white_mg, white_eg) = passed_score(b, Color.White)
-    let (black_mg, black_eg) = passed_score(b, Color.Black)
-    mg += white_mg - black_mg
-    eg += white_eg - black_eg
-    let isolated = isolated_balance(b)
-    let (white_open, white_half) = rook_files(b, Color.White)
-    let (black_open, black_half) = rook_files(b, Color.Black)
+    // Several terms need the files of the pawns and the passed pawns, so find them once.
+    let white_pawns = b.pieces_of(Color.White, PieceType.Pawn)
+    let black_pawns = b.pieces_of(Color.Black, PieceType.Pawn)
+    let white_files = files_of(white_pawns)
+    let black_files = files_of(black_pawns)
+    let isolated = isolated_among(black_pawns, black_files).popcount().to_i32()
+        - isolated_among(white_pawns, white_files).popcount().to_i32()
+    let (white_open, white_half) = free_rooks(b.pieces_of(Color.White, PieceType.Rook) & ~white_files, black_files)
+    let (black_open, black_half) = free_rooks(b.pieces_of(Color.Black, PieceType.Rook) & ~black_files, white_files)
     let open = white_open - black_open
     let half_open = white_half - black_half
     mg += MG_ISOLATED * isolated + MG_OPEN * open + MG_HALF_OPEN * half_open
     eg += EG_ISOLATED * isolated + EG_OPEN * open + EG_HALF_OPEN * half_open
-    eg += king_race(b, Color.White) - king_race(b, Color.Black)
+    let white_passed = passed_pawns(b, Color.White)
+    if white_passed != 0 {
+        let (passed_mg, passed_eg) = score_passed(b, Color.White, white_passed)
+        mg += passed_mg
+        eg += passed_eg + score_race(b, Color.White, white_passed)
+    }
+    let black_passed = passed_pawns(b, Color.Black)
+    if black_passed != 0 {
+        let (passed_mg, passed_eg) = score_passed(b, Color.Black, black_passed)
+        mg -= passed_mg
+        eg -= passed_eg + score_race(b, Color.Black, black_passed)
+    }
     let white = taper(mg, eg, phase)
     (TEMPO + (if b.side == Color.White { white } else { -white }), phase)
 }

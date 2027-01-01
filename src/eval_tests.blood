@@ -214,6 +214,11 @@ test "a pawn is isolated when no friendly pawn is on a file beside it" {
     assert isolated_of("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1", Color.White)? == 0
 }
 
+/// How many more isolated pawns Black has than White.
+priv fn isolated_balance(b: board.Board) -> i32 {
+    isolated_pawns(b, Color.Black).popcount().to_i32() - isolated_pawns(b, Color.White).popcount().to_i32()
+}
+
 test "isolated pawns count against their owner" {
     // White has a pair and Black has two loners, then the other way around.
     assert isolated_balance(board.Board.from_fen("4k3/p6p/8/8/8/8/PP6/4K3 w - - 0 1")?) == 2
