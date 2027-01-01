@@ -43,6 +43,7 @@ pub fn banner() -> str {
     out.push("option name Hash type spin default ${tt.DEFAULT_MB} min 1 max ${tt.MAX_MB}\n")
     out.push("option name Clear Hash type button\n")
     out.push("option name Move Overhead type spin default $DEFAULT_OVERHEAD min 0 max $MAX_OVERHEAD\n")
+    out.push("option name EvalFile type string default $NO_FILE\n")
     out.push("uciok\n")
     out
 }
@@ -51,11 +52,16 @@ pub fn banner() -> str {
 priv const DEFAULT_OVERHEAD: u64 = 30
 priv const MAX_OVERHEAD: u64 = 5000
 
+/// How UCI writes a text option that is not set.
+priv const NO_FILE: str = "<empty>"
+
 /// The engine's side of a conversation: the current position and everything set by commands.
 pub struct Session {
     priv board: board.Board
     priv searcher: search.Searcher
     priv overhead_ms: u64
+    /// The net from `EvalFile`. Nothing reads it yet: BC-149 adds the evaluation.
+    priv net: Option<nnue.Net>
 }
 
 pub fn Session.new() -> Session {
@@ -63,12 +69,14 @@ pub fn Session.new() -> Session {
         board: board.Board.startpos()
         searcher: search.Searcher.new(tt.DEFAULT_MB)
         overhead_ms: DEFAULT_OVERHEAD
+        net: .None
     }
 }
 
 /// Carries out one command and answers through `link`. Commands and options it does not know
 /// are ignored, as UCI requires.
-pub fn Session.handle(mut s: Session, line: str, link: Link) needs { std.sys.Stdio, std.sys.Clock } {
+pub fn Session.handle(mut s: Session, line: str, link: Link)
+needs { std.sys.Stdio, std.sys.Clock, std.sys.Fs } {
     let words = split_words(line)
     if words.is_empty() { return }
     match words[0] {
@@ -81,7 +89,13 @@ pub fn Session.handle(mut s: Session, line: str, link: Link) needs { std.sys.Std
         "position" => {
             if s.set_position(words) is .Some(problem) { link.send("info string $problem\n") }
         }
-        "setoption" => set_option(mut s, words)
+        "setoption" => {
+            if eval_file(line, words) is .Some(path) {
+                link.send("info string ${use_net(mut s, path)}\n")
+            } else {
+                set_option(mut s, words)
+            }
+        }
         "go" => {
             if words.len() == 3 && words[1] == "perft" { s.perft(words[2], link) } else { s.go(words, link) }
         }
@@ -155,6 +169,31 @@ priv fn set_option(mut s: Session, words: Vec<str>) {
             if number(value) is .Some(n) { s.overhead_ms = std.num.min(n, MAX_OVERHEAD) }
         }
         _ => {}
+    }
+}
+
+/// The path in `setoption name EvalFile value <path>`, or `None` for any other option. Taken from
+/// the line itself, since a path keeps its capitals and may contain several spaces in a row.
+priv fn eval_file(line: str, words: Vec<str>) -> Option<str> {
+    if words.len() < 3 || words[1] != "name" || std.text.ascii_lower_str(words[2]) != "evalfile" { return .None }
+    if words.len() > 3 && words[3] != "value" { return .None }
+    // No word before it contains "value".
+    let .Ok(at) = try line.find("value") else { return .Some("") }
+    .Some(line[at + 5..line.len()].trim().clone())
+}
+
+/// Loads the net in `path`, or drops the current one if there is no path. A bad file drops it too:
+/// going on with the old net would make a test of two nets compare the wrong ones.
+priv fn use_net(mut s: Session, path: str) -> str needs { std.sys.Fs } {
+    s.net = .None
+    if path.is_empty() || path == NO_FILE { return "EvalFile: no net, using the classical evaluation" }
+    match nnue.load(path) {
+        .Ok(net) => {
+            let width = net.width
+            s.net = .Some(net)
+            "EvalFile: $path is a good net of width $width, but this version cannot play with nets yet, so it uses the classical evaluation"
+        }
+        .Err(why) => "EvalFile: cannot use $path: $why. Using the classical evaluation"
     }
 }
 

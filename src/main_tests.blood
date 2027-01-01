@@ -23,7 +23,7 @@ test "engine is silent without input" {
 
 test "handshake" {
     provide { FakeGui } {
-        let want = "id name bloodchess $ENGINE_VERSION\nid author Faltiy\noption name Hash type spin default 16 min 1 max 1024\noption name Clear Hash type button\noption name Move Overhead type spin default 30 min 0 max 5000\nuciok\nreadyok\n"
+        let want = "id name bloodchess $ENGINE_VERSION\nid author Faltiy\noption name Hash type spin default 16 min 1 max 1024\noption name Clear Hash type button\noption name Move Overhead type spin default 30 min 0 max 5000\noption name EvalFile type string default <empty>\nuciok\nreadyok\n"
         assert reply_to("uci\nisready\nquit\n")? == want
     }
 }
@@ -230,7 +230,7 @@ test "perft and eval" {
 }
 
 test "movetime stops by the clock" {
-    provide { std.sys.Stdio.Capture, std.sys.Clock.Test, std.sys.Process.Test, std.tasks.PoolTasks } {
+    provide { std.sys.Stdio.Capture, std.sys.Clock.Test, std.sys.Process.Test, std.sys.MemFs, std.tasks.PoolTasks } {
         std.sys.Clock.Test.set_step(std.time.millis(1))
         std.sys.Stdio.Capture.feed_text("go movetime 20\ngo wtime 1 btime 1\ngo wtime -50 btime 9\n")
         assert run() == 0
