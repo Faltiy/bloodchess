@@ -438,8 +438,12 @@ pub fn bare_king_score(b: board.Board) -> Option<i32> {
 /// move while there is still time. It stops at 100: FENs may claim far more.
 pub fn adjust(raw: i32, clock: u16) -> i32 {
     let left = FIFTY_SCALE - std.num.min(clock, 100).to_i32()
-    std.num.clamp(raw, -score.PROVEN_BOUND, score.PROVEN_BOUND) * left / FIFTY_SCALE
+    capped(raw) * left / FIFTY_SCALE
 }
+
+/// Keeps a score from looking like a proven result. For one that `adjust` has seen already: the
+/// 50-move clock must not count twice.
+pub fn capped(value: i32) -> i32 { std.num.clamp(value, -score.PROVEN_BOUND, score.PROVEN_BOUND) }
 
 /// Centipawns from the side to move's point of view: positive means it stands better. Never a
 /// mate score.

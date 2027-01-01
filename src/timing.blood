@@ -1,0 +1,55 @@
+// Copyright (C) 2026 Faltiy
+// SPDX-License-Identifier: GPL-3.0-only
+
+// How much of the planned time a move deserves, judged after each finished depth.
+// `uci.share_of_clock` makes the plan, and this stretches or shrinks it. Only for play by the clock.
+
+namespace timing
+
+/// How many positions the search has looked at after a root move, in all depths together.
+@derive(Copy)
+priv struct Effort {
+    mv: Move
+    nodes: u64
+}
+
+/// Where the work of one search went.
+pub struct Pace {
+    priv efforts: Vec<Effort>
+    /// The positions searched when the last root move was finished.
+    priv counted: u64
+}
+
+pub fn Pace.new() -> Pace { Pace { efforts: Vec.with_capacity(MAX_MOVES), counted: 0 } }
+
+/// Forgets the last search.
+pub fn Pace.start(mut p: Pace) {
+    p.efforts.clear()
+    p.counted = 0
+}
+
+/// Call after each root move, with all positions searched so far. Those since the last call are its.
+pub fn Pace.finish(mut p: Pace, m: Move, nodes: u64) {
+    let spent = nodes - p.counted
+    p.counted = nodes
+    for i in 0..p.efforts.len() {
+        if p.efforts[i].mv == m {
+            p.efforts[i].nodes += spent
+            return
+        }
+    }
+    p.efforts.push(Effort { mv: m, nodes: spent })
+}
+
+/// The share of all work that went into `m`, in thousandths.
+pub fn Pace.share(p: Pace, m: Move) -> u64 {
+    for e in p.efforts { if e.mv == m { return e.nodes * 1000 / std.num.max(p.counted, 1) } }
+    0
+}
+
+/// How much of the planned time to use if `best` is the best move so far, in percent. Most of the work
+/// goes into refuting the other moves only if they come close, and then the choice is hard.
+pub fn Pace.percent(p: Pace, t: params.TuneParams, best: Move) -> u64 {
+    let less = p.share(best).to_i32() * params.live(t).time_share_scale / 1000
+    std.num.max(params.live(t).time_share_base - less, 0).to_u64()
+}

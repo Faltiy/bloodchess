@@ -89,6 +89,16 @@ pub struct TuneParams {
     /// What one point of victim or attacker counts against the history of captures. Fixed, as above.
     pub exchange: i32 = 256
 
+    /// Correction history: the most it may change a static value by, and what its entries count per
+    /// centipawn.
+    pub correction_max: i32 = 128
+    pub correction_grain: i32 = 16
+    /// An entry moves by the error times the depth, up to this depth, over this divisor.
+    pub correction_depth: i32 = 16
+    pub correction_divisor: i32 = 8
+    /// The limit of its entries. Fixed, like `history_max`.
+    pub correction_entry: i32 = 1_024
+
     /// How many more moves the clock is shared among, if that is not known.
     pub time_moves: i32 = 30
     /// The soft and the hard limit in hundredths of a share.
@@ -102,6 +112,10 @@ pub struct TuneParams {
     /// move gets at most so many fifths of the clock.
     pub time_to_go_soft: i32 = 2
     pub time_to_go_most: i32 = 4
+    /// The soft limit changes with how much of the work went into the best move: `time_share_base` percent
+    /// of it if none, and `time_share_scale` less if all.
+    pub time_share_base: i32 = 180
+    pub time_share_scale: i32 = 120
 
     pub eval: EvalParams = EvalParams {}
 }
@@ -190,9 +204,14 @@ pub fn knobs() -> Vec<Knob> {
         Knob { name: "BonusMax", min: 200, max: 8000, step: 250, get: { p => p.bonus_max }, with: { p, v => TuneParams { bonus_max: v, ..p } } }
         Knob { name: "MalusScale", min: 1, max: 64, step: 3, get: { p => p.malus_scale }, with: { p, v => TuneParams { malus_scale: v, ..p } } }
         Knob { name: "MalusMax", min: 200, max: 8000, step: 250, get: { p => p.malus_max }, with: { p, v => TuneParams { malus_max: v, ..p } } }
+        Knob { name: "CorrectionMax", min: 0, max: 400, step: 16, get: { p => p.correction_max }, with: { p, v => TuneParams { correction_max: v, ..p } } }
+        Knob { name: "CorrectionGrain", min: 4, max: 64, step: 3, get: { p => p.correction_grain }, with: { p, v => TuneParams { correction_grain: v, ..p } } }
+        Knob { name: "CorrectionDivisor", min: 2, max: 64, step: 2, get: { p => p.correction_divisor }, with: { p, v => TuneParams { correction_divisor: v, ..p } } }
         Knob { name: "TimeMoves", min: 10, max: 60, step: 3, get: { p => p.time_moves }, with: { p, v => TuneParams { time_moves: v, ..p } } }
         Knob { name: "TimeSoft", min: 30, max: 200, step: 10, get: { p => p.time_soft }, with: { p, v => TuneParams { time_soft: v, ..p } } }
         Knob { name: "TimeHard", min: 100, max: 800, step: 30, get: { p => p.time_hard }, with: { p, v => TuneParams { time_hard: v, ..p } } }
+        Knob { name: "TimeShareBase", min: 100, max: 300, step: 15, get: { p => p.time_share_base }, with: { p, v => TuneParams { time_share_base: v, ..p } } }
+        Knob { name: "TimeShareScale", min: 0, max: 250, step: 15, get: { p => p.time_share_scale }, with: { p, v => TuneParams { time_share_scale: v, ..p } } }
     ]
 }
 

@@ -61,6 +61,9 @@ pub struct Limits {
     pub mate: u64 = 0
     /// Start without the time limits. They count from when `Control.pondering` first says no.
     pub ponder: bool = false
+    /// For play by the clock: `soft_ms` is only a plan, and a hard choice may take more, up to `hard_ms`.
+    /// See `timing.blood`. Without effect if `lines` is above 1.
+    pub adapt: bool = false
     /// How many best moves to find, each with its line. More than one slows the search down.
     pub lines: u64 = 1
     /// Ask the endgame tables, if there are any.
@@ -125,10 +128,16 @@ pub struct Searcher {
     /// classical evaluation judged it, so `use_net` clears them.
     priv evals: eval.Cache
     priv ordering: ordering.Ordering
+    /// What searches taught about the static value. Not used without `trust_order`.
+    priv corrections: corrections.Corrections
     /// Change them only through `set_params`.
     priv params: params.TuneParams
     priv limits: Limits
     priv start_ns: u64
+    /// How long the opponent was still thinking. The time limits count from then.
+    priv pondered_ms: u64
+    /// Which root moves the work went into.
+    priv pace: timing.Pace
     priv nodes: u64
     priv seldepth: u64
     priv stopped: bool
@@ -154,6 +163,8 @@ pub struct Searcher {
     priv cutoffs: u64
     priv first_cutoffs: u64
     priv stack: stack.SearchStack
+    /// What `corrections` knows the position by. One more than there are plies.
+    priv keys: Vec<corrections.Keys>
     // One entry per ply. Too large for the frames of `stack`.
     priv moves: Vec<MoveList>
     priv scores: Vec<MoveScores>
@@ -232,9 +243,12 @@ pub fn Searcher.with_table(move table: tt.Table) -> Searcher {
         tracker: nnue.Tracker.off()
         evals: eval.Cache.new()
         ordering: ordering.Ordering.new()
+        corrections: corrections.Corrections.new()
         params: params.DEFAULT
         limits: Limits {}
         start_ns: 0
+        pondered_ms: 0
+        pace: timing.Pace.new()
         nodes: 0
         seldepth: 0
         stopped: false
@@ -250,6 +264,7 @@ pub fn Searcher.with_table(move table: tt.Table) -> Searcher {
         cutoffs: 0
         first_cutoffs: 0
         stack: stack.SearchStack.new()
+        keys: Vec.filled(score.MAX_PLY + 1, corrections.NO_KEYS)
         moves
         scores
         pv: Vec.filled(score.MAX_PLY * score.MAX_PLY, MOVE_NONE)
@@ -261,6 +276,7 @@ pub fn Searcher.with_table(move table: tt.Table) -> Searcher {
 pub fn Searcher.clear(mut s: Searcher) {
     s.table.clear()
     s.ordering.clear()
+    s.corrections.clear()
     s.stack.clear()
 }
 
@@ -311,6 +327,8 @@ pub fn Searcher.search(mut s: Searcher, shared: Shared, mut b: board.Board, limi
 needs { std.sys.Clock, Control } {
     s.limits = limits
     s.start_ns = std.sys.Clock.now()
+    s.pondered_ms = 0
+    s.pace.start()
     s.nodes = 0
     s.table_men = if limits.use_tables { shared.tables.largest } else { 0 }
     s.table_hits = 0
@@ -324,6 +342,7 @@ needs { std.sys.Clock, Control } {
     s.cutoffs = 0
     s.first_cutoffs = 0
     s.ordering.new_search()
+    s.keys[0] = corrections.Keys.of(b)
     s.stack.clear()
     if s.tracker.is_on() { s.tracker.start(b) }
 
@@ -356,8 +375,8 @@ needs { std.sys.Clock, Control } {
         if s.stopped { break }
         found.depth = depth
         let time_ms = if limits.lines < 2 { s.report(shared, depth, found.score, tt.Bound.Exact, 0) } else { s.report_all(shared, depth) }
-        // `is_late` moves the limit in `s.limits` when pondering ends.
-        if !s.limits.ponder && time_ms >= s.limits.soft_ms || s.nodes >= limits.soft_nodes { break }
+        // `is_late` changes `s.limits` when pondering ends.
+        if !s.limits.ponder && time_ms.saturating_sub(s.pondered_ms) >= s.planned_ms(found.best) || s.nodes >= limits.soft_nodes { break }
         if limits.lines < 2 {
             if is_settled(limits, found.score, depth) { break }
         } else if s.choices.all({ c => is_settled(limits, c.score, depth) }) { break }
@@ -365,6 +384,12 @@ needs { std.sys.Clock, Control } {
     found.nodes = s.nodes
     found.ponder = answer_in(mut b, s.line)
     found
+}
+
+/// After how much time of our own no further depth is worth starting, if `best` is the best move so far.
+priv fn Searcher.planned_ms(s: Searcher, best: Move) -> u64 {
+    if !s.limits.adapt || s.limits.lines > 1 { return s.limits.soft_ms }
+    std.num.min(s.limits.soft_ms.saturating_mul(s.pace.percent(s.params, best)) / 100, s.limits.hard_ms)
 }
 
 /// The second move of `line`, if it is legal after the first.
@@ -512,6 +537,7 @@ priv fn Searcher.elapsed_ms(s: Searcher) -> u64 needs { std.sys.Clock } {
 /// Plays `m` from `ply`. To undo it, `Board.unmake_move` is enough.
 priv fn Searcher.make(mut s: Searcher, mut b: board.Board, ply: u64, m: Move) {
     s.stack.frames[stack.slot(ply)].played = m
+    s.keys[ply + 1] = s.keys[ply].after(b, m)
     if s.tracker.is_on() { s.tracker.moving(b, m, ply + 1) }
     b.make_move(m)
 }
@@ -525,16 +551,21 @@ priv fn net_evaluate(mut s: Searcher, b: board.Board, ply: u64) -> i32 {
     eval.adjust(raw, b.halfmove_clock)
 }
 
-/// The static value of the position at `ply`. Never a mate score.
+/// The static value of the position at `ply`, corrected by what searches found. Never a mate score.
 priv fn Searcher.evaluate(mut s: Searcher, b: board.Board, ply: u64) -> i32 {
-    if s.tracker.is_on() { return net_evaluate(mut s, b, ply) }
-    s.evals.evaluate(b)
+    let value = if s.tracker.is_on() { net_evaluate(mut s, b, ply) } else { s.evals.evaluate(b) }
+    eval.capped(value + s.correction(b, ply))
 }
 
-/// The same for a search that needs the exact value only between `alpha` and `beta`.
+priv fn Searcher.correction(s: Searcher, b: board.Board, ply: u64) -> i32 {
+    if s.trust_order { s.corrections.at(b.side, s.keys[ply], s.params) } else { 0 }
+}
+
+/// The same, but only exact between `alpha` and `beta`. See `eval.evaluate_within`.
 priv fn Searcher.evaluate_within(mut s: Searcher, b: board.Board, ply: u64, alpha: i32, beta: i32) -> i32 {
-    if s.tracker.is_on() { return net_evaluate(mut s, b, ply) }
-    s.evals.evaluate_within(b, alpha, beta)
+    if s.tracker.is_on() { return s.evaluate(b, ply) }
+    let more = s.correction(b, ply)
+    eval.capped(s.evals.evaluate_within(b, alpha - more, beta - more) + more)
 }
 
 /// Counts a position and decides whether to stop. Once `stopped` is set, every score still
@@ -553,10 +584,9 @@ priv fn Searcher.is_late(mut s: Searcher) -> bool needs { std.sys.Clock, Control
     if s.limits.ponder {
         if Control.pondering() { return false }
         s.limits.ponder = false
-        s.limits.soft_ms = s.limits.soft_ms.saturating_add(time_ms)
-        s.limits.hard_ms = s.limits.hard_ms.saturating_add(time_ms)
+        s.pondered_ms = time_ms
     }
-    time_ms >= s.limits.hard_ms
+    time_ms.saturating_sub(s.pondered_ms) >= s.limits.hard_ms
 }
 
 /// Whether the position is a draw by rule or known to be one. Only for positions after the root, which is
@@ -746,6 +776,7 @@ needs { std.sys.Clock, Control } {
         }
         b.unmake_move(m)
         if s.stopped { return 0 }
+        if at_root { s.pace.finish(m, s.nodes) }
         if value > best {
             best = value
             if value > low {
@@ -772,7 +803,17 @@ needs { std.sys.Clock, Control } {
     let bound = if best >= beta { tt.Bound.Lower } else if best > alpha { tt.Bound.Exact } else { tt.Bound.Upper }
     // With `searchmoves`, or after the first of several lines, the root's result is not the
     // position's true value.
-    if !at_root || s.only.is_empty() && s.taken.is_empty() {
+    let is_true = !at_root || s.only.is_empty() && s.taken.is_empty()
+    // A capture wins material that the static value could not know of, and the 50-move rule and
+    // proven results say nothing about the pieces. A bound only teaches something if it excludes
+    // the static value.
+    if is_true && s.trust_order && !checked && !score.is_proven(best) && s.clock_draws == clock_draws
+        && (best_move.is_none() || best_move.is_quiet()) {
+        let off = best - s.evaluate(b, ply)
+        let teaches = match bound { .Lower => off > 0, .Upper => off < 0, _ => true }
+        if teaches { s.corrections.learn(b.side, s.keys[ply], off, depth, s.params) }
+    }
+    if is_true {
         if s.clock_draws == clock_draws || b.halfmove_clock >= NEAR_FIFTY {
             shared.table.store(table_key(b), best_move, best, depth, bound, ply, s.clock_draws != clock_draws)
         } else {
@@ -900,6 +941,7 @@ needs { std.sys.Clock, Control } {
     let extra = std.num.min((static_eval - beta) / s.tune().null_eval_divisor, s.tune().null_eval_max).to_u64()
     let left = depth.saturating_sub(s.tune().null_base.to_u64() + depth / s.tune().null_divisor.to_u64() + extra)
     s.stack.frames[stack.slot(ply)].played = MOVE_NONE
+    s.keys[ply + 1] = s.keys[ply]
     if s.tracker.is_on() { s.tracker.passing(ply + 1) }
     b.make_null_move()
     // Neither side is in check: this one may not pass in check, and the other has just moved.
