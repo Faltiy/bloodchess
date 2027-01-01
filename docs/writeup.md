@@ -88,6 +88,7 @@ flowchart LR
 | `src/search.blood` | Iterative deepening, principal variation search with pruning and reductions, quiescence search | `needs { std.sys.Clock, Control }`, so tests can fake time and `stop` |
 | `src/hidden.blood` | The `hidden` command: short mates and zugzwangs that pruning can hide, and the nodes to find each | Same count on every run and machine |
 | `src/bench.blood` | The `bench` command: 24 fixed positions and the node count that `bench.txt` records | Same count on every run and machine |
+| `src/stats.blood` | Counts of what the search does, for a build made with `scripts/build_stats.blood` (section 4.8) | A `const` switch, off in normal builds |
 | `src/san.blood` | Moves in algebraic notation (`Nxf7+`), written strictly and read forgivingly | Not on a hot path; no UCI command uses it |
 | `src/epd.blood` | EPD test positions: `bm`, `am`, `id`, `ce`, and `c0` point lists | Parses text; reading the file is up to the caller |
 | `src/viriformat.blood` | Training games to bytes and back, in the format the bullet trainer reads | `std.bytes`, typed read errors |
@@ -101,6 +102,7 @@ flowchart LR
 | `src/main.blood` | Entry point. `provide { std.sys.Host }` is allowed only in roots (`main` and tests) and is lazy | `pub fn main() -> u8` |
 | `src/tactics.blood` | The `tactics` command: counts the test positions that any UCI engine solves (section 4.13) | `needs { std.sys.Stdio, std.sys.Process, std.sys.Fs }`; starts the engine as a child process |
 | `scripts/build_fast.blood` | Builds the fastest engine, with profile-guided optimization | A `std`-only script |
+| `scripts/build_stats.blood` | Builds an engine that prints search statistics after `bench` | A `std`-only script |
 | `scripts/check_repo.blood` | Fails on new code that is not Blood and on missing license headers | A `std`-only script; reads the file list from stdin |
 | `scripts/check_commits.blood` | Fails on commits that credit Claude as author, committer or co-author | A `std`-only script; reads `git log` from stdin |
 | `trainer/` | Trains the nets with bullet, in Rust. Not part of the engine, see `docs/training.md` | — |
@@ -163,7 +165,7 @@ Fruit beat much larger engines with a few well-tuned evaluation terms, so `eval.
 2. **Never touches the heap**, checked by the `@budget(max_heap_allocs: 0)` test in `eval_tests.blood`.
 3. **Is symmetric:** the test that compares positions with their mirror images passes, with a position that uses the term.
 4. **Wins its own match:** `scripts/match.py` accepts it against the build without it. Test one term at a time.
-5. **Has a row in `eval_trace.blood`**, which the `eval` command prints. A test compares that table with `evaluate` and fails when a term is missing.
+5. **Has a row in `eval_trace.blood`**, which the `eval` command prints. A test compares that table with `evaluate` and fails when a term is missing. The same goes for `eval_terms.blood`, which the tuner uses (`docs/training.md`).
 
 Add terms in this order, each measured before the next: tapered piece-square tables, mobility, basic pawn structure, then anything else. Mobility passed only once it was skipped where it cannot matter; counting it everywhere cost more than it gained (section 7.1).
 
@@ -224,6 +226,20 @@ python scripts/match.py new.exe old.exe --nodes 100000 --save games.jsonl   # ca
 - **Different number:** the engine plays differently. Test it with a match (section 4.6) and update `bench.txt` in the same commit.
 
 Each position gets a new 16 MB table and new search state, whatever `Hash` is set to. The same count does not prove that nothing changed: a rare case may not come up in these positions. The time covers only the searches, not creating the tables. `bench` does not listen for `stop`.
+
+To see what the search spends its nodes on, build an engine with statistics:
+
+```powershell
+blood run scripts/build_stats.blood -- stats.exe
+./stats.exe bench
+```
+
+After the node count, it prints a table: how often the first move causes the cutoff, what the transposition table knows, the share of quiescence nodes, how many generated quiet moves are never played, and what null move pruning, late move reductions and each other kind of pruning or extension did. The node count is the same as in a normal build.
+
+- The switch is the constant `ENABLED` in `src/stats.blood`, because Blood has no build flags. The script turns it on in a copy of the source. In normal builds it is off, and the compiler leaves every count out.
+- **Counting something new:** add a field to `stats.Counts`, a line to `to_text`, and `if stats.ENABLED { s.stats.NAME += 1 }` where it happens. A new kind of pruning or extension should get a count.
+- There are no lines for ProbCut, singular extensions and multi-cut, because the search has none of them.
+- "Quiet moves not played" counts what a move generator that works in stages could save at most. Today all moves are generated at once.
 
 ### 4.9 Comparing Speed
 
@@ -340,6 +356,13 @@ Counts the positions of an EPD file in which the engine plays a best move, and l
 - **A better score does not prove a stronger engine.** Use the suite to notice lost tactics, and a match (section 4.6) to accept a change.
 
 Log the score after a large change in section 7.4.
+
+### 4.14 Design Notes
+
+Ideas worked out on paper before any code:
+
+- [learning-file.md](learning-file.md): remembering positions from one game to the next, off by default (#114)
+- [dag-search.md](dag-search.md): sharing positions in an MCTS mode, with the 50-move rule and repetitions (#105)
 
 ### 4.15 Mates That Pruning Can Hide
 
@@ -545,6 +568,8 @@ One row per tested change, rejected ones included. All matches use `scripts/matc
 | 2026-12-31 | Continuation history: quiet moves rated by what the last two moves were (BC-082) | `4d35c6e` with a first version of BC-125 | 10,000 nodes, 10,700 for the old build | 638 | 193 / 196 / 249 | -31 ± 22 | Rejected | Seed 82. Played before BC-144. |
 | 2026-12-31 | Correction history for pawns and for each side's pieces, at most 128 centipawns (BC-083) | `4d35c6e` with a first version of BC-125 | 10,000 nodes, 11,100 for the old build | 1,134 | 362 / 361 / 411 | -15 ± 16 | Rejected | Seed 83. Played before BC-144. |
 | 2026-12-31 | ProbCut: trying captures that reach well above beta with a shallow search first (BC-081) | The same build without it, with both of the changes above | 10,000 nodes, 10,500 for the old build | 2,518 | 856 / 779 / 883 | -4 ± 11 | Rejected | Seed 812. |
+| 2026-12-31 | Mate distance pruning: no search for mates longer than one already found (BC-176) | The same build without it (`4f961a2`) | 10,000 nodes each | 100 | 33 / 34 / 33 | 0 | Accepted | Seed 265, with `--elo0 -10 --elo1 0`, a test that nothing is lost. Every pair of games ended level, because the change hardly ever matters in a game, so the script stopped at once and its margin means nothing. To depth 14 on 39 positions of `src/mate_tests.blood` it needs 343,631 nodes instead of 411,190, with the same scores. |
+| 2026-12-31 | The same, with longer searches (BC-176) | The same build without it (`4f961a2`) | 40,000 nodes each | 100 | 28 / 45 / 27 | +3 ± 7 | Accepted | Seed 2650, with `--elo0 -10 --elo1 0`. All but one pair ended level here too. |
 
 ### 7.2 Rating Log
 

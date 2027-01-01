@@ -87,6 +87,13 @@ jobs:
           got=$(./bloodchess bench | sed -n 's/^Nodes searched *: //p')
           echo "bench: $got nodes, bench.txt says $(cat bench.txt)"
           test "$got" = "$(cat bench.txt)"
+      - name: Search statistics
+        run: |
+          if ./bloodchess bench | grep 'Search statistics'; then exit 1; fi  # only for the special build
+          blood run scripts/build_stats.blood -- stats
+          ./stats bench | tee stats.txt
+          grep -x "Nodes searched  : $(cat bench.txt)" stats.txt
+          grep '^First move cutoffs ' stats.txt
       - name: Speed comparison script
         run: python3 scripts/speed.py ./bloodchess ./bloodchess --depth 3 --runs 2 --core 0
       - name: Shutdown test
@@ -127,6 +134,9 @@ jobs:
           cmp <(sort whole.jsonl) <(sort cut.jsonl)
           match --games 12 --save cut.jsonl --seed 2
           test $code = 3
+          code=0
+          python3 scripts/match.py ./missing ./bloodchess --nodes 200 --save missing.jsonl || code=$?
+          test $code = 3  # 1 would mean that the new build is rejected
           # Ctrl+C
           code=0
           timeout --preserve-status -s INT 5 python3 scripts/match.py ./bloodchess ./bloodchess --nodes 200 \
