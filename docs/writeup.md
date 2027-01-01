@@ -83,10 +83,11 @@ flowchart LR
 | `src/eval_trace.blood` | The `eval` command: every evaluation term as a table, for both sides | Never called by the search; tested to match `evaluate` exactly |
 | `src/see.blood` | Whether a series of captures on one square wins enough | Stops once the answer is certain; tested against the full exchange |
 | `src/ordering.blood` | Which moves to try first: MVV-LVA with capture history, killers, countermoves, history, losing captures | Scores bounded by construction, so no overflow |
-| `src/params.blood` | Every number of the search, move ordering, clock and evaluation terms that can be tuned (section 4.16) | One `Copy` struct, constant in normal builds |
+| `src/params.blood` | Every number of the search, move ordering, clock and evaluation terms that can be tuned (section 4.18) | One `Copy` struct, constant in normal builds |
 | `src/stack.blood` | What the search remembers about each ply: move, killers, static value, check, counters | Empty frames on both sides, so looking back from the root needs no test and no bounds check |
 | `src/checks.blood` | Which quiet moves give check, told without making them | Tested against making every move |
 | `src/search.blood` | Iterative deepening, principal variation search with pruning and reductions, quiescence search | `needs { std.sys.Clock, Control }`, so tests can fake time and `stop` |
+| `src/hidden.blood` | The `hidden` command: short mates and zugzwangs that pruning can hide, and the nodes to find each | Same count on every run and machine |
 | `src/bench.blood` | The `bench` command: 24 fixed positions and the node count that `bench.txt` records | Same count on every run and machine |
 | `src/stats.blood` | Counts of what the search does, for a build made with `scripts/build_stats.blood` (section 4.8) | A `const` switch, off in normal builds |
 | `src/san.blood` | Moves in algebraic notation (`Nxf7+`), written strictly and read forgivingly | Not on a hot path; no UCI command uses it |
@@ -95,6 +96,7 @@ flowchart LR
 | `src/datagen.blood` | The `datagen` command: the engine plays itself and writes training games | A game depends only on seed, number, node limit, net and engine, so a killed run can continue |
 | `src/dataset.blood` | The `check-data` command: accepts or rejects a file of training games and reports what is in it | `needs { std.sys.Fs }`, tested on an in-memory file system |
 | `src/nnue.blood` | Neural nets: the `pack-net` command, the checks behind `EvalFile`, and the score of a position | `std.simd.i16x16`; tested to match the trainer's own code exactly |
+| `src/sparse.blood` | An experiment the engine does not use: skipping zeros in the output layer of a net (section 4.17) | `std.simd` against plain code, equal bit for bit |
 | `src/tracker.blood` | Follows the net's first layer from move to move during a search | One row per ply, allocated once; tested against a full rebuild |
 | `src/polyglot.blood`, `src/polyglot_keys.blood` | Polyglot opening books behind `BookFile`: the format's own position hash, lookup and choice of move | Binary search over the file's bytes, tested on an in-memory file system |
 | `src/uci.blood` | UCI commands, options, output and time per move | `needs { std.sys.Stdio, std.sys.Clock, std.sys.Fs }` |
@@ -103,7 +105,7 @@ flowchart LR
 | `src/tactics.blood` | The `tactics` command: counts the test positions that any UCI engine solves (section 4.13) | `needs { std.sys.Stdio, std.sys.Process, std.sys.Fs }`; starts the engine as a child process |
 | `scripts/build_fast.blood` | Builds the fastest engine, with profile-guided optimization | A `std`-only script |
 | `scripts/build_stats.blood` | Builds an engine that prints search statistics after `bench` | A `std`-only script |
-| `scripts/build_tune.blood` | Builds an engine whose search numbers are UCI options (section 4.16) | A `std`-only script |
+| `scripts/build_tune.blood` | Builds an engine whose search numbers are UCI options (section 4.18) | A `std`-only script |
 | `scripts/check_repo.blood` | Fails on new code that is not Blood and on missing license headers | A `std`-only script; reads the file list from stdin |
 | `scripts/check_commits.blood` | Fails on commits that credit Claude as author, committer or co-author | A `std`-only script; reads `git log` from stdin |
 | `trainer/` | Trains the nets with bullet, in Rust. Not part of the engine, see `docs/training.md` | — |
@@ -154,6 +156,7 @@ flowchart LR
 | Hidden heap allocations slowing down search | `@budget(max_heap_allocs: 0)` wrapper test around `perft` and `search` |
 | Brittle UCI parsing / clock timeout bugs | Effect-mocked unit tests using `provide { ... }` for fake `Stdio` and deterministic `Clock` |
 | Mates announced that are not there | `src/mate_tests.blood`: 40 positions whose mate distances a separate brute-force solver confirms. No announced mate may be shorter, and each reported line must end in mate |
+| Short mates and zugzwangs that pruning hides | `src/hidden_tests.blood`: 18 positions, each with a limit of nodes within which it must be solved (section 4.15) |
 | Scores outside the window clamped to it, `-INF` leaking out, or stored as the wrong kind | `src/search_tests.blood`: with pruning off, results for narrow windows are compared with the full-window value, and each table entry with the result it came from |
 | Performance regressions | `blood bench --save baseline` → `blood bench --compare baseline` + `blood profile --asm` |
 
@@ -366,7 +369,91 @@ Ideas worked out on paper before any code:
 - [learning-file.md](learning-file.md): remembering positions from one game to the next, off by default (#114)
 - [dag-search.md](dag-search.md): sharing positions in an MCTS mode, with the 50-move rule and repetitions (#105)
 
-### 4.16 Tuning Parameters
+### 4.15 Mates That Pruning Can Hide
+
+```powershell
+bloodchess.exe hidden
+```
+
+Searches the 18 positions in `src/hidden.blood` and prints the nodes each needs. It takes about a second, the numbers are the same on every run of a build, and it exits with 1 if a position is not solved within its limit. `blood test` checks the same, so the gate and CI do too.
+
+- **What counts as solved:** the shortest mate, for the side that has it. Two positions are judged more loosely. In `8/8/3B4/KN4R1/4k1B1/1P6/8/8 w` a mate in 7 will do instead of 6. In `8/8/p1p5/1p5p/1P5p/8/PPP2K1p/4R1rk w` it is enough to find `e1f1` and not think it loses: it mates in 10, but the search still calls it a draw after 10 million nodes. With any one of razoring, late move and futility pruning, reverse futility pruning or null moves turned off, it finds that mate.
+- **The limits** are ten times the nodes needed on 2026-12-31, rounded, and at least 20,000. A change that only reorders moves shifts the numbers: for two earlier builds (`51f84ca`, `66d9f67`), each was between 0.5 and 1.5 times that day's. Mate distance pruning (#282) came later and left them the same or lower, so the limits were kept.
+- **The solutions are proven** by trying every move, without the search. A slow test does so up to mate in 4, and checks that the key is the only one and that the zugzwangs are real. The mates in 6 and 10 were proven once with a separate solver, which is too slow for a test. That every move but `e1f1` loses is only what a deep search without forward pruning says.
+- **If one is missed,** first find out which pruning hides it, by turning the methods off one at a time. Raise a limit only if the change wins its match and the mate is still found, and say so in the pull request.
+
+Faults made on purpose, before and after mate distance pruning (bench 210,069). It finds some mates so much sooner that the last two are no longer caught. They need at most 6 times the nodes on any position, so tighter limits would not safely catch them; other positions might:
+
+| Fault | Missed before | Missed now |
+|---|---|---|
+| Late move pruning drops checks too | 6 | 2 |
+| Passing is allowed with only king and pawns, and never confirmed | 5 | 4 |
+| Razoring does not look for quiet checks | 3 | 2 |
+| Root moves do not keep half their depth | 3 | 2 |
+| Pruning of moves that lose material drops checks too | 1 | 0 |
+| Quiescence search does not notice check | 1 | 0 |
+
+### 4.16 Memory Layout, Prefetching and SIMD
+
+Sizes and alignments in bytes, from `std.mem.size_of` and `align_of` on x86-64 Linux. `src/layout_tests.blood` checks them, except `Searcher`, which grows with every counter.
+
+| Struct | Size | Align | Notes |
+| --- | ---: | ---: | --- |
+| `Board` | 32,992 | 8 | 32,768 of it is the undo history: 1,024 entries |
+| `UndoInfo` | 32 | 8 | What other engines call `StateInfo`; two per 64-byte line |
+| `Move` | 2 | 2 | |
+| `MoveList` | 520 | 8 | 256 moves and a length |
+| `MoveScores` | 1,024 | 4 | 256 scores |
+| `stack.Frame` | 24 | 8 | One ply |
+| `stack.SearchStack` | 3,264 | 8 | 136 frames, inside `Searcher` |
+| `tt.Entry` | 16 | 8 | No `TTCluster`: a position has one slot, and four slots fill a line |
+| `tt.Table` | 32 | 8 | The entries are on the heap |
+| `ordering.Ordering` | 536 | 8 | 460 of it is a copy of `TuneParams`, which only a tuning build reads. Heap tables: counters 1,536, history 32,768, captures 18,432 |
+| `search.Searcher` | 4,848 | 8 | One per search, with two copies of `TuneParams` |
+
+- **Padding:** Blood orders fields itself, so sorting them by hand saves nothing: `{ u8, u64, u8 }` takes 16 bytes, not the 24 of C.
+- **Alignment:** `@align(64)` works, also for the elements of a `Vec`. We do not use it.
+- **Stack frames** of the release build (`blood profile main --static --release`): `negamax` 344 and 376 bytes (it is compiled twice), `quiesce` 184 and 216, `make_move` 72, `unmake_move` 56, `movegen.legal` 104. None is a danger at 128 plies. The largest, `dataset.command` with 166,984, is not part of the search.
+- **Prefetching:** Blood 0.0.27 has no documented way. The guides and `std` do not mention it, and an app may not declare an `@intrinsic`. Declaring LLVM's `llvm.prefetch.p0` as an `extern service` does compile to one `prefetcht0`. But that is undocumented, needs `@repr(C)` on the entry, and puts the service in the `needs` of every caller up to `main`.
+- **SIMD:** `std.simd` has what a net needs in 256 bits: `i16x16` with `madd`, `u8x32` with `usdot`, `compress`, `select` and `bitmask`. The default target, `x86-64-v3`, turns them into AVX2. Older processors need a build with `BLOOD_CPU=generic`.
+
+Three changes were tried against the same engine (commit `5c60359`), all with the same `bench`. Speed by CPU cost from `scripts/speed.py`, 41 pairs at depth 11, on a busy Ryzen 5 3500 under WSL:
+
+| Change | Speed | 95% |
+| --- | ---: | --- |
+| None: a copy of the same engine | 0.989x | 0.957 to 1.022 |
+| Prefetch the entry at the end of `Searcher.make` | 1.003x | 0.961 to 1.024 |
+| `@align(64)` on `Board`, `MoveList` and `MoveScores` | 1.019x | 0.971 to 1.068 |
+| 16-bit scores in `UndoInfo` | 1.000x | 0.975 to 1.015 |
+
+None shows a gain beyond the noise, so the layout stays as it is. An effect of 1 or 2% could hide in these ranges. `bench` uses a 16 MB table; a prefetch may matter more with a larger one, which was not tried.
+
+### 4.17 Skipping Zeros in the Output Layer
+
+The output layer of a net multiplies `clamp(x, 0, 255)²` by a weight for each input `x` and adds it all up (`Net.output` in `src/nnue.blood`). Many inputs are 0. `src/sparse.blood` tests whether skipping them helps. The engine does not use it.
+
+Four functions give the same number, bit for bit: the tests compare them on random inputs, at the limits, and with `Net.output`. Time for one position with a net of width 128 (256 inputs), relative to `dense`:
+
+| Function | Active inputs | Time | Range |
+| --- | --- | ---: | --- |
+| `plain`: one at a time, no SIMD | 50% | 30.5x | 30.1 to 31.2 |
+| `dense`: 16 at a time, as the engine does | any | 1 (17.5 ns) | |
+| `skip_registers`: skips 16 zeros at once | 50% | 1.22x | 1.06 to 1.36 |
+| | 10% | 1.10x | 0.95 to 1.34 |
+| | 10%, side by side | 0.91x | 0.68 to 1.17 |
+| `skip_chunks`: skips 4 zeros at once, then one at a time | 50% | 27.9x | 25.9 to 31.9 |
+| | 10% | 10.9x | 9.5 to 11.2 |
+| | 10%, side by side | 3.67x | 3.27 to 3.72 |
+
+Below 1 is faster. These are the medians of 15 runs of `blood bench -k bench_output --samples 15 --min-ms 5`, each compared with `dense` in the same run, by the best sample of a run. The PC (Ryzen 5 3500, WSL) was busy.
+
+- **SIMD is 30.5 times as fast as `plain`.** Part of that is the overflow checks, which `plain` keeps and which stop the compiler from using SIMD there by itself.
+- **Skipping does not pay.** There is one output, so a skipped register saves only a few instructions, and the test costs about as much. Even the best case is not faster beyond the noise. So the engine keeps its kernel. Skipping could pay in a layer where each input feeds many outputs, which our nets do not have.
+- **Not measured:** how many inputs of a trained net are 0, and how they are spread.
+- **Assembly:** `blood profile main --release --fn sparse.dense --asm`, in a small program that calls it, shows AVX2: `vpmullw`, `vpmulhw` and `vpmaddwd` on `ymm` registers. With `BLOOD_CPU=generic` it uses only `xmm`. `plain` uses neither.
+- **Without AVX2:** all four agree with `BLOOD_CPU=generic`, and on one input in a `wasm32-wasip1` build.
+
+### 4.18 Tuning Parameters
 
 The numbers that decide how the search prunes, orders moves and uses the clock, and the weights of the evaluation terms, are all in `TuneParams` in `src/params.blood`. Change a number there, and nowhere else. The piece-square tables stay in `src/eval.blood`, because they are data, not single numbers.
 

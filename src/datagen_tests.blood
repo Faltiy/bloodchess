@@ -151,6 +151,37 @@ test "openings are 8 to 12 moves without a history, and leave a game to play" {
     for n in 0..13 { assert (seen[n] > 0) == (n >= 8) }
 }
 
+test "the manifest describes the finished file, and a later run keeps its commit" {
+    let sha = "0123456789abcdef0123456789abcdef01234567"
+    provide { Desk } {
+        save_net("a.net", nnue.test_net())?
+        assert command(["m.vf", "--seed", "3", "--nodes", "100", "--net", "a.net", "--games", "1", "--commit", sha.clone()]) == 0
+        assert run_net("m.vf", 2, "a.net") == 0
+        let m = std.json.decode<Manifest>(std.sys.Fs.read_text("m.vf.manifest.json")?)?
+        assert m.complete && m.games == Option.Some(2) && m.seed == 3 && m.nodes_per_move == 100
+        assert m.engine_commit == Option.Some(sha)
+        assert m.sha256 == Option.Some(std.enc.hex_str(std.crypto.sha256(std.sys.Fs.read("m.vf")?)))
+        assert m.evaluation == "net"
+        assert m.net_sha256 == Option.Some(std.enc.hex_str(std.crypto.sha256(std.sys.Fs.read("a.net")?)))
+        assert m.positions_to_skip.len() == 5
+    }
+}
+
+test "a manifest names the file without its folders" {
+    assert file_name("m.vf") == "m.vf" && file_name("/home/me/m.vf") == "m.vf"
+    assert file_name("C:\\Users\\me/data\\m.vf") == "m.vf"
+}
+
+test "without a commit the manifest says null, and a refused run leaves the manifest alone" {
+    provide { Desk } {
+        assert run("m.vf", 3, 1) == 0
+        let text = std.sys.Fs.read_text("m.vf.manifest.json")?
+        assert text.contains("\"engine_commit\": null") && text.contains("\"evaluation\": \"classical\"")
+        assert run("m.vf", 4, 2) == 2
+        assert std.sys.Fs.read_text("m.vf.manifest.json")? == text
+    }
+}
+
 test "arguments" {
     let .Some(o) = parse(["--games", "5", "x.vf", "--seed", "3"]) else { fail std.NotFound {} }
     assert o.path == "x.vf" && o.seed == 3 && o.games == 5 && o.nodes == DEFAULT_NODES && o.net.is_none()
@@ -160,6 +191,7 @@ test "arguments" {
         "", "x.vf", "x.vf --seed 1", "x.vf --games 1", "--seed 1 --games 1", "x.vf y.vf --seed 1 --games 1"
         "x.vf --seed 1 --games", "x.vf --seed 1 --games -1", "x.vf --seed 1 --games 1 --node 500"
         "x.vf --seed 1 --games 1 --nodes 99", "x.vf --seed 1 --games 1 --net"
+        "x.vf --seed 1 --games 1 --commit", "x.vf --seed 1 --games 1 --commit 1f6a04b"
     ] {
         assert parse(bad.split(" ").filter { w => !w.is_empty() }).is_none()
     }
