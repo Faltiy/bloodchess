@@ -1,0 +1,65 @@
+// Copyright (C) 2026 Faltiy
+// SPDX-License-Identifier: GPL-3.0-only
+
+// Recognizes positions that are blocked for good: every pawn stands against another pawn, and no
+// piece of either side can ever get at an enemy pawn. Extra pieces do not help there, so the
+// evaluation leaves only a small part of the score.
+//
+// Everything here errs towards "not blocked". The pieces are given squares that the enemy's pieces
+// guard, and a piece that could only give itself up for a pawn counts as a way through.
+
+namespace eval
+
+/// What is left of the score is one part in this many.
+priv const BLOCKED_SHARE: i32 = params.DEFAULT.eval.blocked_share
+
+/// Whether nothing can change the pawns any more, unless a side gives a piece away to a pawn.
+pub fn is_blocked(b: board.Board) -> bool {
+    // Nearly every position ends here: some pawn has a free square ahead, or there are no pawns.
+    let white = b.pieces_of(Color.White, PieceType.Pawn)
+    let black = b.pieces_of(Color.Black, PieceType.Pawn)
+    let pawns = white | black
+    if (bitboard.north(white) | bitboard.south(black)) & ~pawns != 0 || pawns == 0 { return false }
+    cannot_pass(b, pawns)
+}
+
+/// The rest of `is_blocked`, for when no pawn can advance.
+priv fn cannot_pass(b: board.Board, pawns: u64) -> bool {
+    for color in [Color.White, Color.Black] {
+        if pawn_attacks(b, color) & b.color_mask(color.flip()) != 0 { return false }
+    }
+    !b.ep_capturable() && !gets_through(b, Color.White, pawns) && !gets_through(b, Color.Black, pawns)
+}
+
+/// Whether a piece of `color` could take an enemy pawn after any number of its own moves, if the
+/// enemy's pieces did nothing.
+priv fn gets_through(b: board.Board, color: Color, pawns: u64) -> bool {
+    let targets = b.pieces_of(color.flip(), PieceType.Pawn)
+    // No own pawn will ever leave its square.
+    let free = ~b.pieces_of(color, PieceType.Pawn)
+    let unguarded = free & ~pawn_attacks(b, color.flip())
+    for kind in [PieceType.King, PieceType.Bishop, PieceType.Knight, PieceType.Rook, PieceType.Queen] {
+        // Pawns keep the king out. Any other piece may go where a pawn can take it, or take a
+        // guarded pawn: the enemy must allow that or open the position.
+        let area = if kind == PieceType.King { unguarded } else { free }
+        let seen = b.pieces_of(color, kind)
+        let left = seen
+        while left != 0 {
+            let s = bitboard.pop_lsb(mut left)
+            let reach = match kind {
+                .King => attacks.king(s)
+                .Knight => attacks.knight(s)
+                .Bishop => attacks.bishop(s, pawns)
+                .Rook => attacks.rook(s, pawns)
+                _ => attacks.queen(s, pawns)
+            }
+            if reach & area & targets != 0 { return true }
+            left |= reach & area & ~seen
+            seen |= reach & area
+        }
+    }
+    false
+}
+
+/// The score that counts in a position: `raw`, or a small part of it if the position is blocked.
+pub fn unless_blocked(b: board.Board, raw: i32) -> i32 { if is_blocked(b) { raw / BLOCKED_SHARE } else { raw } }

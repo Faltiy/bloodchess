@@ -29,6 +29,8 @@ pub struct Trace {
     pub tempo: i32
     /// What `mating_drive` adds, which is not mixed by phase.
     pub drive: i32
+    /// Whether `is_blocked` leaves only a small part of the score, and nothing of the mobility.
+    pub blocked: bool
     /// What `evaluate` returns: from the side to move's point of view.
     pub result: i32
 }
@@ -102,7 +104,12 @@ pub fn trace(b: board.Board) -> Trace {
     let mobility_limited = std.num.clamp(mobility_mixed, -MAX_MOBILITY, MAX_MOBILITY)
     let tempo = if b.side == Color.White { TEMPO } else { -TEMPO }
     let drive = mating_drive(b)
-    let white = pieces_mixed + mobility_limited + tempo + drive
+    let blocked = is_blocked(b)
+    let white = if blocked {
+        (pieces_mixed + tempo + drive) / BLOCKED_SHARE
+    } else {
+        pieces_mixed + mobility_limited + tempo + drive
+    }
     Trace {
         pieces
         mobility: moves
@@ -112,6 +119,7 @@ pub fn trace(b: board.Board) -> Trace {
         mobility_limited
         tempo
         drive
+        blocked
         result: adjust(if b.side == Color.White { white } else { -white })
     }
 }
@@ -163,6 +171,8 @@ pub fn Trace.to_text(t: Trace) -> str {
     push_step(mut out, "Mobility", "${t.mobility_limited}$limit")
     push_step(mut out, "Side to move", "${t.tempo}")
     push_step(mut out, "Mating drive", "${t.drive}")
+    let share = if t.blocked { "yes, so the score is 1/$BLOCKED_SHARE of the sum without mobility" } else { "no" }
+    push_step(mut out, "Blocked", share)
     out.push("\nScore for the side to move:\n${score.to_uci(t.result)}\n")
     out
 }
