@@ -83,6 +83,7 @@ flowchart LR
 | `src/eval_trace.blood` | The `eval` command: every evaluation term as a table, for both sides | Never called by the search; tested to match `evaluate` exactly |
 | `src/see.blood` | Whether a series of captures on one square wins enough | Stops once the answer is certain; tested against the full exchange |
 | `src/ordering.blood` | Which moves to try first: MVV-LVA with capture history, killers, countermoves, history, losing captures | Scores bounded by construction, so no overflow |
+| `src/params.blood` | Every number of the search, move ordering, clock and evaluation terms that can be tuned (section 4.19) | One `Copy` struct, constant in normal builds |
 | `src/stack.blood` | What the search remembers about each ply: move, killers, static value, check, counters | Empty frames on both sides, so looking back from the root needs no test and no bounds check |
 | `src/checks.blood` | Which quiet moves give check, told without making them | Tested against making every move |
 | `src/search.blood` | Iterative deepening, principal variation search with pruning and reductions, quiescence search | `needs { std.sys.Clock, Control }`, so tests can fake time and `stop` |
@@ -104,6 +105,7 @@ flowchart LR
 | `src/tactics.blood` | The `tactics` command: counts the test positions that any UCI engine solves (section 4.13) | `needs { std.sys.Stdio, std.sys.Process, std.sys.Fs }`; starts the engine as a child process |
 | `scripts/build_fast.blood` | Builds the fastest engine, with profile-guided optimization | A `std`-only script |
 | `scripts/build_stats.blood` | Builds an engine that prints search statistics after `bench` | A `std`-only script |
+| `scripts/build_tune.blood` | Builds an engine whose search numbers are UCI options (section 4.19) | A `std`-only script |
 | `scripts/check_repo.blood` | Fails on new code that is not Blood and on missing license headers | A `std`-only script; reads the file list from stdin |
 | `scripts/check_commits.blood` | Fails on commits that credit Claude as author, committer or co-author | A `std`-only script; reads `git log` from stdin |
 | `trainer/` | Trains the nets with bullet, in Rust. Not part of the engine, see `docs/training.md` | — |
@@ -406,8 +408,8 @@ Sizes and alignments in bytes, from `std.mem.size_of` and `align_of` on x86-64 L
 | `stack.SearchStack` | 3,264 | 8 | 136 frames, inside `Searcher` |
 | `tt.Entry` | 16 | 8 | No `TTCluster`: a position has one slot, and four slots fill a line |
 | `tt.Table` | 32 | 8 | The entries are on the heap |
-| `ordering.Ordering` | 72 | 8 | Heap tables: counters 1,536, history 32,768, captures 18,432 |
-| `search.Searcher` | 3,920 | 8 | One per search |
+| `ordering.Ordering` | 536 | 8 | 460 of it is a copy of `TuneParams`, which only a tuning build reads. Heap tables: counters 1,536, history 32,768, captures 18,432 |
+| `search.Searcher` | 4,848 | 8 | One per search, with two copies of `TuneParams` |
 
 - **Padding:** Blood orders fields itself, so sorting them by hand saves nothing: `{ u8, u64, u8 }` takes 16 bytes, not the 24 of C.
 - **Alignment:** `@align(64)` works, also for the elements of a `Vec`. We do not use it.
@@ -475,6 +477,22 @@ python scripts/match.py bloodchess.exe reference.exe --nodes 50000 --hash 4 --ga
 - **This is a measurement, not a test.** Two commits whose margins overlap may be equally strong. To accept a change, play it against the build without it, by the rules of section 4.10. Add the nodes and `--hash` of a profile to test it for that profile.
 
 Log both parts in section 7.5.
+
+### 4.19 Tuning Parameters
+
+The numbers that decide how the search prunes, orders moves and uses the clock, and the weights of the evaluation terms, are all in `TuneParams` in `src/params.blood`. Change a number there, and nowhere else. The piece-square tables stay in `src/eval.blood`, because they are data, not single numbers.
+
+A normal build reads the fixed `DEFAULT`, so the compiler still sees constants. A tuning build reads the numbers from the searcher and lists the search and clock numbers as UCI options:
+
+```
+blood run scripts/build_tune.blood -- tune.exe
+```
+
+- The command `knobs` in a tuning build prints one line per number: name, default, lowest, highest and a step that should change the strength a little.
+- To make another number tunable, add a `Knob` for it in `knobs()`. The ranges keep the search safe, so test the lowest and highest value: `src/params_tests.blood` searches with both.
+- Evaluation weights are not UCI options. The `tune` command fits those to game results (`docs/training.md`).
+- With default values a tuning build prints the same `bench` as a normal one. It is slower, so never use it in a speed test or against a normal build.
+- A new default is a functional change and must win a match (section 4.10).
 
 ---
 
@@ -738,3 +756,31 @@ The size of the table hardly matters for the suites, where each position is a ne
 | 50,000 | WAC | 238 | 240 | 238 | 239 |
 
 In a game the table also keeps what earlier moves found, so this does not show that a small table costs no strength there.
+
+### 7.6 Client Log
+
+Complete games in an outside UCI program (BC-039). `scripts/match.py` is not one: it gets the chess rules from our engine.
+
+**Setup:** FastChess 1.8.3-alpha, the official Linux build, which checks every move with its own rules. Engine `5c60359` built with `--opt 3 --lto full`, under Linux (WSL) on a Ryzen 5 3500 with 6 threads. 16 MB of hash, default `Move Overhead`, two games at once. The weak opponent is Stockfish 19 with `UCI_Elo` 1320. The openings are 8 random legal moves from seed 39, 10 of them at 1+0.01 and the first 5 of those at 10+0.1, each played with both colors. No engine was restarted after a fault, no time margin was given and no game was decided early. Other programs kept the computer overloaded: the load was 8.6 to 13.7.
+
+| Date | Opponent | Clock | Games | + = − | Our moves | Illegal moves | Crashes, hangs, missing answers | Our losses on time |
+|---|---|---|---|---|---|---|---|---|
+| 2026-12-31 | Itself | 1+0.01 | 20 | 5 / 7 / 8 | 3,108, both sides | 0 | 0 | **2** |
+| 2026-12-31 | Stockfish at 1320 | 1+0.01 | 20 | 20 / 0 / 0 | 541 | 0 | 0 | 0 |
+| 2026-12-31 | Itself | 10+0.1 | 10 | 1 / 2 / 7 | 1,832, both sides | 0 | 0 | 0 |
+| 2026-12-31 | Stockfish at 1320 | 10+0.1 | 10 | 10 / 0 / 0 | 239 | 0 | 0 | 0 |
+
+- **The two losses on time** were by 7 and 5 ms, with 60 and 54 ms on the clock before the move. The engine's last `info` came 4 and 2 ms into the search by its own clock, and `bestmove` 53 and 62 ms after that line. Its limit for the first of these moves was 7 ms, and it looks at the clock every 1,024 nodes.
+- **The likely cause is the busy computer.** The first of the two searches was repeated 1,080 times at a load of 12. It never took more than 44 ms, and in the slowest six Linux counted 21 to 34 ms of waiting for a free core. `Move Overhead` covers 30 ms. A stall as long as the two in the games was not seen again. Stockfish lost one of its games at 10+0.1 on time as well, by 6 ms. The same games were not repeated on a quiet computer, so this is not proven.
+- **On a busy computer**, raise `Move Overhead` or use a slower clock than 1+0.01.
+- **A warning that is not a fault:** in 2% of our moves or less, FastChess noted that `bestmove` was not the first move of the last line shown. If time runs out during a depth that has already found a better move, the engine plays that move (section 4.7) without another `info` line.
+- **`fastchess --compliance`** passes all 40 steps.
+- **Not tested:** Windows, and a client with a board on the screen.
+
+The games are not in the repository. To play such a set, with any EPD file of openings:
+
+```bash
+fastchess -engine cmd=./bloodchess name=a -engine cmd=./bloodchess name=b -each tc=1+0.01 option.Hash=16 \
+  -rounds 10 -repeat -concurrency 2 -openings file=openings.epd format=epd \
+  -pgnout file=games.pgn -log file=games.log level=trace engine=true
+```

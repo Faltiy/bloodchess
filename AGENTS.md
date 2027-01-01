@@ -40,6 +40,7 @@ Club-level UCI chess engine written from scratch in **Blood** (`v0.0.27`).
 - Property tests use the built-in tape, `test "name" (seed: u64, mut t: std.Tape)`, which shrinks failures. `pkg/verify` is not a dependency.
 - Benchmarks are `pub fn bench_*(mut b: std.perf.Bencher) -> u64` in `src/benches.blood`, with no `needs`, `fails`, `requires` or type parameters. Run them with `blood bench`.
 - `blood run scripts/build_stats.blood -- stats.exe` builds an engine that prints search statistics after `bench` (section 4.8 of `docs/writeup.md`). Never use it in a match or a speed test.
+- `blood run scripts/build_tune.blood -- tune.exe` builds an engine with the search numbers of `src/params.blood` as UCI options (section 4.19 of `docs/writeup.md`). Never use it in a speed test or against a normal build. Put new search or evaluation numbers in `TuneParams`, not in the code that uses them.
 - `blood run --release scripts/depth.blood -- NEW.exe OLD.exe` shows how deep two builds get with 5,000 nodes. It must stay at a median of 7 for training data (`docs/training.md`), but deeper is not always stronger.
 - `blood run --release scripts/rating.blood -- ENGINE.exe --stockfish STOCKFISH.exe` estimates our rating and the nodes Stockfish needs to score 50% against us. Run it after a large change, on an idle machine, and log it in section 7.2 of `docs/writeup.md` (section 4.11).
 - `bloodchess.exe tactics ENGINE.exe suites/lichess.epd` counts solved tactical positions (section 4.13 of `docs/writeup.md`). Do not commit WAC or STS files: they have no clear license.

@@ -96,7 +96,7 @@ pub fn push_terms(b: board.Board, mut out: Vec<Term>) -> f64 {
             let rank = if color == Color.White { s.rank() } else { 7 - s.rank() }
             let next = Square.new(s.file(), if color == Color.White { s.rank() + 1 } else { s.rank() - 1 })
             counts[rank] += if b.piece_at(next).is_none() { sign } else { sign / 2.0 }
-            let race = 5 * king_steps(b.king_square(color.flip()), next) - 2 * king_steps(b.king_square(color), next)
+            let race = RACE_THEIRS * king_steps(b.king_square(color.flip()), next) - RACE_OURS * king_steps(b.king_square(color), next)
             counts[RACE_AT - PASSED_AT + rank] += sign * race.to_f64() / 2.0
         }
         // A penalty, so it counts for the other side.

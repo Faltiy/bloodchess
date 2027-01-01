@@ -113,7 +113,7 @@ test "send still fails on other write errors" {
     }
 }
 
-priv fn go(line: str, side: Color) -> Go { parse_go(split_words(line), side, 30) }
+priv fn go(line: str, side: Color) -> Go { parse_go(params.DEFAULT, split_words(line), side, 30) }
 
 test "go limits" {
     let depth = go("go depth 6 nodes 5000", Color.White)
@@ -142,8 +142,8 @@ test "each side uses its own clock" {
     let line = "go wtime 60000 btime 6000 winc 1000 binc 0"
     let white = go(line, Color.White).limits
     let black = go(line, Color.Black).limits
-    assert (white.soft_ms, white.hard_ms) == share_of_clock(60_000, 1000, 0, 30)
-    assert (black.soft_ms, black.hard_ms) == share_of_clock(6000, 0, 0, 30)
+    assert (white.soft_ms, white.hard_ms) == share_of_clock(params.DEFAULT, 60_000, 1000, 0, 30)
+    assert (black.soft_ms, black.hard_ms) == share_of_clock(params.DEFAULT, 6000, 0, 0, 30)
     assert white.hard_ms > black.hard_ms
 }
 
@@ -151,13 +151,13 @@ test "the clock is never overspent" {
     for left in [0u64, 1, 29, 30, 31, 100, 1000, 60_000, 7_200_000, std.u64.MAX] {
         for increment in [0u64, 100, 10_000, std.u64.MAX] {
             for moves in [0u64, 1, 2, 40, std.u64.MAX] {
-                let (soft, hard) = share_of_clock(left, increment, moves, 30)
+                let (soft, hard) = share_of_clock(params.DEFAULT, left, increment, moves, 30)
                 assert soft <= hard && hard <= left.saturating_sub(30)
             }
         }
     }
     // A minute for the game: start no new depth after two seconds, stop after six.
-    assert share_of_clock(60_030, 0, 0, 30) == (2000, 6000)
+    assert share_of_clock(params.DEFAULT, 60_030, 0, 0, 30) == (2000, 6000)
 }
 
 /// `go` for one side, with the other side's clock and increment set to `theirs`.
