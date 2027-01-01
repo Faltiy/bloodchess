@@ -62,5 +62,14 @@ jobs:
         run: python3 scripts/shutdown_test.py ./bloodchess
       - name: UCI fuzz test
         run: python3 scripts/uci_fuzz.py ./bloodchess --scenarios 300 --timeout 5
+      - name: Match of a net against the classical evaluation
+        run: |
+          python3 -c "import sys; sys.path.insert(0, 'scripts'); import net_check; open('made-up.bin', 'wb').write(net_check.made_up_net())"
+          ./bloodchess pack-net made-up.bin made-up.net
+          match() { code=0; python3 scripts/match.py ./bloodchess --nodes 200 --games 4 --concurrency 2 "$@" || code=$?; }
+          match --new-net made-up.net --tc 0.5+0.01
+          test $code = 2  # four games decide nothing
+          match --new-net made-up.bin
+          test $code = 3  # not a net file, so there must be no match
       - name: PGN analysis test
         run: python3 scripts/analyze_pgn_test.py ./bloodchess

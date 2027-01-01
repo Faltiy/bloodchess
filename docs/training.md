@@ -9,7 +9,7 @@ Search is not trained. It stays hand-written, and its margins are tuned later by
 1. **Play.** The engine plays itself at 5,000 nodes per move from random openings, saving each move, its score and the game result. `Limits.for_training` in `src/search.blood` sets the limit: the depth in progress is finished, so a move can take more than 5,000.
 2. **Check.** Every file is replayed and summarized before use.
 3. **Train.** bullet fits the net to a mix of search score and game result, on the GPU.
-4. **Test.** The new net plays the old one. Only a win in games counts, not a lower loss.
+4. **Test.** The new net plays the old one. Only a win in games counts, not a lower loss. See [Accepting a net](#accepting-a-net).
 5. **Repeat** with the better net playing the games.
 
 ## Order of work
@@ -241,8 +241,44 @@ Dev PC: Ryzen 5 5600X (6 cores), RTX 3060 12 GB, 32 GB RAM, about 960 GB free di
 - **AlphaZero-style learning with tree search:** needs far more games and GPU time than one PC has, and a different search.
 - **Public Stockfish or Lc0 data:** a faster start, but it breaks the own-data rule in #101.
 
+## Accepting a net
+
+Lower loss does not mean stronger play, so only games decide. Every net plays two matches against the current best, which is the classical evaluation until a net beats it:
+
+```powershell
+python scripts/match.py bloodchess.exe --new-net net2.net --old-net net1.net --nodes 10000 --tc 8+0.08
+```
+
+Leave out `--old-net` to play against the classical evaluation. Both sides run the same exe, and the match breaks if a net does not load.
+
+| Match | Question | Counts |
+|---|---|---|
+| 10,000 nodes per move | Does the net know more? | For information. It explains a loss on the clock |
+| `8+0.08` | Is it still better at its real speed? | **This one decides** |
+
+1. Before the matches, run `net_check.py` on the net (see [Checking the math](#checking-the-math)). A net that Blood scores differently from the trainer is not tested.
+2. Use the match settings as they are: `--elo0 0 --elo1 10`, 5% error each way, 16 MB of hash. Choose the seed before the first game, and do not repeat a lost match with another one.
+3. Play the timed match on an idle PC, with no more games at once (`--concurrency`) than the CPU has cores. Losses on time (`time forfeit` in the output) mean the PC was too busy: play it again.
+4. The net is accepted only if the timed match ends with `ACCEPTED`. `UNDECIDED` is not enough.
+5. Log every net below, rejected ones too. The script prints the SHA-256 of both nets and, for the timed match, their speed. Keep the files of rejected nets until the next one is accepted.
+6. An accepted net that becomes the engine's own evaluation changes the `bench` number. Put the new number in `bench.txt` in the same commit. A net loaded with `EvalFile` does not change it, because `bench` uses the evaluation inside the engine.
+
+What a result means:
+
+| Fixed nodes | `8+0.08` | Next step |
+|---|---|---|
+| Better | Better | Accept |
+| Better | Not better | It knows more but is too slow. Make it faster or smaller |
+| Not better | Not better | Look at the exactness check, the dataset report, the amount of data, then the settings |
+| Not better | Better | Accept, but first check the speeds: the gain comes from there |
+
 ## Net log
 
-| Net | Date | Dataset | Settings | Loss | Fixed-node result | `8+0.08` result | Speed | Accepted |
-|---|---|---|---|---|---|---|---|---|
-| Classical baseline | — | — | — | — | — | — | — | — |
+One row per net, oldest first. A result is Elo with its 95% margin and the number of games. Speed is in million nodes per second.
+
+| Net | SHA-256 | Date | Dataset | Settings | Loss | Against | 10,000 nodes | `8+0.08` | Speed | Accepted |
+|---|---|---|---|---|---|---|---|---|---|---|
+| Classical baseline (`3756bc9`) | No file | 2026-12-31 | None | Hand-written, bench 212,416 | — | — | 0, the reference | 0, the reference | 0.33 (at BC-150) | The best so far |
+| Smoke test, width 128 | Not recorded | 2026-12-31 | 900 games at 1,000 nodes, 70,036 positions kept | 10 superbatches of 1,024 batches | 0.000027, learned by heart | — | Not played | Not played | 0.40 (at BC-150) | No, made only to test the tools |
+
+Both speeds are from [Following moves](#following-moves), not from a match.
