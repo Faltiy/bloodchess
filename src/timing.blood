@@ -13,19 +13,33 @@ priv struct Effort {
     nodes: u64
 }
 
-/// Where the work of one search went.
+/// More depths in a row than this with the same best move save no more time.
+priv const MAX_RUN: i32 = 10
+
+/// Where the work of one search went, and how long its best move has stood.
 pub struct Pace {
     priv efforts: Vec<Effort>
     /// The positions searched when the last root move was finished.
     priv counted: u64
+    /// The best move of the last finished depth, and how many depths before it had the same.
+    priv best: Move
+    priv run: i32
 }
 
-pub fn Pace.new() -> Pace { Pace { efforts: Vec.with_capacity(MAX_MOVES), counted: 0 } }
+pub fn Pace.new() -> Pace { Pace { efforts: Vec.with_capacity(MAX_MOVES), counted: 0, best: MOVE_NONE, run: 0 } }
 
 /// Forgets the last search.
 pub fn Pace.start(mut p: Pace) {
     p.efforts.clear()
     p.counted = 0
+    p.best = MOVE_NONE
+    p.run = 0
+}
+
+/// Call after each finished depth with its best move.
+pub fn Pace.choose(mut p: Pace, best: Move) {
+    p.run = if best == p.best { std.num.min(p.run + 1, MAX_RUN) } else { 0 }
+    p.best = best
 }
 
 /// Call after each root move, with all positions searched so far. Those since the last call are its.
@@ -48,8 +62,11 @@ pub fn Pace.share(p: Pace, m: Move) -> u64 {
 }
 
 /// How much of the planned time to use if `best` is the best move so far, in percent. Most of the work
-/// goes into refuting the other moves only if they come close, and then the choice is hard.
+/// goes into refuting the other moves only if they come close, and then the choice is hard. It is easy
+/// if depth after depth has the same best move.
 pub fn Pace.percent(p: Pace, t: params.TuneParams, best: Move) -> u64 {
     let less = p.share(best).to_i32() * params.live(t).time_share_scale / 1000
-    std.num.max(params.live(t).time_share_base - less, 0).to_u64()
+    let by_share = std.num.max(params.live(t).time_share_base - less, 0)
+    let by_run = std.num.max(params.live(t).time_run_base - p.run * params.live(t).time_run_step, 0)
+    (by_share * by_run / 100).to_u64()
 }

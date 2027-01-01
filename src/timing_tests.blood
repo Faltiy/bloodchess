@@ -23,7 +23,7 @@ test "the more work went into the best move, the less time it takes" {
     let p = Pace.new()
     let t = params.DEFAULT
     let none = p.percent(t, A)
-    assert none == t.time_share_base.to_u64()
+    assert none == (t.time_share_base * t.time_run_base / 100).to_u64()
     p.finish(A, 500)
     p.finish(B, 1000)
     let half = p.percent(t, A)
@@ -31,7 +31,7 @@ test "the more work went into the best move, the less time it takes" {
     assert none > half && half > p.percent(t, A)
     let all = Pace.new()
     all.finish(A, 1)
-    assert all.percent(t, A) == (t.time_share_base - t.time_share_scale).to_u64()
+    assert all.percent(t, A) == ((t.time_share_base - t.time_share_scale) * t.time_run_base / 100).to_u64()
 }
 
 test "extreme numbers never give less than no time" {
@@ -43,4 +43,23 @@ test "extreme numbers never give less than no time" {
             assert percent <= 300
         }
     }
+}
+
+test "the longer the best move stands, the less time it takes, and a change starts over" {
+    let t = params.DEFAULT
+    let p = Pace.new()
+    p.choose(A)
+    let first = p.percent(t, A)
+    assert first == (t.time_share_base * t.time_run_base / 100).to_u64()
+    p.choose(A)
+    assert p.percent(t, A) == (t.time_share_base * (t.time_run_base - t.time_run_step) / 100).to_u64()
+    for _ in 0..200 { p.choose(A) }
+    assert p.percent(t, A) == (t.time_share_base * (t.time_run_base - MAX_RUN * t.time_run_step) / 100).to_u64()
+    p.choose(B)
+    assert p.percent(t, B) == first
+    // A new search knows nothing of the last one.
+    p.choose(B)
+    p.start()
+    p.choose(B)
+    assert p.percent(t, B) == first
 }
