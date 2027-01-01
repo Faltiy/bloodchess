@@ -265,6 +265,39 @@ test "quiescence search sees mate when in check" {
     }
 }
 
+test "quiescence search answers from the table, but never for a deeper search" {
+    provide { std.sys.Clock.Fixed, Control.Quiet } {
+        // The rook can be taken.
+        let b = board.Board.from_fen("4k3/8/8/3r4/4P3/8/8/4K3 w - - 0 1")?
+        let s = Searcher.new(1)
+        let value = quiesce(mut s, mut b, 1, -score.INF, score.INF)
+        let .Some(e) = s.table.probe(b.hash) else { assert false; return }
+        assert e.depth.to_u64() == tt.QUIET_DEPTH && e.bound == tt.Bound.Exact && e.score_at(1) == value
+        assert e.best.to_uci() == "e4d5"
+        // A wrong score shows where it is used: where the window already settles the question ...
+        s.table.store(b.hash, e.best, 5_000, tt.QUIET_DEPTH, tt.Bound.Exact, 1)
+        assert quiesce(mut s, mut b, 1, 0, 1) == 5_000
+        // ... but not inside the window, near the 50-move rule, or one ply deep.
+        assert quiesce(mut s, mut b, 1, -score.INF, score.INF) == value
+        s.table.store(b.hash, e.best, 5_000, tt.QUIET_DEPTH, tt.Bound.Exact, 1)
+        assert negamax(mut s, mut b, 1, 1, 0, 1, false) < 5_000
+        let late = board.Board.from_fen("4k3/8/8/3r4/4P3/8/8/4K3 w - - 80 90")?
+        s.clear()
+        s.table.store(late.hash, e.best, 5_000, tt.QUIET_DEPTH, tt.Bound.Exact, 1)
+        assert quiesce(mut s, mut late, 1, 0, 1) < 5_000
+    }
+}
+
+test "quiescence search does not store what the 50-move rule decided" {
+    provide { std.sys.Clock.Fixed, Control.Quiet } {
+        // In check, every king move but the capture is a draw on the hundredth ply.
+        let b = board.Board.from_fen("1k6/8/8/8/8/8/4r3/4K2Q w - - 99 100")?
+        let s = Searcher.new(1)
+        let _ = quiesce(mut s, mut b, 1, -score.INF, score.INF)
+        assert s.clock_draws > 0 && s.table.probe(b.hash).is_none()
+    }
+}
+
 /// Collects what a search reports.
 priv shareable service Seen { fn all() -> str; }
 

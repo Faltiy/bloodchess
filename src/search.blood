@@ -551,10 +551,19 @@ needs { std.sys.Clock, Control } {
     if ply > 0 && s.is_draw(mut b, ply) { return score.DRAW }
     if ply >= score.MAX_PLY - 1 { return eval.evaluate(b) }
 
+    // A result of any depth will do here.
+    let hint = MOVE_NONE
+    if s.table.probe(b.hash) is .Some(known) {
+        hint = known.best
+        if settles(known, ply, alpha, beta) && b.halfmove_clock < NEAR_FIFTY && s.reuse_scores { return known.score_at(ply) }
+    }
+
     let us = b.side
     let checked = b.in_check(us)
     let best = -score.INF
+    let best_move = MOVE_NONE
     let low = alpha
+    let clock_draws = s.clock_draws
     s.moves[ply].clear()
     if checked {
         movegen.legal(b, mut s.moves[ply])
@@ -564,7 +573,7 @@ needs { std.sys.Clock, Control } {
         if best > low { low = best }
         movegen.captures(b, mut s.moves[ply])
     }
-    s.rate_moves(b, ply, MOVE_NONE)
+    s.rate_moves(b, ply, hint)
 
     for i in 0..s.moves[ply].len() {
         let m = if checked { s.next_move(b, ply, i) } else { s.best_left(ply, i) }
@@ -584,12 +593,18 @@ needs { std.sys.Clock, Control } {
             best = value
             if value > low {
                 low = value
+                best_move = m
                 s.extend_line(ply, m)
                 if low >= beta { break }
             }
         }
     }
     if best == -score.INF { return score.mated_at(ply) }
+    // As in `negamax`, but with no use for the move alone: a capture is soon found again.
+    if s.clock_draws == clock_draws {
+        let bound = if best >= beta { tt.Bound.Lower } else if best > alpha { tt.Bound.Exact } else { tt.Bound.Upper }
+        s.table.store(b.hash, best_move, best, tt.QUIET_DEPTH, bound, ply)
+    }
     best
 }
 
