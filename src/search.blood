@@ -112,7 +112,8 @@ pub struct Searcher {
     priv trust_order: bool
     /// The net that judges positions. Off for the classical evaluation. See `use_net`.
     priv tracker: nnue.Tracker
-    /// Classical evaluations of positions seen lately. They depend on nothing but the position.
+    /// Evaluations of positions seen lately. They depend on the position, and on whether a net or the
+    /// classical evaluation judged it, so `use_net` clears them.
     priv evals: eval.Cache
     priv ordering: ordering.Ordering
     /// Change them only through `set_params`.
@@ -241,6 +242,7 @@ pub fn Searcher.tune(s: Searcher) -> params.TuneParams { params.live(s.params) }
 /// Forgets what earlier searches found, since those scores are on another scale.
 pub fn Searcher.use_net(mut s: Searcher, move net: Option<nnue.Net>) {
     s.clear()
+    s.evals.clear()
     s.tracker = match move net {
         .Some(n) => nnue.Tracker.new(n, score.MAX_PLY)
         .None => nnue.Tracker.off()
@@ -464,15 +466,24 @@ priv fn Searcher.make(mut s: Searcher, mut b: board.Board, ply: u64, m: Move) {
     b.make_move(m)
 }
 
+/// What the net thinks of the position at `ply`. Often it has been asked before.
+priv fn Searcher.net_evaluate(mut s: Searcher, b: board.Board, ply: u64) -> i32 {
+    // A test compares the two ways.
+    if !s.tracker.rebuild && s.evals.net_score(b) is .Some(raw) { return eval.adjust(raw) }
+    let raw = s.tracker.evaluate(b, ply)
+    s.evals.save_net_score(b, raw)
+    eval.adjust(raw)
+}
+
 /// The static value of the position at `ply`. Never a mate score.
 priv fn Searcher.evaluate(mut s: Searcher, b: board.Board, ply: u64) -> i32 {
-    if s.tracker.is_on() { return eval.adjust(s.tracker.evaluate(b, ply)) }
+    if s.tracker.is_on() { return s.net_evaluate(b, ply) }
     s.evals.evaluate(b)
 }
 
 /// The same for a search that needs the exact value only between `alpha` and `beta`.
 priv fn Searcher.evaluate_within(mut s: Searcher, b: board.Board, ply: u64, alpha: i32, beta: i32) -> i32 {
-    if s.tracker.is_on() { return eval.adjust(s.tracker.evaluate(b, ply)) }
+    if s.tracker.is_on() { return s.net_evaluate(b, ply) }
     s.evals.evaluate_within(b, alpha, beta)
 }
 
