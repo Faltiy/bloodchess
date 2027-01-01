@@ -16,6 +16,9 @@ target/
 *.manifest.json
 seed-*.log
 
+# Saved matches
+*.jsonl
+
 # OS & editor files
 .DS_Store
 Thumbs.db

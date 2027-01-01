@@ -1,0 +1,51 @@
+// Copyright (C) 2026 Faltiy
+// SPDX-License-Identifier: GPL-3.0-only
+
+namespace stack
+
+priv fn some_move(i: u64) -> Move { Move.new(Square.from_index(i), Square.from_index(i + 8), FLAG_QUIET) }
+
+test "every ply has a frame of its own, with room on both sides" {
+    assert SearchStack.new().frames.len() == score.MAX_PLY + 2 * PADDING
+    for ply in 0..score.MAX_PLY { std.test.assert_eq("ply $ply", slot(ply), ply + PADDING) }
+}
+
+test "looking back finds the plies before, and nothing before the root" {
+    let s = SearchStack.new()
+    for ply in 0..score.MAX_PLY { s.frames[slot(ply)].move_count = ply.to_u16() + 1 }
+    for ply in 0..score.MAX_PLY {
+        for n in 0..=PADDING {
+            let want = if n > ply { 0 } else { ply - n + 1 }
+            std.test.assert_eq("$n before ply $ply", s.before(ply, n).move_count.to_u64(), want)
+        }
+    }
+    assert s.before(0, 2).played.is_none() && s.before(1, 4).static_eval == NO_EVAL
+}
+
+test "entering a position keeps what its siblings found" {
+    let s = SearchStack.new()
+    s.add_killer(5, some_move(8))
+    for ply in 5u64..=6 {
+        s.frames[slot(ply)].cutoffs = 3
+        s.frames[slot(ply)].line_len = 2
+        s.frames[slot(ply)].move_count = 7
+        s.frames[slot(ply)].static_eval = 10
+        s.frames[slot(ply)].tt_hit = true
+    }
+    s.enter(5, true)
+    let f = s.before(5, 0)
+    assert f.checked && !f.tt_hit && f.static_eval == NO_EVAL && f.move_count == 0 && f.line_len == 0
+    assert f.cutoffs == 3 && f.killers[0] == some_move(8)
+    // Of the next ply only the cutoffs start again.
+    let next = s.before(6, 0)
+    assert next.cutoffs == 0 && next.move_count == 7 && next.line_len == 2
+}
+
+test "a killer is not stored twice, and belongs to its ply" {
+    let s = SearchStack.new()
+    for i in [8u64, 9, 9] { s.add_killer(2, some_move(i)) }
+    assert s.before(2, 0).killers[0] == some_move(9) && s.before(2, 0).killers[1] == some_move(8)
+    assert s.before(3, 0).killers[0].is_none() && s.before(1, 0).killers[0].is_none()
+    s.clear()
+    assert s.before(2, 0).killers[0].is_none() && s.before(2, 0).killers[1].is_none()
+}

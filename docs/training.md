@@ -53,6 +53,8 @@ Depth alone proves little: several changes that searched deeper lost games. Meas
 | Data file | viriformat | bullet reads it directly, at 4 bytes per move |
 | Held back | 5% of games | Splitting by position would leak near-copies |
 
+The exact format, the proof that nothing overflows and larger designs are in [nnue.md](nnue.md).
+
 A Blood prototype of the SIMD output layer (`std.simd.i16x16`) matched plain code on 2,000 random inputs and on the worst case. Its speed has not been measured.
 
 ## Training a net
@@ -130,7 +132,7 @@ setoption name EvalFile value C:\nets\net1.net
 
 The engine answers with an `info string`. If the file is missing, cut off, damaged or made for other settings, it says why and uses the classical evaluation, even if a good net was loaded before. `<empty>` removes the net.
 
-Files with weights larger than training can produce are refused too: 505 in the first layer and 127 in the second. With these limits no sum can overflow, at any width up to 1,024.
+Files with weights larger than training can produce are refused too: 505 in the first layer, 127 in the second and 32,314 for the last bias. With these limits no sum can overflow, at any width up to 1,024.
 
 **A loaded net plays.** The search judges every position with it instead of the classical evaluation, and `eval` also shows its score, as `Net: ` and centipawns for the side to move. Loading or removing a net clears the hash table, because the two kinds of score do not mix. `bench` still uses the classical evaluation, and so does `datagen` without `--net` (see [Playing with a net](#playing-with-a-net)).
 

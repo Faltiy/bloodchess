@@ -35,7 +35,7 @@ priv const MAX_WIDTH: u64 = 1024
 /// - one of the 8 lanes of the final sum is at most 2,114,092,800 at `MAX_WIDTH`, so it fits `i32`.
 priv const MAX_FEATURE: i16 = 505
 priv const MAX_OUTPUT: i16 = 127
-priv const MAX_OUTPUT_BIAS: i16 = 32_313
+priv const MAX_OUTPUT_BIAS: i16 = 32_314
 /// bullet fills its file up to a multiple of this by repeating `PADDING`.
 priv const PADDED_TO: u64 = 64
 priv const PADDING: str = "bullet"

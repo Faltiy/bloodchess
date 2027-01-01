@@ -82,6 +82,58 @@ test "tapering is exact at both ends, stops at the maximum and rounds evenly for
     }
 }
 
+/// A position in which White has `n` queens, 9 at most, and Black none.
+priv fn queens(n: u64) -> str {
+    let ranks = ""
+    for i in 0..2u64 {
+        let here = std.num.min(n.saturating_sub(8 * i), 8)
+        for _ in 0..here { ranks.push("Q") }
+        if here < 8 { ranks.push("${8 - here}") }
+        ranks.push("/")
+    }
+    "7k/8/8/8/${ranks}8/7K b - - 0 1"
+}
+
+test "promoted queens past the maximum phase leave only the middlegame score" {
+    // Nine queens count 36. Without the limit, the endgame score would count -12 / 24 times.
+    let b = board.Board.from_fen(queens(9))?
+    assert b.phase == 36 && taper(b.mg, b.eg, b.phase) == b.mg
+    // Each queen is worth about a queen, also where the phase passes its maximum, at the sixth.
+    let last = eval_of(queens(0))?
+    for n in 1..=9u64 {
+        let value = eval_of(queens(n))?
+        let gain = last - value
+        assert gain > 700 && gain < 1300
+        assert eval_of(mirror(queens(n)))? == value
+        last = value
+    }
+    assert !score.is_mate(last)
+    // Nine each, in the same places, cancel out exactly.
+    assert eval_of("7k/8/q7/qqqqqqqq/QQQQQQQQ/Q7/8/7K w - - 0 1")? == TEMPO
+}
+
+test "uneven material gets a sensible score" {
+    let black = "rnbqkbnr/pppppppp/8/8/8/8"
+    for (fen, least, most) in [
+        // Odds games: White starts without a pawn, a knight, a rook and the queen.
+        ("$black/PPPPP1PP/RNBQKBNR w KQkq - 0 1", -200i32, 0i32),
+        ("$black/PPPPPPPP/R1BQKBNR w KQkq - 0 1", -450, -200),
+        ("$black/PPPPPPPP/1NBQKBNR w Kkq - 0 1", -650, -350),
+        ("$black/PPPPPPPP/RNB1KBNR w KQkq - 0 1", -1200, -800),
+        // A knight for three pawns.
+        ("rnbqkbnr/ppppp3/8/8/8/8/PPPPPPPP/R1BQKBNR w KQkq - 0 1", -250, 150),
+        // A queen for a rook, a bishop and a pawn.
+        ("r3kb1r/pppp1ppp/8/8/8/8/PPP2PPP/R2QK3 w - - 0 1", -100, 350),
+        // A rook for a bishop, and for a bishop and two pawns.
+        ("4kb2/pppp1ppp/8/8/8/8/PPPP1PPP/4K2R w - - 0 1", 50, 400),
+        ("4kb2/pppp1ppp/8/8/8/8/PP3PPP/4K2R w - - 0 1", -150, 250),
+    ] {
+        let value = eval_of(fen)?
+        std.test.assert_eq("$fen: $value is from $least to $most", value >= least && value <= most, true)
+        assert eval_of(mirror(fen))? == value
+    }
+}
+
 test "a full set of pieces is exactly the maximum phase" {
     let pieces: i32 = 0
     let b = board.Board.startpos()

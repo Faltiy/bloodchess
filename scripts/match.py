@@ -6,6 +6,7 @@
     python scripts/match.py NEW.exe OLD.exe --nodes 20000
     python scripts/match.py NEW.exe OLD.exe --nodes 10000 --old-nodes 11500
     python scripts/match.py NEW.exe OLD.exe --tc 8+0.08 --elo1 10
+    python scripts/match.py NEW.exe OLD.exe --nodes 100000 --save games.jsonl
     python scripts/match.py ENGINE.exe --new-net NEW.net --old-net OLD.net --nodes 10000 --tc 8+0.08
 
 Needs only Python. Every opening is a few random legal moves from the starting position that
@@ -21,12 +22,19 @@ With both, it plays one match of each kind, and only the timed one decides.
 `--new-net` and `--old-net` are loaded through `EvalFile`. A side without one uses the classical
 evaluation. If OLD is left out, both sides run the same exe. The match breaks if a net does not
 load, because the engine would go on without it.
+
+`--save` keeps every finished pair of games in a file, one JSON object per line after a first line
+that defines the match. The same command again goes on where the match stopped, whether by Ctrl+C,
+a crash or `--minutes`, with one test over all pairs, old and new. Only `--games`, `--minutes` and
+`--concurrency` may change. Anything else, even another build of an engine, is refused.
+
 Only engines with the debug commands `d` and `perft` work, because they supply the chess rules.
 Exits with 0 if the new build is accepted, 1 if it is rejected, 2 if undecided, 3 if the match broke.
 """
 
 import argparse
 import hashlib
+import json
 import math
 import os
 import queue
@@ -51,8 +59,11 @@ class Engine:
         self.path = path
         # Of all searches so far, without the last depth of each if it was not finished.
         self.searched, self.ms = 0, 0
+        # Away from our Ctrl+C, which would end the engines before we can stop the match.
+        apart = ({"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP} if os.name == "nt"
+                 else {"start_new_session": True})
         self.proc = subprocess.Popen([path], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                                     encoding="utf-8", errors="replace", bufsize=1)
+                                     encoding="utf-8", errors="replace", bufsize=1, **apart)
         self.lines = queue.Queue()
         threading.Thread(target=self._pump, daemon=True).start()
         self.send("uci")
@@ -136,6 +147,10 @@ class Engine:
             self.proc.wait(timeout=5)
         except (EngineError, subprocess.TimeoutExpired):
             self.proc.kill()
+        try:
+            self.proc.stdin.close()
+        except OSError:
+            pass  # what could not be sent to an engine that is gone
 
 
 def in_check(fen):
@@ -195,7 +210,7 @@ def random_opening(rng, judge, plies):
 
 
 def play(white, black, opening, args, tc):
-    """Returns White's points (0, 0.5 or 1) and why the game ended."""
+    """Returns White's points (0, 0.5 or 1), why the game ended, and all moves."""
     moves = list(opening)
     players = [white, black]
     clocks = [tc[0], tc[0]] if tc else None
@@ -210,15 +225,15 @@ def play(white, black, opening, args, tc):
         seen[key] = seen.get(key, 0) + 1
         legal = me.legal()
         if not legal:
-            return (float(side), "mate") if in_check(fen) else (0.5, "stalemate")
+            return (float(side), "mate", moves) if in_check(fen) else (0.5, "stalemate", moves)
         if seen[key] >= 3:
-            return 0.5, "repetition"
+            return 0.5, "repetition", moves
         if int(fen.split()[4]) >= 100:
-            return 0.5, "fifty moves"
+            return 0.5, "fifty moves", moves
         if bare(fen):
-            return 0.5, "material"
+            return 0.5, "material", moves
         if len(moves) >= args.max_plies:
-            return 0.5, "too long"
+            return 0.5, "too long", moves
         if clocks:
             w, b = (max(1, int(c * 1000)) for c in clocks)
             inc = int(tc[1] * 1000)
@@ -226,7 +241,7 @@ def play(white, black, opening, args, tc):
             move, _ = me.go(f"wtime {w} btime {b} winc {inc} binc {inc}")
             clocks[side] -= time.perf_counter() - start
             if clocks[side] < 0:
-                return float(side), "time forfeit"
+                return float(side), "time forfeit", moves
             clocks[side] += tc[1]
         else:
             move, _ = me.go(f"nodes {me.nodes}")
@@ -273,11 +288,83 @@ def net_path(text):
     return os.path.abspath(text)
 
 
+def sha256(path):
+    with open(path, "rb") as f:
+        return hashlib.sha256(f.read()).hexdigest()
+
+
 def describe_net(net):
-    if not net:
-        return "classical evaluation"
-    with open(net, "rb") as f:
-        return f"{net}, SHA-256 {hashlib.sha256(f.read()).hexdigest()}"
+    return f"{net}, SHA-256 {sha256(net)}" if net else "classical evaluation"
+
+
+class SaveError(Exception):
+    pass
+
+
+class Saved:
+    """The file behind `--save`. Without a path it keeps nothing."""
+
+    def __init__(self, path, args):
+        # By kind of match ("nodes" or "tc"), in the order they were played.
+        self.pairs = {"nodes": [], "tc": []}
+        self.file = None
+        if not path:
+            return
+        rules = {
+            "new": sha256(args.new), "old": sha256(args.old),
+            "new_net": args.new_net and sha256(args.new_net), "old_net": args.old_net and sha256(args.old_net),
+            "nodes": args.nodes, "old_nodes": args.nodes and (args.old_nodes or args.nodes),
+            "tc": args.tc and list(args.tc), "hash": args.hash, "seed": args.seed,
+            "elo0": args.elo0, "elo1": args.elo1, "alpha": args.alpha, "beta": args.beta,
+            "opening_plies": args.opening_plies, "max_plies": args.max_plies,
+        }
+        first = json.dumps(rules).encode() + b"\n"
+        try:
+            self.file = open(path, "a+b")
+            self.file.seek(0)
+            data = self.file.read()
+            whole = data[:data.rfind(b"\n") + 1]
+            if not whole and not first.startswith(data):
+                raise SaveError(f"{path} is not a saved match")
+            if whole:
+                self.load(path, whole.splitlines(), rules)
+            # A line that was cut off is played again.
+            self.file.truncate(len(whole))
+            if not whole:
+                self.file.write(first)
+            self.file.flush()
+        except OSError as e:
+            raise SaveError(f"{path} cannot be used: {e}") from e
+
+    def load(self, path, lines, rules):
+        try:
+            old = json.loads(lines[0])
+            known = old.keys() == rules.keys()
+        except (ValueError, AttributeError):
+            known = False
+        if not known:
+            raise SaveError(f"{path} is not a saved match")
+        other = [f"{k} was {old[k]}, not {rules[k]}" for k in rules if old[k] != rules[k]]
+        if other:
+            raise SaveError(f"{path} belongs to another match: " + "; ".join(other))
+        for number, line in enumerate(lines[1:], 2):
+            try:
+                pair = json.loads(line)
+                good = (pair["pair"] >= 0 and all(p in (0, 0.5, 1) for p in pair["points"])
+                        and len(pair["points"]) == len(pair["reasons"]) == 2)
+                self.pairs[pair["match"]].append(pair)
+            except (ValueError, KeyError, TypeError):
+                good = False
+            if not good:
+                raise SaveError(f"{path} is damaged in line {number}")
+        for pairs in self.pairs.values():
+            if len({p["pair"] for p in pairs}) < len(pairs):
+                raise SaveError(f"{path} has the same pair twice")
+
+    def add(self, pair):
+        if self.file:
+            self.file.write(json.dumps(pair).encode() + b"\n")
+            self.file.flush()
 
 
 def main():
@@ -300,6 +387,8 @@ def main():
     p.add_argument("--opening-plies", type=int, default=8)
     p.add_argument("--max-plies", type=int, default=600, help="then it is a draw")
     p.add_argument("--seed", type=int, default=1, help="picks the openings")
+    p.add_argument("--save", type=os.path.abspath, metavar="FILE",
+                   help="keep the games here, and go on with the match if the file exists")
     args = p.parse_args()
     if not args.nodes and not args.tc:
         p.error("give --nodes, --tc or both")
@@ -312,28 +401,57 @@ def main():
 
     if args.new_net or args.old_net:
         print(f"new: {describe_net(args.new_net)}\nold: {describe_net(args.old_net)}", flush=True)
+    try:
+        saved = Saved(args.save, args)
+    except (SaveError, OSError) as e:  # an engine may be missing
+        print(f"FAILED: {e}")
+        return 3
     code = 3
+    args.stopped = False
     if args.nodes:
         if args.tc:
             print("== fixed nodes", flush=True)
-        code = match(args, None)
-    if args.tc and not (args.nodes and code == 3):
+        code = match(args, None, saved)
+    if args.tc and not args.stopped and not (args.nodes and code == 3):
         if args.nodes:
             print("== on the clock, which decides", flush=True)
-        code = match(args, args.tc)
+        code = match(args, args.tc, saved)
     return code
 
 
-def match(args, tc):
-    """Plays one match, on the clock if `tc` is given, and returns the exit code."""
+def match(args, tc, saved):
+    """Plays one match, or the rest of it, on the clock if `tc` is given. Returns the exit code.
+
+    Ctrl+C ends it early and sets `args.stopped`."""
+    kind = "tc" if tc else "nodes"
     lower = math.log(args.beta / (1 - args.alpha))
     upper = math.log((1 - args.beta) / args.alpha)
     pairs, results, reasons, errors = [], {1: 0, 0.5: 0, 0: 0}, {}, []
     speed = {"new": [0, 0], "old": [0, 0]}
     lock = threading.Lock()
     done = threading.Event()
-    numbers = iter(range((args.games + 1) // 2))
+    running = []
     start = time.monotonic()
+
+    def count(points, why):
+        """Adds one pair, given NEW's points and the reasons, and returns the new ratio."""
+        for p, w in zip(points, why):
+            results[p] += 1
+            reasons[w] = reasons.get(w, 0) + 1
+        pairs.append(sum(points) / 2)
+        return summary(pairs, args.elo0, args.elo1)[2]
+
+    def decided(llr):
+        # Few pairs say too little about the variance to stop on.
+        return len(pairs) >= 50 and not lower < llr < upper
+
+    for old_pair in saved.pairs[kind]:
+        if decided(count(old_pair["points"], old_pair["reasons"])):
+            done.set()
+    played = {p["pair"] for p in saved.pairs[kind]}
+    numbers = iter([n for n in range((args.games + 1) // 2) if n not in played])
+    if played:
+        print(f"going on after {2 * len(played)} saved games", flush=True)
 
     def report():
         elo, margin, llr = summary(pairs, args.elo0, args.elo1)
@@ -347,6 +465,8 @@ def match(args, tc):
             engines += [Engine(args.new, args.hash, args.new_net)]
             engines += [Engine(args.old, args.hash, args.old_net)]
             new, old = engines
+            with lock:
+                running.extend(engines)
             new.nodes, old.nodes = args.nodes, args.old_nodes or args.nodes
             while not done.is_set():
                 with lock:
@@ -356,28 +476,28 @@ def match(args, tc):
                 old.new_game()
                 opening = random_opening(random.Random(f"{args.seed}/{number}"), old, args.opening_plies)
                 new.searched = new.ms = old.searched = old.ms = 0
-                first, why_first = play(new, old, opening, args, tc)
-                second, why_second = play(old, new, opening, args, tc)
+                first, why_first, moves_first = play(new, old, opening, args, tc)
+                second, why_second, moves_second = play(old, new, opening, args, tc)
+                points, why = [first, 1 - second], [why_first, why_second]
                 with lock:
                     if done.is_set():
                         return
-                    for points, why in ((first, why_first), (1 - second, why_second)):
-                        results[points] += 1
-                        reasons[why] = reasons.get(why, 0) + 1
+                    # NEW is White in the first game and Black in the second.
+                    saved.add({"match": kind, "pair": number, "points": points, "reasons": why, "opening": opening,
+                               "moves": [moves_first[len(opening):], moves_second[len(opening):]]})
                     for name, e in (("new", new), ("old", old)):
                         speed[name][0] += e.searched
                         speed[name][1] += e.ms
-                    pairs.append((first + 1 - second) / 2)
-                    llr = summary(pairs, args.elo0, args.elo1)[2]
+                    llr = count(points, why)
                     if len(pairs) % 25 == 0:
                         report()
-                    # Few pairs say too little about the variance to stop on.
-                    if len(pairs) >= 50 and not lower < llr < upper:
+                    if decided(llr):
                         done.set()
         except Exception as e:  # a crash must fail the match, not quietly shrink it
             with lock:
-                errors.append(e)
-            done.set()
+                if not args.stopped:
+                    errors.append(e)
+                    done.set()
         finally:
             for e in engines:
                 e.close()
@@ -385,8 +505,18 @@ def match(args, tc):
     threads = [threading.Thread(target=worker) for _ in range(args.concurrency)]
     for t in threads:
         t.start()
-    for t in threads:
-        t.join()
+    while any(t.is_alive() for t in threads):
+        try:
+            for t in threads:
+                # On Windows, Ctrl+C is only noticed between waits.
+                t.join(0.2)
+        except KeyboardInterrupt:
+            with lock:
+                if not done.is_set():
+                    args.stopped = True
+                    done.set()
+                    for e in running:
+                        e.proc.kill()
 
     if pairs:
         llr = report()
@@ -398,6 +528,9 @@ def match(args, tc):
     if errors:
         print(f"FAILED: {errors[0]}")
         return 3
+    if args.stopped:
+        print("UNDECIDED: stopped" + (", the same command goes on" if args.save else ""))
+        return 2
     if not pairs:
         print("FAILED: no games were played")
         return 3

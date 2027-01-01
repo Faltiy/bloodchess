@@ -3,11 +3,11 @@
 
 namespace ordering
 
-priv fn rating_of(o: Ordering, b: board.Board, m: Move, ply: u64, hint: Move, counter: Move) -> i32 {
+priv fn rating_of(o: Ordering, b: board.Board, m: Move, killers: [Move; 2], hint: Move, counter: Move) -> i32 {
     let moves = MoveList.new()
     moves.push(m)
     let out = MoveScores.new()
-    o.rate_all(b, moves, ply, hint, counter, mut out)
+    o.rate_all(b, moves, killers, hint, counter, mut out)
     out.at(0)
 }
 
@@ -23,9 +23,10 @@ test "moves are tried group by group" {
     let o = Ordering.new()
     let last = Move.new(Square.from_index(43), Square.from_index(35), FLAG_QUIET)
     let l = list(b, ["e1f1", "e1e2", "e1f2", "e1d1"])?
-    o.learn(b, l, 0, 5, 3, last)
-    o.learn(b, l, 1, 5, 3, MOVE_NONE)
-    o.learn(b, l, 2, 5, 3, MOVE_NONE)
+    o.learn(b, l, 0, 3, last)
+    o.learn(b, l, 1, 3, MOVE_NONE)
+    o.learn(b, l, 2, 3, MOVE_NONE)
+    let killers = [l.at(2), l.at(1)]
     let order = list(b, [
         "d2h6", "a7b8q", "a7a8q", "e4d5", "c3d5", "d2d5", "e1f2", "e1e2", "e1f1", "d2e3", "e1d1", "a7b8n", "a7a8r",
     ])?
@@ -35,12 +36,12 @@ test "moves are tried group by group" {
     let counter = o.counter(b, last)
     let before = std.i32.MAX
     for i in 0..order.len() {
-        let rating = rating_of(o, b, order.at(i), 5, hint, counter)
+        let rating = rating_of(o, b, order.at(i), killers, hint, counter)
         assert rating < before || (i == 12 && rating == before)
         before = rating
     }
-    // Another ply has its own killers.
-    assert rating_of(o, b, l.at(2), 6, hint, counter) < COUNTER
+    // Without killers it is a move like any other.
+    assert rating_of(o, b, l.at(2), [MOVE_NONE; 2], hint, counter) < COUNTER
 }
 
 test "a losing capture goes after quiet moves and before underpromotions" {
@@ -51,24 +52,14 @@ test "a losing capture goes after quiet moves and before underpromotions" {
     // A king taking a pawn rates lowest of all captures.
     assert is_unproven(best) && is_unproven(worst) && !is_unproven(HINT) && !is_unproven(KILLER + 1) && !is_unproven(demoted(best))
     assert demoted(best) < -MAX_HISTORY && demoted(worst) > UNDERPROMOTION
-    assert rating_of(o, b, MOVE_NONE, 0, MOVE_NONE, MOVE_NONE) == HINT
-}
-
-test "a killer is not stored twice" {
-    let b = board.Board.startpos()
-    let o = Ordering.new()
-    let l = list(b, ["e2e4", "d2d4"])?
-    o.learn(b, l, 0, 2, 1, MOVE_NONE)
-    o.learn(b, l, 1, 2, 1, MOVE_NONE)
-    o.learn(b, l, 1, 2, 1, MOVE_NONE)
-    assert o.killers[4] == l.at(1) && o.killers[5] == l.at(0)
+    assert rating_of(o, b, MOVE_NONE, [MOVE_NONE; 2], MOVE_NONE, MOVE_NONE) == HINT
 }
 
 test "history rewards the cutoff and punishes the quiet moves before it" {
     let b = board.Board.from_fen("4k3/8/8/3p4/4P3/8/8/4K3 w - - 0 1")?
     let o = Ordering.new()
     let l = list(b, ["e4d5", "e1e2", "e1d1", "e1f1"])?
-    o.learn(b, l, 2, 0, 3, MOVE_NONE)
+    o.learn(b, l, 2, 3, MOVE_NONE)
     for (i, want) in [(0u64, 0i32), (1, -144), (2, 144), (3, 0)] {
         assert o.history[history_slot(Color.White, l.at(i))] == want
     }
@@ -79,27 +70,27 @@ test "history never passes its limit" {
     let b = board.Board.startpos()
     let o = Ordering.new()
     let l = list(b, ["e2e4", "d2d4"])?
-    for _ in 0..2_000 { o.learn(b, l, 1, 0, 127, MOVE_NONE) }
+    for _ in 0..2_000 { o.learn(b, l, 1, 127, MOVE_NONE) }
     let good = o.history[history_slot(Color.White, l.at(1))]
     let bad = o.history[history_slot(Color.White, l.at(0))]
     assert good > MAX_HISTORY - 100 && good <= MAX_HISTORY && bad < 100 - MAX_HISTORY && bad >= -MAX_HISTORY
     assert MAX_HISTORY < COUNTER && -MAX_HISTORY > UNDERPROMOTION
     // One surprise is enough to start back.
-    o.learn(b, l, 0, 0, 10, MOVE_NONE)
+    o.learn(b, l, 0, 10, MOVE_NONE)
     assert o.history[history_slot(Color.White, l.at(0))] > bad + 1_600
 }
 
-test "a new search drops killers and halves history, a new game drops everything" {
+test "a new search halves history, a new game drops everything" {
     let b = board.Board.startpos()
     let o = Ordering.new()
     let l = list(b, ["e2e4"])?
     let last = Move.new(Square.from_index(52), Square.from_index(51), FLAG_QUIET)
-    o.learn(b, l, 0, 0, 2, last)
+    o.learn(b, l, 0, 2, last)
     let c = board.Board.from_fen("4k3/8/8/3Pp3/8/8/8/K3R3 w - e6 0 1")?
     let taken = list(c, ["d5e6", "e1e5"])?
-    o.learn(c, taken, 0, 0, 2, MOVE_NONE)
+    o.learn(c, taken, 0, 2, MOVE_NONE)
     o.new_search()
-    assert o.killers[0].is_none() && o.history[history_slot(Color.White, l.at(0))] == 32
+    assert o.history[history_slot(Color.White, l.at(0))] == 32
     assert o.captures[capture_slot(c, taken.at(0))] == 32
     // En passant takes a pawn, though the square is empty.
     assert victim_of(c, taken.at(0)) == PieceType.Pawn && victim_of(c, taken.at(1)) == PieceType.Pawn
@@ -109,7 +100,7 @@ test "a new search drops killers and halves history, a new game drops everything
     assert o.captures[capture_slot(c, taken.at(0))] == 0
 }
 
-priv fn rate_plain(o: Ordering, b: board.Board, m: Move) -> i32 { rating_of(o, b, m, 0, MOVE_NONE, MOVE_NONE) }
+priv fn rate_plain(o: Ordering, b: board.Board, m: Move) -> i32 { rating_of(o, b, m, [MOVE_NONE; 2], MOVE_NONE, MOVE_NONE) }
 
 test "captures learn from cutoffs, and a bad record can outweigh a better attacker" {
     // The pawn and the queen can both take the rook.
@@ -119,14 +110,13 @@ test "captures learn from cutoffs, and a bad record can outweigh a better attack
     let queen = movegen.parse_uci(b, "d2d5")?
     assert rate_plain(o, b, pawn) > rate_plain(o, b, queen)
     let tried = list(b, ["e4d5", "d2d5", "e1f1"])?
-    for _ in 0..20 { o.learn(b, tried, 1, 0, 10, MOVE_NONE) }
+    for _ in 0..20 { o.learn(b, tried, 1, 10, MOVE_NONE) }
     assert o.captures[capture_slot(b, pawn)] < 0 && o.captures[capture_slot(b, queen)] > 0
     assert rate_plain(o, b, pawn) < rate_plain(o, b, queen) && is_unproven(rate_plain(o, b, pawn))
-    // A capture that cuts off is no killer. A quiet move that does still counts against captures.
-    assert o.killers[0].is_none()
+    // A quiet move that cuts off still counts against captures.
     let before = rate_plain(o, b, queen)
-    o.learn(b, tried, 2, 0, 10, MOVE_NONE)
-    assert rate_plain(o, b, queen) < before && o.killers[0] == tried.at(2)
+    o.learn(b, tried, 2, 10, MOVE_NONE)
+    assert rate_plain(o, b, queen) < before
     o.clear()
     assert o.captures[capture_slot(b, pawn)] == 0
 }
