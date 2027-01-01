@@ -189,6 +189,8 @@ python scripts/match.py new.exe old.exe --tc 8+0.08          # needs an idle one
 - **Between moves of a game:** each `go` clears the killers, halves the history scores and keeps the countermoves and the hash table. `ucinewgame` clears them all, so the same game gives the same moves again.
 - **End of input with a limited search:** the search finishes first, so commands can be piped in from a file.
 
+**Looking at real games:** `python scripts/analyze_pgn.py games.pgn` searches every position of every game and prints each side's average loss, the inaccuracies, mistakes and blunders, and what the engine would have played. It is also a UCI test on real input. A move is flagged by how far it lowers the expected score, not by centipawns, since half a pawn matters less when a rook ahead. The curve from centipawns to expected score is a plain Elo one until the engine has its own (BC-103). CI runs `scripts/analyze_pgn_test.py` on awkward PGN and random games.
+
 ### 4.8 Bench Signature
 
 `bloodchess bench [depth]`, also a UCI command, searches the 24 positions in `src/bench.blood` to a fixed depth (5 by default) and prints the total number of nodes. The count is the same on every run and machine, so it identifies how the search and evaluation behave:

@@ -38,6 +38,12 @@ powershell -ExecutionPolicy Bypass -File scripts/verify.ps1
 
 If linking fails with `could not open 'msvcrt.lib'`, see [Windows setup notes](docs/writeup.md#51-windows-setup-notes).
 
+To find the bad moves in your own games (needs Python):
+
+```powershell
+python scripts/analyze_pgn.py games.pgn
+```
+
 ## License
 
 MIT — see [`LICENSE`](LICENSE).
