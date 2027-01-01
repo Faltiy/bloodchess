@@ -99,6 +99,7 @@ flowchart LR
 | `src/uci.blood` | UCI commands, options, output and time per move | `needs { std.sys.Stdio, std.sys.Clock, std.sys.Fs }` |
 | `src/link.blood` | Reads stdin on a second task, so commands are heard during a search | `scope` / `fork`, `std.sync.Channel` |
 | `src/main.blood` | Entry point. `provide { std.sys.Host }` is allowed only in roots (`main` and tests) and is lazy | `pub fn main() -> u8` |
+| `src/tactics.blood` | The `tactics` command: counts the test positions that any UCI engine solves (section 4.13) | `needs { std.sys.Stdio, std.sys.Process, std.sys.Fs }`; starts the engine as a child process |
 | `scripts/build_fast.blood` | Builds the fastest engine, with profile-guided optimization | A `std`-only script |
 | `scripts/build_stats.blood` | Builds an engine that prints search statistics after `bench` | A `std`-only script |
 | `scripts/check_repo.blood` | Fails on new code that is not Blood and on missing license headers | A `std`-only script; reads the file list from stdin |
@@ -320,15 +321,6 @@ It needs an idle machine and prints two numbers:
 
 Run it after each large change and log both in section 7.2. The lost games are saved as `position` commands that any UCI engine can load.
 
-### 4.12 Design Notes
-
-Ideas worked out on paper before any code:
-
-- [learning-file.md](learning-file.md): remembering positions from one game to the next, off by default (#114)
-- [dag-search.md](dag-search.md): sharing positions in an MCTS mode, with the 50-move rule and repetitions (#105)
-
----
-
 ### 4.12 Where the Evaluation Is Most Wrong
 
 A match says whether a change helps, not what the evaluation misunderstands. This compares the evaluation of quiet positions with our own, much deeper search (BC-162):
@@ -347,6 +339,28 @@ Searches stop at 50,000 nodes (`--nodes`) and start with an empty table, so the 
 - **Jumps** compare how far the evaluation and the search move across a capture and a recapture of equal worth. Output buckets (BC-154) must not make these worse.
 
 Use it to choose the next term. A smaller error is a hint, not a reason to accept a change: the search uses the same evaluation at its leaves, so both can be wrong together. Compare two engines only on the same file. Log the result in section 7.3.
+
+### 4.13 Tactical Suite
+
+```powershell
+./bloodchess.exe tactics ./bloodchess.exe suites/lichess.epd
+./bloodchess.exe tactics ./bloodchess.exe WAC.epd --movetime 1000
+```
+
+Counts the positions of an EPD file in which the engine plays a best move, and lists the others. The default is 100,000 nodes per move, which gives the same score on every run and machine; `--nodes`, `--depth` and `--movetime` change that. Each position is a new game. It runs any UCI engine, so old versions can be compared with new ones.
+
+- **`suites/lichess.epd`** has 300 hard puzzles from Lichess, which are free to use (CC0). Only the first move of the solution counts.
+- **"Win at Chess" (WAC) is not in the repository.** The positions come from a book by Fred Reinfeld, and we found no license for the usual file. For the Strategic Test Suite we found no terms from its authors, only an MIT license on someone else's copy. Anyone who has such a file can run it.
+- **A better score does not prove a stronger engine.** Use the suite to notice lost tactics, and a match (section 4.6) to accept a change.
+
+Log the score after a large change in section 7.4.
+
+### 4.14 Design Notes
+
+Ideas worked out on paper before any code:
+
+- [learning-file.md](learning-file.md): remembering positions from one game to the next, off by default (#114)
+- [dag-search.md](dag-search.md): sharing positions in an MCTS mode, with the 50-move rule and repetitions (#105)
 
 ---
 
@@ -573,3 +587,11 @@ The margins of the three worst groups overlap with each other and with several o
 | Knights and bishops | 216 | 24.1 | 25.9 | 37.6 ± 5.3 | 10.1 |
 | Rooks | 72 | 22.7 | 22.5 | 36.1 ± 11.8, too few to judge | 14.0 |
 | Queens | 56 | 29.6 | 42.6 | 55.8 ± 16.5, too few to judge | 18.5 |
+
+### 7.4 Tactical Log
+
+Solved positions with 100,000 nodes each (section 4.13).
+
+| Date | Commit | `suites/lichess.epd` | WAC | Notes |
+|---|---|---|---|---|
+| 2026-12-31 | `4f961a2` | 264 of 300 | 252 of 300 | The baseline. WAC is `tests/wacnew.epd` of Arasan, with corrected solutions, SHA-256 `9bfb7b42...` |

@@ -28,13 +28,14 @@ priv const OLD_CODE: [str; 12] = [
 ]
 
 /// Files that are not code, except for the few lines of shell in the workflow.
-priv const NOT_CODE: [str; 10] = [
+priv const NOT_CODE: [str; 11] = [
     ".claude/settings.json",
     ".github/workflows/verify.yml",
     ".gitignore",
     "LICENSE",
     "bench.txt",
     "blood-lint.json",
+    "suites/lichess.epd",
     "trainer/Cargo.lock",
     "trainer/Cargo.toml",
     "trainer/rust-toolchain.toml",
