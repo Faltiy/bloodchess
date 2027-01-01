@@ -191,6 +191,8 @@ python scripts/match.py new.exe old.exe --tc 8+0.08          # needs an idle one
 - **Clocks:** each side reads only its own time and increment. `movestogo 0` means the same as leaving it out. A search stops with at least a fifth of the remaining time, plus `Move Overhead`, still on the clock, even on the last move before new time is added. The increment is never spent before it arrives.
 - **End of input with a limited search:** the search finishes first, so commands can be piped in from a file.
 
+**Looking at real games:** `python scripts/analyze_pgn.py games.pgn` searches every position of every game and prints each side's average loss, the inaccuracies, mistakes and blunders, and what the engine would have played. It is also a UCI test on real input. A move is flagged by how far it lowers the expected score, not by centipawns, since half a pawn matters less when a rook ahead. The curve from centipawns to expected score is a plain Elo one until the engine has its own (BC-103). CI runs `scripts/analyze_pgn_test.py` on awkward PGN and random games.
+
 ### 4.8 Bench Signature
 
 `bloodchess bench [depth]`, also a UCI command, searches the 24 positions in `src/bench.blood` to a fixed depth (5 by default) and prints the total number of nodes. The count is the same on every run and machine, so it identifies how the search and evaluation behave:

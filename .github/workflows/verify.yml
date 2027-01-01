@@ -58,3 +58,5 @@ jobs:
         run: python3 scripts/shutdown_test.py ./bloodchess
       - name: UCI fuzz test
         run: python3 scripts/uci_fuzz.py ./bloodchess --scenarios 300 --timeout 5
+      - name: PGN analysis test
+        run: python3 scripts/analyze_pgn_test.py ./bloodchess
