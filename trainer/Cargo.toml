@@ -1,0 +1,12 @@
+[package]
+name = "trainer"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "Trains bloodchess's neural nets with bullet. Not part of the engine."
+
+# Keep this commit, `bullet-utils` in docs/training.md and Cargo.lock the same.
+[dependencies]
+bullet_lib = { git = "https://github.com/jw1912/bullet", rev = "43e36092f8d659da15de82e9c7c2267bda48afdb", features = ["cuda"] }
+
+[workspace]
