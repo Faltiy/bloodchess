@@ -978,7 +978,7 @@ Blood promises no backward compatibility before 1.0, and new versions can come o
    blood rewrite --to X.Y.Z --from 0.0.28 --apply    # makes them
    ```
    If it stops at a bridge release, upgrade to that one first.
-7. Change the version everywhere: `git grep -n "0\.0\.27"` lists the places. The ones that decide something are `$bloodVersion` in `scripts/verify.ps1`, `BLOOD` in `scripts/build_release.blood`, and `BLOOD_VERSION` with `BLOOD_SHA256` in `.github/workflows/verify.yml`. The digest is the `linux-x86_64` line of the release's `SHA256SUMS.txt`. Leave notes about what was measured on an old version, unless you measure again. `docs/issues.md` is history.
+7. Change the version everywhere: `git grep -n "0\.0\.27"` lists the places. The ones that decide something are `$bloodVersion` in `scripts/verify.ps1`, `BLOOD` in `scripts/build_release.blood`, and `BLOOD_VERSION` with both checksums in `.github/workflows/verify.yml`. They are the `linux-x86_64` and `windows-x86_64` lines of the release's `SHA256SUMS.txt`. Leave notes about what was measured on an old version, unless you measure again. `docs/issues.md` is history.
 
 **Before merging**
 
