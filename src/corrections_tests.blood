@@ -68,8 +68,28 @@ test "corrections never pass their limit, and a new game forgets them" {
     for (off, want) in [(30_000i32, most), (-30_000, -most), (2_147_483_647, most), (-2_147_483_648, -most)] {
         for _ in 0..200 { c.learn(Color.White, k, off, 127, params.DEFAULT) }
         assert c.at(Color.White, k, params.DEFAULT) == want
-        for e in c.entries { assert e.to_i32() <= MAX_ENTRY && e.to_i32() >= -MAX_ENTRY }
+        for i in 0..c.entries.len() { assert load(c, i) <= MAX_ENTRY && load(c, i) >= -MAX_ENTRY }
     }
     c.clear()
     assert c.at(Color.White, k, params.DEFAULT) == 0
+}
+
+test "two threads may learn into one table at once" {
+    let k = Keys.of(board.Board.startpos())
+    let c = Corrections.new()
+    provide { std.tasks.PoolTasks } {
+        scope {
+            let up = fork { for _ in 0..20_000 { c.learn(Color.White, k, 30_000, 127, params.DEFAULT) } }
+            let down = fork { for _ in 0..20_000 { c.learn(Color.White, k, -30_000, 127, params.DEFAULT) } }
+            up.join_ok()
+            down.join_ok()
+        }
+    }
+    // Steps may get lost, but no entry leaves its limits, and nothing else is touched.
+    let touched: u64 = 0
+    for i in 0..c.entries.len() {
+        assert load(c, i) <= MAX_ENTRY && load(c, i) >= -MAX_ENTRY
+        if load(c, i) != 0 { touched += 1 }
+    }
+    assert touched <= KINDS && c.at(Color.Black, k, params.DEFAULT) == 0
 }
