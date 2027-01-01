@@ -475,7 +475,7 @@ test "a score outside the window is reported as a bound, and then exactly" {
     // Mostly from self-play. A change to the search may move the jump to another depth; then pick others.
     for (fen, kind) in [
         ("1r3rk1/p1qpn2p/2pb1p1P/n5p1/P2NPPQ1/2PB2PR/2P5/R1B1K3 b Q - 1 19", "upper"),
-        ("r1b1k2r/ppppnppp/2n2q2/2b5/3NP3/2P1B3/PP3PPP/RN1QKB1R w KQkq - 1 7", "upper"),
+        ("4rrk1/ppp1qppp/8/1N1p1p2/1nPPn3/3QPN2/PP3PPP/3R1RK1 w - - 1 14", "upper"),
         ("rnb1kbnr/1p3ppp/8/q2p4/pp6/3P4/P1PNPPPP/R2QKBNR b KQkq - 1 10", "lower"),
         ("7r/1p2k3/1bp1p2p/p2pP1p1/P2P4/1P1Q2P1/5B1P/6K1 w - - 1 28", "lower"),
     ] {
@@ -1130,6 +1130,24 @@ test "a net leaves the mating of a bare king to the classical evaluation" {
             assert eval.bare_king_score(b).is_some() == (sign != 0) && !score.is_mate(want)
             assert s.net_score(b) == .Some(want)
             // What the search uses, asked for the first time and again.
+            s.tracker.start(b)
+            for _ in 0..2 { assert net_evaluate(mut s, b, 0) == eval.adjust(want) }
+        }
+    }
+}
+
+test "blocked positions count less with a net too" {
+    provide { std.sys.Clock.Fixed, Control.Quiet } {
+        let net = nnue.test_net()
+        let s = Searcher.new(1)
+        s.use_net(.Some(nnue.test_net()))
+        for (fen, share) in [
+            ("4k3/8/1p1p1p1p/pPpPpPpP/P1P1P1P1/8/8/R3K3 w - - 0 1", params.DEFAULT.eval.blocked_share),
+            ("4k3/8/1p1p1p1p/1PpPpPpP/2P1P1P1/8/8/R3K3 w - - 0 1", 1),
+        ] {
+            let b = board.Board.from_fen(fen)?
+            let want = net.evaluate(b) / share
+            assert s.net_score(b) == .Some(want)
             s.tracker.start(b)
             for _ in 0..2 { assert net_evaluate(mut s, b, 0) == eval.adjust(want) }
         }

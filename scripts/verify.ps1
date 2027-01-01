@@ -15,7 +15,7 @@
 param([switch]$Slow)
 
 $ErrorActionPreference = 'Stop'
-$bloodVersion = '0.0.27'
+$bloodVersion = '0.0.28'
 $root = Split-Path -Parent $PSScriptRoot
 
 function Find-VCTools {
