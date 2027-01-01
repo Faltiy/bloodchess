@@ -122,6 +122,8 @@ pub struct Searcher {
     // One entry per ply.
     /// The move being searched.
     priv played: Vec<Move>
+    /// The piece and target square of that move. See `ordering.arrival`.
+    priv arrivals: Vec<u64>
     priv moves: Vec<MoveList>
     priv scores: Vec<MoveScores>
     /// Row `ply` is the best line from there, `pv_len[ply]` moves long.
@@ -160,6 +162,7 @@ pub fn Searcher.new(hash_mb: u64) -> Searcher {
         cutoffs: 0
         first_cutoffs: 0
         played: Vec.filled(score.MAX_PLY, MOVE_NONE)
+        arrivals: Vec.filled(score.MAX_PLY, ordering.NOTHING_BEFORE.one)
         moves
         scores
         pv: Vec.filled(score.MAX_PLY * score.MAX_PLY, MOVE_NONE)
@@ -325,6 +328,7 @@ priv fn Searcher.elapsed_ms(s: Searcher) -> u64 needs { std.sys.Clock } {
 /// Plays `m` from `ply`. To undo it, `Board.unmake_move` is enough.
 priv fn Searcher.make(mut s: Searcher, mut b: board.Board, ply: u64, m: Move) {
     s.played[ply] = m
+    s.arrivals[ply] = ordering.arrival(b, m)
     if s.tracker.is_on() { s.tracker.moving(b, m, ply + 1) }
     b.make_move(m)
 }
@@ -500,7 +504,7 @@ needs { std.sys.Clock, Control } {
                 if low >= beta {
                     s.cutoffs += 1
                     if first { s.first_cutoffs += 1 }
-                    s.ordering.learn(b, s.moves[ply], i, ply, depth, s.last_move(ply))
+                    s.ordering.learn(b, s.moves[ply], i, ply, depth, s.last_move(ply), s.before(ply))
                     break
                 }
             }
@@ -586,7 +590,7 @@ priv fn reduction(depth: u64, tried: u64, rating: i32, is_pv: bool) -> u64 {
     let less = REDUCTIONS[std.num.min(depth, 63)][std.num.min(tried, 63)].to_i32()
     if is_pv { less -= 1 }
     // Killers and countermoves have refuted something similar. For the rest, history decides.
-    less -= if ordering.is_refutation(rating) { 1 } else { rating / 8_192 }
+    less -= if ordering.is_refutation(rating) { 1 } else { rating / 16_384 }
     std.num.clamp(less, 0, depth.to_i32() - 2).to_u64()
 }
 
@@ -631,6 +635,7 @@ needs { std.sys.Clock, Control } {
     let extra = std.num.min((static_eval - beta) / 200, 3).to_u64()
     let left = depth.saturating_sub(3 + depth / 4 + extra)
     s.played[ply] = MOVE_NONE
+    s.arrivals[ply] = ordering.NOTHING_BEFORE.one
     if s.tracker.is_on() { s.tracker.passing(ply + 1) }
     b.make_null_move()
     // Neither side is in check: this one may not pass in check, and the other has just moved.
@@ -757,7 +762,16 @@ priv fn Searcher.extend_line(mut s: Searcher, ply: u64, m: Move) {
 /// Gives every move of this ply a score to be tried by, `hint` first if it is among them.
 priv fn Searcher.rate_moves(mut s: Searcher, b: board.Board, ply: u64, hint: Move) {
     let counter = s.ordering.counter(b, s.last_move(ply))
-    s.ordering.rate_all(b, s.moves[ply], ply, hint, counter, mut s.scores[ply])
+    s.ordering.rate_all(b, s.moves[ply], ply, hint, counter, mut s.scores[ply], s.before(ply))
+}
+
+/// What continuation history looks at: the moves one and two plies before this one.
+priv fn Searcher.before(s: Searcher, ply: u64) -> ordering.Before {
+    let none = ordering.NOTHING_BEFORE
+    ordering.Before {
+        one: if ply >= 1 { s.arrivals[ply - 1] } else { none.one }
+        two: if ply >= 2 { s.arrivals[ply - 2] } else { none.two }
+    }
 }
 
 /// The move that led to this ply, or `MOVE_NONE` at the root.

@@ -130,3 +130,34 @@ test "captures learn from cutoffs, and a bad record can outweigh a better attack
     o.clear()
     assert o.captures[capture_slot(b, pawn)] == 0
 }
+
+test "quiet moves learn from the two moves before them, and only a new game forgets that" {
+    let b = board.Board.startpos()
+    let o = Ordering.new()
+    let l = list(b, ["e2e4", "d2d4"])?
+    let before = Before { one: 700, two: 30 }
+    o.learn(b, l, 1, 0, 3, MOVE_NONE, before)
+    let (bad, good) = (arrival(b, l.at(0)), arrival(b, l.at(1)))
+    assert o.replies[700 * ARRIVALS + good] == 144 && o.replies[700 * ARRIVALS + bad] == -144
+    assert o.follow_ups[30 * ARRIVALS + good] == 144 && o.follow_ups[30 * ARRIVALS + bad] == -144
+    // On another ply, so that the move is no killer. All three histories count, or only one.
+    let moves = MoveList.new()
+    moves.push(l.at(1))
+    let out = MoveScores.new()
+    o.rate_all(b, moves, 5, MOVE_NONE, MOVE_NONE, mut out, before)
+    assert out.at(0) == 3 * 144
+    o.rate_all(b, moves, 5, MOVE_NONE, MOVE_NONE, mut out)
+    assert out.at(0) == 144
+    // What came before nothing is not learned.
+    o.learn(b, l, 1, 0, 3, MOVE_NONE)
+    assert o.replies[ARRIVALS * ARRIVALS + good] == 0 && o.follow_ups[ARRIVALS * ARRIVALS + good] == 0
+    o.new_search()
+    assert o.replies[700 * ARRIVALS + good] == 144 && o.follow_ups[30 * ARRIVALS + good] == 144
+    for _ in 0..2_000 { o.learn(b, l, 1, 0, 127, MOVE_NONE, before) }
+    assert o.replies[700 * ARRIVALS + good].to_i32() <= MAX_HISTORY && o.replies[700 * ARRIVALS + bad].to_i32() >= -MAX_HISTORY
+    // Three full histories still stay within their group.
+    assert 3 * MAX_HISTORY < COUNTER
+    assert demoted(TACTICAL + ROOM + EXCHANGE * 32 * PieceType.Queen.index().to_i32() + MAX_HISTORY) < -3 * MAX_HISTORY
+    o.clear()
+    assert o.replies[700 * ARRIVALS + good] == 0 && o.follow_ups[30 * ARRIVALS + good] == 0
+}
