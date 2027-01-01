@@ -1,0 +1,148 @@
+namespace polyglot
+
+priv const START: str = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1"
+
+/// Appends one entry. `text` is the move as the book has it, so castling is `e1h1`.
+priv fn add(mut out: std.bytes.Bytes, key: u64, text: str, weight: u16) needs { std.test.Asserts } {
+    let from = Square.from_str(text[0..2]).unwrap_or(NO_SQUARE)
+    let to = Square.from_str(text[2..4]).unwrap_or(NO_SQUARE)
+    assert !from.is_none() && !to.is_none()
+    let promotion: u64 = if text.len() == 4 { 0 } else {
+        match text.byte(4) {
+            'n' => 1
+            'b' => 2
+            'r' => 3
+            _ => 4
+        }
+    }
+    out.push_u64_be(key)
+    out.push_u16_be((to.index() | from.index() << 6 | promotion << 12).to_u16())
+    out.push_u16_be(weight)
+    out.push_u32_be(0)
+}
+
+/// What a book with only `text` plays in `fen`.
+priv fn only_move(fen: str, text: str) -> str
+needs { std.test.Asserts } fails { board.FenError, BookError } {
+    let b = board.Board.from_fen(fen)?
+    let data = std.bytes.Bytes.new()
+    add(mut data, hash(b), text, 1)
+    match Book.parse(move data)?.pick(b, 0) {
+        .Some(m) => m.to_uci()
+        .None => "none"
+    }
+}
+
+test "the keys published with the format" {
+    for (fen, key) in [
+        (START, 0x463b_9618_1691_fc9cu64),
+        ("rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq e3 0 1", 0x823c_9b50_fd11_4196),
+        ("rnbqkbnr/ppp1pppp/8/3p4/4P3/8/PPPP1PPP/RNBQKBNR w KQkq d6 0 2", 0x0756_b944_61c5_0fb0),
+        ("rnbqkbnr/ppp1pppp/8/3pP3/8/8/PPPP1PPP/RNBQKBNR b KQkq - 0 2", 0x662f_afb9_65db_29d4),
+        ("rnbqkbnr/ppp1p1pp/8/3pPp2/8/8/PPPP1PPP/RNBQKBNR w KQkq f6 0 3", 0x22a4_8b5a_8e47_ff78),
+        ("rnbqkbnr/ppp1p1pp/8/3pPp2/8/8/PPPPKPPP/RNBQ1BNR b kq - 0 3", 0x652a_607c_a3f2_42c1),
+        ("rnbq1bnr/ppp1pkpp/8/3pPp2/8/8/PPPPKPPP/RNBQ1BNR w - - 0 4", 0x00fd_d303_c946_bdd9),
+        ("rnbqkbnr/p1pppppp/8/8/PpP4P/8/1P1PPPP1/RNBQKBNR b KQkq c3 0 3", 0x3c81_23ea_7b06_7637),
+        ("rnbqkbnr/p1pppppp/8/8/P6P/R1p5/1P1PPPP1/1NBQKBNR b Kkq - 0 4", 0x5c3f_9b82_9b27_9560),
+    ] {
+        assert hash(board.Board.from_fen(fen)?) == key
+    }
+}
+
+test "a pinned pawn beside a double push counts in the key" {
+    // The pawn on e5 is pinned to its king by the rook on e8.
+    let with = board.Board.from_fen("k3r3/8/8/3pP3/8/8/8/4K3 w - d6 0 1")?
+    let without = board.Board.from_fen("k3r3/8/8/3pP3/8/8/8/4K3 w - - 0 1")?
+    assert !with.ep_capturable()
+    assert hash(with) == hash(without) ^ KEYS[EN_PASSANT_AT + 3]
+}
+
+test "castling, promotion and en passant moves" {
+    let rooks = "r3k2r/8/8/8/8/8/8/R3K2R"
+    for (fen, text, want) in [
+        ("$rooks w KQkq - 0 1", "e1h1", "e1g1"), ("$rooks w KQkq - 0 1", "e1a1", "e1c1"),
+        ("$rooks b KQkq - 0 1", "e8h8", "e8g8"), ("$rooks b KQkq - 0 1", "e8a8", "e8c8"),
+        ("$rooks w KQkq - 0 1", "e1g1", "e1g1"), ("$rooks w - - 0 1", "e1h1", "none"),
+        // Not every e1h1 is castling.
+        ("k7/8/8/8/8/8/2K5/4R3 w - - 0 1", "e1h1", "e1h1"),
+        ("8/P6k/8/8/8/8/8/K7 w - - 0 1", "a7a8q", "a7a8q"), ("8/P6k/8/8/8/8/8/K7 w - - 0 1", "a7a8n", "a7a8n"),
+        ("8/P6k/8/8/8/8/8/K7 w - - 0 1", "a7a8", "none"),
+        ("rnbqkbnr/ppp1p1pp/8/3pPp2/8/8/PPPP1PPP/RNBQKBNR w KQkq f6 0 3", "e5f6", "e5f6"),
+        (START, "e2e5", "none"), (START, "a1a1", "none"), (START, "e7e5", "none"),
+    ] {
+        assert only_move(fen, text)? == want
+    }
+}
+
+test "moves come up in proportion to their weights" {
+    let b = board.Board.startpos()
+    let key = hash(b)
+    let data = std.bytes.Bytes.new()
+    add(mut data, 0, "a2a3", 9)
+    add(mut data, key - 1, "b2b3", 9)
+    add(mut data, key, "e2e4", 3)
+    add(mut data, key, "e2e5", 60_000)
+    add(mut data, key, "g1f3", 0)
+    add(mut data, key, "d2d4", 1)
+    add(mut data, key + 1, "c2c4", 9)
+    add(mut data, 0xFFFF_FFFF_FFFF_FFFF, "h2h3", 9)
+    let book = Book.parse(move data)?
+    assert book.len() == 8
+    let e4: u64 = 0
+    let d4: u64 = 0
+    for i in 0..400 {
+        // Evenly spread over all 64-bit numbers.
+        let m = book.pick(b, i * (0xFFFF_FFFF_FFFF_FFFF / 400)) ?? MOVE_NONE
+        match m.to_uci() {
+            "e2e4" => { e4 += 1 }
+            "d2d4" => { d4 += 1 }
+            _ => assert false
+        }
+    }
+    assert e4 + d4 == 400 && e4 >= 299 && e4 <= 301
+    assert book.pick(b, 0xFFFF_FFFF_FFFF_FFFF).is_some()
+}
+
+test "every key in a book is found, and no other" (seed: u64, mut t: std.Tape) {
+    let _ = seed
+    let data = std.bytes.Bytes.new()
+    let keys: Vec<u64> = []
+    let key: u64 = 0
+    for _ in 0..t.pick(40) + 1 {
+        key += t.pick(3)
+        keys.push(key)
+        add(mut data, key, "e2e4", 1)
+    }
+    let book = Book.parse(move data)?
+    for wanted in 0..key + 2 {
+        let want: u64 = 0
+        while want < keys.len() && keys[want] < wanted { want += 1 }
+        assert first_at_least(book, wanted) == want
+    }
+}
+
+test "files that are not books" {
+    provide { std.sys.MemFs } {
+        let good = std.bytes.Bytes.new()
+        add(mut good, 5, "e2e4", 1)
+        add(mut good, 5, "d2d4", 1)
+        let unsorted = std.bytes.Bytes.new()
+        add(mut unsorted, 5, "e2e4", 1)
+        add(mut unsorted, 4, "d2d4", 1)
+        std.sys.Fs.write("good.bin", good.view_of().to_vec())?
+        std.sys.Fs.write("cut.bin", good.view_range(0, 31).to_vec())?
+        std.sys.Fs.write("unsorted.bin", unsorted.view_of().to_vec())?
+        std.sys.Fs.write("empty.bin", [])?
+        std.sys.Fs.make_dir_all("folder")?
+        assert load("good.bin") is .Ok(_)
+        for (path, said) in [
+            ("cut.bin", "31 bytes"), ("unsorted.bin", "entry 1 "), ("empty.bin", "empty"), ("folder", "folder"),
+            ("missing.bin", "cannot be read"),
+        ] {
+            match load(path) {
+                .Ok(_) => assert false
+                .Err(why) => assert why.contains(said)
+            }
+        }
+    }
+}

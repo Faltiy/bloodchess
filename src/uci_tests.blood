@@ -328,8 +328,11 @@ test "the path of EvalFile is taken as it was written" {
         ("setoption name Hash value 1", .None),
         ("setoption", .None),
     ] {
-        assert eval_file(line, split_words(line)) == want
+        assert file_option(line, split_words(line), "evalfile") == want
     }
+    let line = "setoption name BookFile value D:\\My Books\\a.bin"
+    assert file_option(line, split_words(line), "bookfile") == .Some("D:\\My Books\\a.bin")
+    assert file_option(line, split_words(line), "evalfile") == .None
 }
 
 test "EvalFile loads a good net and drops it for anything else" {
