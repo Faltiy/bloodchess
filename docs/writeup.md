@@ -105,7 +105,7 @@ Commit `7dac46b` of `main`. The project is still changing, and this is not a rel
 | `src/movegen.blood` | Pseudo-legal & legal move generation, also in two halves (captures and queen promotions, and the rest), tests for remembered moves, UCI move parsing, `perft` | Fixed stack buffers (zero heap alloc) |
 | `src/rules.blood` | Mate, stalemate and the draw rules | Exhaustive `match` |
 | `src/score.blood` | Score limits, mate distances, UCI score text | Overflow checks stay on |
-| `src/tt.blood` | Transposition table: 16-byte entries, one per slot, any size from 1 to 1024 MB | `std.u64.mul_hi` indexing (no `%`) |
+| `src/tt.blood` | Transposition table: 16 bytes per slot, one result in each, any size from 1 to 1024 MB. Threads can share it without locks (section 4.29) | `std.u64.mul_hi` indexing (no `%`), `std.sync.Atomic<u64>` |
 | `src/eval.blood` | Material, piece-square bonuses, mobility, passed and isolated pawns, rook files and king distance to passed pawns, tapered from middlegame to endgame, and the drive against a bare king | Pure `Copy` arithmetic |
 | `src/evals.blood` | A small table of evaluations of recent positions, classical or by a net | Tested to match `evaluate`, and a net search without it, exactly |
 | `src/eval_trace.blood` | The `eval` command: every evaluation term as a table, for both sides | Never called by the search; tested to match `evaluate` exactly |
@@ -116,6 +116,7 @@ Commit `7dac46b` of `main`. The project is still changing, and this is not a rel
 | `src/ordering.blood` | Which moves to try first: MVV-LVA with capture history, killers, countermoves, history, losing captures | Scores bounded by construction, so no overflow |
 | `src/picker.blood` | Hands out moves best first, in stages: hinted move, good captures, killers and countermove, the rest. Quiet moves are generated only if the earlier ones fail | Tested to hand out every legal move exactly once |
 | `src/params.blood` | Every number of the search, move ordering, clock and evaluation terms that can be tuned (section 4.19) | One `Copy` struct, constant in normal builds |
+| `src/spsa.blood` | The `spsa` command: tunes those numbers by playing games (section 4.21) | Pure steps, so the tests need no games |
 | `src/stack.blood` | What the search remembers about each ply: move, killers, static value, check, counters | Empty frames on both sides, so looking back from the root needs no test and no bounds check |
 | `src/checks.blood` | Which quiet moves give check, told without making them | Tested against making every move |
 | `src/search.blood` | Iterative deepening, principal variation search with pruning and reductions, quiescence search | `needs { std.sys.Clock, Control }`, so tests can fake time and `stop` |
@@ -375,6 +376,12 @@ It needs an idle machine and prints two numbers:
 - **Rating:** from timed games against Stockfish held to its own `UCI_Elo` levels, and against any engine given with `--rated ELO:PATH`. All games are fitted together. Stockfish's developers set the levels on the CCRL scale, but with a clock of 120+1, and a weakened engine does not play like a naturally weaker one. So treat the rating as an estimate, and compare only numbers made with the same options and the same Stockfish.
 - **Handicap:** the nodes per move with which full-strength Stockfish scores 50% against our fixed 100,000. This is the progress measure: the closer to ours, the better. It does not depend on the machine, and it does not notice speed.
 
+**Engines with a known rating:** Ubuntu packages `fruit`, `toga2` and `glaurung`, which speak UCI and have CCRL ratings. Its `crafty` does not speak UCI. The script turns off their books and gives them one thread, so use ratings for one CPU. CCRL plays with a much longer clock, so this rating is an estimate too:
+
+```bash
+blood run --release scripts/rating.blood -- ./bloodchess --levels 0 --rated 2695:/usr/games/fruit --rated 2846:/usr/games/toga2 --rated 2779:/usr/games/glaurung --stockfish /usr/games/stockfish --seed 211
+```
+
 Run it after each large change and log both in section 7.2. The lost games are saved as `position` commands that any UCI engine can load.
 
 ### 4.12 Where the Evaluation Is Most Wrong
@@ -455,8 +462,8 @@ Sizes and alignments in bytes, from `std.mem.size_of` and `align_of` on x86-64 L
 | `MoveScores` | 1,024 | 4 | 256 scores |
 | `stack.Frame` | 24 | 8 | One ply |
 | `stack.SearchStack` | 3,264 | 8 | 136 frames, inside `Searcher` |
-| `tt.Entry` | 16 | 8 | No `TTCluster`: a position has one slot, and four slots fill a line |
-| `tt.Table` | 32 | 8 | The entries are on the heap |
+| A slot of `tt.Table` | 16 | 8 | Two `Atomic<u64>` (section 4.29). No `TTCluster`: a position has one slot, and four slots fill a line |
+| `tt.Table` | 32 | 8 | The slots are on the heap |
 | `ordering.Ordering` | 552 | 8 | 476 of it is a copy of `TuneParams`, which only a tuning build reads. Heap tables: counters 1,536, history 32,768, captures 18,432 |
 | `search.Searcher` | 4,944 | 8 | One per search, with two copies of `TuneParams` |
 
@@ -555,6 +562,23 @@ blood run scripts/build_tune.blood -- tune.exe
 - **Memory:** 42 MiB with the default 16 MB hash table, after `bench` and a search of one second (Node.js 22).
 - **JavaScript:** browsers can only start WebAssembly from it, so `web/board.html` is the one page that `scripts/check_repo.blood` allows.
 - **Tested** in Edge 159 on Windows 11, without a window, opened from disk with the network off: whole games of the engine against itself, and of random legal moves by mouse against the engine. They ended in mate or, once, by repetition. Stockfish 19 agreed with every move and every ending. Castling, en passant, promotion, "Move now" and "Take back" were tried by mouse too. Other browsers and phones were not tested.
+
+### 4.21 SPSA Tuning
+
+`bloodchess spsa` looks for better values of the numbers in section 4.19 by playing games. In each iteration it moves every number up or down at random, plays that engine against the opposite one, and moves all numbers a little towards the winner.
+
+```
+blood run scripts/build_tune.blood -- tune.exe
+bloodchess.exe spsa tune.exe --log spsa.csv --only RfpMargin,LmrBase,LmrScale --iterations 1000 --games 32 --nodes 10000
+```
+
+- **Run it** from the top folder, with both engines built from the same source. `scripts/match.py` plays the games. On Linux add `--python python3`. Without `--only` it tunes all numbers.
+- **Settings:** an iteration plays at most 98 games, because `match.py` may end longer matches early. `--rate` (10) sets how fast it learns, `--seed` the directions and openings. Each number is first moved by its step, and by half of that after 1,000 iterations, but at least by 1.
+- **The log** is a CSV file with the score of each iteration and the values after it, so a spreadsheet can plot them. The same command goes on after a stop, and refuses a log made with other settings, ranges or defaults. It cannot tell if the engine changed.
+- **The result is only a suggestion.** At the end it prints a match of the new values against the defaults (`--new-option` of `match.py`). If that is accepted, put the values in `DEFAULT`, and follow section 4.10 as for any functional change.
+- **Tested without games** in `src/spsa_tests.blood`: with a made-up strength whose best values are known, and drawn results, 1,000 iterations of 32 games bring four numbers from 154 Elo below the best to less than 3 below, with each of ten seeds. If the numbers do not matter, they end about one step from the start. Real numbers interact and matter less, so expect to need more games.
+
+So far only a run of 6 iterations with 8 games of 1,000 nodes each was made, to test the command: it was stopped after 2 iterations and went on from its log. It says nothing about the values. So short a run learns in large jumps, here up to three steps at once, because the slow start is a tenth of the run. A real tuning run is still to be made.
 
 ### 4.22 Pondering and MultiPV
 
@@ -786,6 +810,24 @@ A look back at Blood 0.0.27 after the engine was built, as of 2027-01-01. It use
 
 **Not covered:** no other Blood version was tried (section 5.2), macOS was not tested, and no engine in another language was written to compare with.
 
+### 4.29 Several Threads
+
+Work on #64, in steps. So far only the table is ready: the search still runs on one thread.
+
+**What Blood allows.** Plain memory has one writer or many readers, and the compiler refuses anything else. `std.sync.Atomic<T>` is the way around that in safe code: `load` and `store` only borrow the value, so a `Vec<Atomic<u64>>` can be written by every thread of a `scope` or `all` at once. `Vec.zeroed_atomic_u64` makes one. There are atomics for integers and `bool`, not for structs, so a 16-byte entry cannot be read or written in one piece.
+
+**The shared table.** A slot of `src/tt.blood` is two words. The first holds the whole result: move, score, depth, age, bound, and whether the 50-move rule had a part in it. The second is the position's hash XOR the first. Both are read and written with `Relaxed` order.
+
+- **Torn entries:** a thread can read one word of one result and one word of another. Then the XOR of the two is not the hash, and the entry counts as not there. Two results for the same position are told apart too, because the second word depends on the result and not only on the position.
+- **Lost results:** two threads that store in one slot at the same time may leave a torn entry, or the less useful of the two results. That costs time, never a wrong score.
+- **Only between searches:** `new_search`, `clear` and `resize` need the table alone (`mut`), and the compiler checks that.
+
+**Tests.** One test puts mixed words into a slot by hand. Another lets two threads store in the same slot and read from it, with results whose parts all follow from one number, so a mixed one shows. With the plain hash as the second word this test fails, so torn entries do happen in it. It also passes with `blood test --tsan`.
+
+**Cost with one thread.** `bench` stays at 193,921 nodes. `bench 13` takes 3.076 billion instructions instead of 3.058 billion, 0.6% more (`perf stat`, 5 runs each, Linux). `scripts/speed.py` at depth 12 gave 1.034x by CPU cost (0.866 to 1.162) on a busy PC, which is too wide to show a difference this small.
+
+**Three entries per 32 bytes (#77).** A slot of 10 bytes has no room for a second word, but the same idea fits. Of the four words in a cluster, each of the first three holds one result with 16 bits of its key, which makes 64 bits. The fourth holds 16 more key bits for each, XORed with the other parts of their result. A result is then never mixed in itself, and one that does not fit its part of the fourth word is not used.
+
 ## 5. Development Environment & Toolchain
 
 Primary target is **native Windows 10/11 x86-64** (`x86_64-pc-windows-msvc`, experimental in Blood `0.x`):
@@ -993,6 +1035,7 @@ One row per tested change, rejected ones included. All matches use `scripts/matc
 | 2027-01-01 | Trying half as many quiet moves, from depth 2 on, and reducing late moves by one ply more where the static value is no better than on the side's last turn (BC-053, retest for BC-172) | The same build without it (`3cbc7a8`) | 10,000 nodes, 10,300 for the old build | 1,804 | 588 / 591 / 625 | -7 ± 13 | Rejected at 10,000 nodes | Seed 53. The idea of the earlier BC-053 match, but every position not in check has a static value to compare, and after a check the turn before counts. 1.028 times the CPU time per node (median of 24 alternating runs from 1.001 to 1.047). Halving at depth 1 too hid Morphy's mate in two again, which was seen before any match. |
 | 2027-01-01 | The same, moved to a newer `main`, with longer searches (BC-053, retest for BC-172) | The same build without it (`d218dcd`) | 100,000 nodes, 101,000 for the old build | 1,368 | 399 / 528 / 441 | -11 ± 14 | Rejected | Seed 1053, chosen before the first game. 1.012 times the CPU time per node (median of 24 alternating runs from 0.994 to 1.039). Longer searches did not help this idea. Only this pair of numbers was tried, the two parts were not tested alone, and the margin of reverse futility pruning was left as it is. Played before BC-125 was merged. The code is on branch `bc-053-improving`. |
 | 2027-01-01 | Driving a bare king to the edge, or to the right corner with bishop and knight, and bringing the own king closer (BC-182) | `a491b74` | 10,000 nodes each | 100 | 34 / 34 / 32 | +7 ± 9 | Accepted | Seed 182, with `--elo0 -10 --elo1 0`, a test that nothing is lost. The term only counts against a bare king. What it is for is in section 7.7. |
+| 2027-01-01 | Seeing a repetition one move early: where a draw is enough for a cutoff, a cuckoo hash table tells whether one move repeats a position, in the main and the quiescence search (BC-078) | The same build without it (`2ea3288`) | 10,000 nodes each | 19,916 | 6976 / 6187 / 6753 | +4 ± 4 | Rejected at 10,000 nodes | Seed 78, limits and seed chosen before the first game. Probably a small gain, but less than the test asks for. `bench` goes from 202,166 to 196,904. CPU time per node is the same (speed 1.001 times, 95% 0.981 to 1.023, other programs running), measured with a build that asks and ignores the answer. The detector agrees with trying every legal move in 600 random games. No longer match was played. The code is on branch `bc-078-cuckoo`. |
 
 #### Gains of the accepted changes
 
@@ -1039,6 +1082,7 @@ One row per run of `scripts/rating.blood` (section 4.11). Margins are 95%, and d
 | Date | Commit | Opponents | Clock, machine | Rated games | Rating | Stockfish nodes for 50% against our 100,000 | Notes |
 |---|---|---|---|---|---|---|---|
 | 2027-01-01 | `2f27faf` | Stockfish 17.1, `UCI_Elo` 2200, 2400, 2600 and 2800 | 2+0.02, Xeon at 2.30 GHz, cloud machine, 3 games at once | 400 | 2647 ± 79 | 1,448 (1,206 to 1,738), 69 times fewer, 200 games | Seed 1. By level, + = −: 88 / 4 / 8, 77 / 4 / 19, 63 / 10 / 27 and 16 / 13 / 71. Alone they would mean 2582, 2630, 2731 and 2585. No losses on time. No other engines with CCRL ratings were played. |
+| 2027-01-01 | `d782ae4` | Fruit 2.1 (2695), Toga II 3.0 (2846) and Glaurung 2.2 (2779), from Ubuntu 24.04 | 2+0.02, Xeon at 2.10 GHz, otherwise idle cloud machine, 3 games at once | 300 | 2922 ± 108 | 1,883 (1,465 to 2,420), 53 times fewer, 200 games, Stockfish 16 | Seed 211. By opponent, + = −: 75 / 18 / 7, 61 / 15 / 24 and 51 / 11 / 38. Alone they would mean 2983, 2981 and 2824: they disagree, so the margin is wide. No losses on time. The ratings are from CCRL 40/15, one CPU, read through a web search because the site could not be opened: two searches agree on Fruit, only one showed the other two. Not comparable with the row above: other opponents, and another Stockfish for the handicap. |
 
 ### 7.3 Evaluation Error Log
 

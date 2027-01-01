@@ -7,6 +7,12 @@
 // Each position has one slot. A stored move is only a hint for ordering: the search looks for
 // it among the moves it generated, so a wrong one, from two positions with equal hashes, can
 // never be played.
+//
+// Several threads may read and write one table at the same time, without locks. An entry is two
+// words, and each of them is always whole, but a thread can find one word of one result next to one
+// of another. So the second word is the hash combined with the first: if they do not belong
+// together, no position fits, and the entry counts as not there. Two threads that write to one slot
+// at once can lose a result, which costs time and nothing else. Section 4.29 of docs/writeup.md.
 
 namespace tt
 
@@ -22,22 +28,57 @@ pub enum Bound {
     Upper
 }
 
-/// 16 bytes, so four fit in a cache line.
+/// What is known of a position.
 @derive(Copy)
 pub struct Entry {
-    priv key: u64
     /// `MOVE_NONE` if no move stood out.
     pub best: Move
     /// Relative to this position. Read it with `Entry.score_at`.
     priv score: i16
     pub depth: u8
     pub bound: Bound
-    priv age: u8
     /// Whether a draw by the 50-move rule had a part in the score.
     pub clocked: bool
 }
 
-priv const EMPTY: Entry = Entry { key: 0, best: MOVE_NONE, score: 0, depth: 0, bound: Bound.None, age: 0, clocked: false }
+// The first word of a slot, from the lowest bit: 16 for the move, 16 for the score, 8 for the depth,
+// 8 for the age, 2 for the bound, 1 for `Entry.clocked`. All zero means that the slot is empty.
+
+/// Added to a score, so that no stored one is negative.
+priv const SCORE_SHIFT: i32 = 32_768
+
+priv fn pack(e: Entry, age: u8) -> u64 {
+    let bound: u64 = match e.bound {
+        .None => 0
+        .Exact => 1
+        .Lower => 2
+        .Upper => 3
+    }
+    let clocked: u64 = if e.clocked { 1 } else { 0 }
+    e.best.bits().to_u64() | (e.score.to_i32() + SCORE_SHIFT).to_u64() << 16 | e.depth.to_u64() << 32
+        | age.to_u64() << 40 | bound << 48 | clocked << 50
+}
+
+priv fn unpack(data: u64) -> Entry {
+    Entry {
+        best: Move.from_bits((data & 0xFFFF).to_u16())
+        score: ((data >> 16 & 0xFFFF).to_i32() - SCORE_SHIFT).to_i16()
+        depth: depth_of(data).to_u8()
+        bound: match data >> 48 & 3 {
+            1 => .Exact
+            2 => .Lower
+            3 => .Upper
+            _ => .None
+        }
+        clocked: data >> 50 & 1 != 0
+    }
+}
+
+priv fn is_empty(data: u64) -> bool { data >> 48 & 3 == 0 }
+
+priv fn depth_of(data: u64) -> u64 { data >> 32 & 0xFF }
+
+priv fn age_of(data: u64) -> u8 { (data >> 40 & 0xFF).to_u8() }
 
 /// The depth that results of quiescence search are stored with. Real depths start at 1, so such a
 /// result never passes for one of them.
@@ -47,24 +88,26 @@ pub const DEFAULT_MB: u64 = 16
 pub const MAX_MB: u64 = 1024
 
 pub struct Table {
-    priv entries: Vec<Entry>
+    /// Two for each slot: what `pack` makes, and that combined with the hash. 16 bytes, so four
+    /// slots fit in a cache line.
+    priv words: Vec<std.sync.Atomic<u64>>
     /// Counts searches, wrapping around, to tell old results from new.
     priv age: u8
 }
 
 /// A size outside 1 to `MAX_MB` is moved into that range.
-pub fn Table.new(mb: u64) -> Table { Table { entries: Vec.filled(slots(mb), EMPTY), age: 0 } }
+pub fn Table.new(mb: u64) -> Table { Table { words: Vec.zeroed_atomic_u64(slots(mb) * 2), age: 0 } }
 
 priv fn slots(mb: u64) -> u64 { std.num.clamp(mb, 1, MAX_MB) * 65_536 }
 
 /// Changes the size and forgets everything. Frees the old table before making the new one.
 pub fn Table.resize(mut t: Table, mb: u64) {
-    t.entries = []
-    t.entries = Vec.filled(slots(mb), EMPTY)
+    t.words = []
+    t.words = Vec.zeroed_atomic_u64(slots(mb) * 2)
 }
 
 pub fn Table.clear(mut t: Table) {
-    for i in 0..t.entries.len() { t.entries[i] = EMPTY }
+    for i in 0..t.words.len() { t.words[i].store(0, .Relaxed) }
     t.age = 0
 }
 
@@ -75,35 +118,47 @@ pub fn Table.new_search(mut t: Table) { t.age += 1 }
 /// Scales the hash to the number of slots without a division. Always below `len`.
 priv fn slot(hash: u64, len: u64) -> u64 { std.u64.mul_hi(hash, len) }
 
+/// Where the first word of the hash's slot is.
+priv fn place(t: Table, hash: u64) -> u64 { slot(hash, t.words.len() / 2) * 2 }
+
+// `Relaxed` is enough: nothing else in memory depends on an entry, and `holds` tells whether its
+// two words belong together.
+priv fn load(t: Table, i: u64) -> u64 { t.words[i].load(.Relaxed) }
+
+/// Whether the two words of a slot were written together, for this position.
+priv fn holds(data: u64, check: u64, hash: u64) -> bool { check ^ data == hash && !is_empty(data) }
+
 pub fn Table.probe(t: Table, hash: u64) -> Option<Entry> {
-    let e = t.entries[slot(hash, t.entries.len())]
-    if e.key == hash && e.bound != Bound.None { .Some(e) } else { .None }
+    let i = place(t, hash)
+    let data = load(t, i)
+    if holds(data, load(t, i + 1), hash) { .Some(unpack(data)) } else { .None }
 }
 
 /// Saves a result found `ply` moves into the search. A result from an earlier search always
 /// makes way. One from this search does unless it is more than three plies deeper. An exact score
 /// always goes in, except from quiescence search, which also never replaces a deeper result for the
 /// same position, however old. `clocked` says that a draw by the 50-move rule had a part in the score.
-pub fn Table.store(mut t: Table, hash: u64, best: Move, value: i32, depth: u64, bound: Bound, ply: u64, clocked: bool = false)
+pub fn Table.store(t: Table, hash: u64, best: Move, value: i32, depth: u64, bound: Bound, ply: u64, clocked: bool = false)
 requires depth < 256 {
-    let i = slot(hash, t.entries.len())
-    let old = t.entries[i]
-    let same = old.key == hash && old.bound != Bound.None
-    if old.bound != Bound.None && old.age == t.age && depth + 3 < old.depth.to_u64()
+    let i = place(t, hash)
+    let old = load(t, i)
+    let same = holds(old, load(t, i + 1), hash)
+    if !is_empty(old) && age_of(old) == t.age && depth + 3 < depth_of(old)
         && (bound != Bound.Exact || depth == QUIET_DEPTH) {
         return
     }
-    if same && depth == QUIET_DEPTH && old.depth.to_u64() > QUIET_DEPTH { return }
-    t.entries[i] = Entry {
-        key: hash
+    if same && depth == QUIET_DEPTH && depth_of(old) > QUIET_DEPTH { return }
+    let e = Entry {
         // A search that found no good move should not erase one found before.
-        best: if best.is_none() && same { old.best } else { best }
+        best: if best.is_none() && same { unpack(old).best } else { best }
         score: from_root(value, ply)
         depth: depth.to_u8()
         bound
-        age: t.age
         clocked
     }
+    let data = pack(e, t.age)
+    t.words[i].store(data, .Relaxed)
+    t.words[i + 1].store(hash ^ data, .Relaxed)
 }
 
 /// The score as seen `ply` moves into the current search.
@@ -139,8 +194,8 @@ priv fn limited(value: i32) -> i32 { std.num.clamp(value, -MAX_STORED, MAX_STORE
 pub fn Table.permille_used(t: Table) -> u64 {
     let n: u64 = 0
     for i in 0..1000 {
-        let e = t.entries[i]
-        if e.bound != Bound.None && e.age == t.age { n += 1 }
+        let data = load(t, i * 2)
+        if !is_empty(data) && age_of(data) == t.age { n += 1 }
     }
     n
 }

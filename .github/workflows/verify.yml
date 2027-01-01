@@ -117,6 +117,10 @@ jobs:
           test $code = 2  # four games decide nothing
           match --new-net made-up.bin
           test $code = 3  # not a net file, so there must be no match
+          match --new-option Hash=8 --old-option Hash=4
+          test $code = 2
+          match --new-option Nothing=1
+          test $code = 3  # no such option
       - name: Tactical suite
         run: |
           ./bloodchess tactics ./bloodchess suites/lichess.epd --nodes 1000 | tee tactics.txt
