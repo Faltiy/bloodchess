@@ -37,9 +37,6 @@ pub struct TuneParams {
     /// Reverse futility pruning, up to this depth: how far ahead of beta, per ply.
     pub rfp_depth: i32 = 6
     pub rfp_margin: i32 = 80
-    /// What the size of the correction adds to that margin, in hundredths: it says how far the static
-    /// value has been off in similar positions.
-    pub rfp_doubt: i32 = 200
 
     /// Futility pruning, late move pruning and skipping losing moves, all up to this depth.
     pub skip_depth: i32 = 6
@@ -72,9 +69,6 @@ pub struct TuneParams {
     pub lmr_history: i32 = 8_192
     /// Above this depth, quiet moves lose one more ply where the table's move is a capture.
     pub lmr_capture_depth: i32 = 3
-    /// From this many centipawns of correction on, they lose one ply less: the static value has been
-    /// unreliable in similar positions.
-    pub lmr_doubt: i32 = 16
 
     /// Delta pruning: what a capture may win besides the piece it takes.
     pub delta_margin: i32 = 120
@@ -211,8 +205,6 @@ pub fn knobs() -> Vec<Knob> {
         Knob { name: "CorrectionMax", min: 0, max: 400, step: 16, get: { p => p.correction_max }, with: { p, v => TuneParams { correction_max: v, ..p } } }
         Knob { name: "CorrectionGrain", min: 4, max: 64, step: 3, get: { p => p.correction_grain }, with: { p, v => TuneParams { correction_grain: v, ..p } } }
         Knob { name: "CorrectionDivisor", min: 2, max: 64, step: 2, get: { p => p.correction_divisor }, with: { p, v => TuneParams { correction_divisor: v, ..p } } }
-        Knob { name: "RfpDoubt", min: 0, max: 800, step: 50, get: { p => p.rfp_doubt }, with: { p, v => TuneParams { rfp_doubt: v, ..p } } }
-        Knob { name: "LmrDoubt", min: 1, max: 200, step: 8, get: { p => p.lmr_doubt }, with: { p, v => TuneParams { lmr_doubt: v, ..p } } }
         Knob { name: "TimeMoves", min: 10, max: 60, step: 3, get: { p => p.time_moves }, with: { p, v => TuneParams { time_moves: v, ..p } } }
         Knob { name: "TimeSoft", min: 30, max: 200, step: 10, get: { p => p.time_soft }, with: { p, v => TuneParams { time_soft: v, ..p } } }
         Knob { name: "TimeHard", min: 100, max: 800, step: 30, get: { p => p.time_hard }, with: { p, v => TuneParams { time_hard: v, ..p } } }

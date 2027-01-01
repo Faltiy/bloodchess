@@ -680,8 +680,6 @@ needs { std.sys.Clock, Control } {
         if stats.ENABLED { s.stats.unguided += 1 }
     }
 
-    // Whether the static value has been far off in similar positions.
-    let in_doubt = !checked && s.correction(b, ply).abs() >= s.tune().lmr_doubt
     // Whether late quiet moves may be skipped, and what the best of them could hope for.
     let may_skip = false
     let hope = score.INF
@@ -705,7 +703,7 @@ needs { std.sys.Clock, Control } {
             }
         }
         // So far ahead that a few more plies are unlikely to lose it all.
-        if depth <= s.tune().rfp_depth.to_u64() && static_eval - lead_needed(s.params, depth, s.correction(b, ply)) >= beta {
+        if depth <= s.tune().rfp_depth.to_u64() && static_eval - s.tune().rfp_margin * depth.to_i32() >= beta {
             if stats.ENABLED { s.stats.standing_cutoffs += 1 }
             return static_eval
         }
@@ -775,8 +773,7 @@ needs { std.sys.Clock, Control } {
                 let extra = if depth > s.tune().lmr_capture_depth.to_u64() && !hint.is_none() && !hint.is_quiet() { 1 } else { 0 }
                 // A root move keeps half its depth, or a quiet sacrifice that mates could stay hidden.
                 let most = if at_root { (depth - 1) / 2 } else { depth.saturating_sub(2) }
-                let wanted = (usual + extra).saturating_sub(if in_doubt { 1 } else { 0 })
-                std.num.min(wanted, most)
+                std.num.min(usual + extra, most)
             }
             // A reduced move is expected to fail, whatever this position is.
             let child = if less > 0 { Node.Cut } else { narrow_child(node) }
@@ -904,12 +901,6 @@ priv fn loses_too_much(p: params.TuneParams, b: board.Board, m: Move, depth: u64
 /// The centipawns that a move may lose without being skipped.
 priv fn max_loss(p: params.TuneParams, depth: u64, m: Move) -> i32 {
     depth.to_i32() * if m.is_quiet() { params.live(p).see_quiet } else { params.live(p).see_capture }
-}
-
-/// How far ahead of beta is enough for reverse futility pruning. More where the static value was
-/// corrected a lot, up or down.
-priv fn lead_needed(p: params.TuneParams, depth: u64, correction: i32) -> i32 {
-    params.live(p).rfp_margin * depth.to_i32() + correction.abs() * params.live(p).rfp_doubt / 100
 }
 
 /// How many moves are tried before late quiet ones are skipped.
