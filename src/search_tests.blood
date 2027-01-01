@@ -345,6 +345,7 @@ priv shareable service Seen { fn all() -> str; }
 priv layer Recorder: Control, Seen {
     let text: std.sync.Shared<std.sync.Mutex<str>> = std.sync.Shared.new_mutex<str>("")
     fn stop_requested() -> bool { false }
+    fn pondering() -> bool { false }
     fn report(p: Progress, line: [Move]) { if p.bound == tt.Bound.Exact { record(text, p, line) } }
     fn all() -> str { recorded(text) }
 }
@@ -382,6 +383,7 @@ test "each depth is reported with a line of legal moves" {
 priv layer Kinds: Control, Seen {
     let text: std.sync.Shared<std.sync.Mutex<str>> = std.sync.Shared.new_mutex<str>("")
     fn stop_requested() -> bool { false }
+    fn pondering() -> bool { false }
     fn report(p: Progress, line: [Move]) {
         let kind = match p.bound { .Exact => "exact", .Lower => "lower", .Upper => "upper", .None => "none" }
         std.sync.Shared.with_mutex(text) { mut t => t.push("${p.depth} $kind ${p.score} ${line.len()}\n") }
@@ -763,6 +765,7 @@ test "time limits" {
 
 priv layer StopAtOnce: Control {
     fn stop_requested() -> bool { true }
+    fn pondering() -> bool { false }
     fn report(_p: Progress, _line: [Move]) { () }
 }
 
@@ -1154,5 +1157,69 @@ test "the frame of a position says what the search found out about it" {
         let _ = s.run(mut c, Limits { depth: 2 })
         let checked = s.stack.before(0, 0)
         assert checked.checked && checked.move_count == 2 && checked.static_eval == stack.NO_EVAL
+    }
+}
+
+/// The opponent moves after `looks` questions.
+priv layer PonderFor(looks: u64): Control {
+    let asked: std.sync.Shared<std.sync.Mutex<u64>> = std.sync.Shared.new_mutex<u64>(0)
+    fn stop_requested() -> bool { false }
+    fn pondering() -> bool { std.sync.Shared.with_mutex(asked) { mut n => { n += 1; n <= looks } } }
+    fn report(_p: Progress, _line: [Move]) { () }
+}
+
+test "while pondering no time limit counts, and then all of it is left" {
+    let b = board.Board.from_fen(KIWIPETE)?
+    for looks in [0u64, 1, 20] {
+        provide { std.sys.Clock.Test, PonderFor(looks) } {
+            std.sys.Clock.Test.set_step(std.time.millis(1))
+            let s = Searcher.new(1)
+            let hard = s.run(mut b, Limits { hard_ms: 10, ponder: true })
+            // Each look at the clock takes 1 ms, and there is another one after each depth.
+            assert hard.nodes > looks * 1024 && hard.nodes <= (looks + 11) * 1024
+        }
+        provide { std.sys.Clock.Test, PonderFor(looks) } {
+            std.sys.Clock.Test.set_step(std.time.millis(1))
+            let s = Searcher.new(1)
+            let soft = s.run(mut b, Limits { soft_ms: 0, ponder: true })
+            assert soft.nodes > looks * 1024
+        }
+    }
+}
+
+test "several lines: each is the best without the ones before" {
+    provide { std.sys.Clock.Fixed, Control.Quiet } {
+        for fen in [KIWIPETE, "8/2p5/3p4/KP5r/1R3p1k/8/4P1P1/8 w - - 0 1"] {
+            let b = board.Board.from_fen(fen)?
+            let s = Searcher.new(1)
+            // Without guesses, the value of a move does not depend on the order of the search.
+            s.trust_order = false
+            s.reuse_scores = false
+            let found = s.run(mut b, Limits { depth: 2, lines: 4, stop_at_mate: false })
+            assert s.choices.len() == 4 && found.best == s.choices[0].line[0] && found.score == s.choices[0].score
+            for i in 1..4 { assert s.choices[i - 1].score >= s.choices[i].score }
+            for i in 0..4 {
+                let alone = Searcher.new(1)
+                alone.trust_order = false
+                alone.reuse_scores = false
+                alone.only = [s.choices[i].line[0]]
+                assert alone.run(mut b, Limits { depth: 2, stop_at_mate: false }).score == s.choices[i].score
+            }
+            assert s.taken.is_empty() && b.to_fen() == fen
+        }
+    }
+}
+
+test "several lines, stopped anywhere, give a legal move" {
+    provide { std.sys.Clock.Fixed, Control.Quiet } {
+        let b = board.Board.from_fen(KIWIPETE)?
+        let s = Searcher.new(1)
+        let nodes: u64 = 1
+        while nodes < 20_000 {
+            let found = s.run(mut b, Limits { nodes, lines: 300 })
+            assert found.nodes == nodes && s.choices.len() == 48 && s.taken.is_empty()
+            assert movegen.parse_uci(b, found.best.to_uci())? == found.best && found.best == s.line[0]
+            nodes = nodes * 3 / 2 + 1
+        }
     }
 }
