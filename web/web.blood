@@ -56,7 +56,7 @@ pub fn engine_line(engine: u64, text: [u8]) needs { Page } {
             }
         }
         let link = uci.Link.new()
-        std.hot.with_box_mut<uci.Session, ()>(engine) { mut s => s.handle(line, link) }
+        std.hot.with_box_mut<uci.Session, ()>(engine) { mut s => s.handle_alone(line, link) }
         uci.Link.close(move link)
     }
 }
