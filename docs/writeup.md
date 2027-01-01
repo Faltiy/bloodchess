@@ -689,7 +689,7 @@ Solved positions with 100,000 nodes each (section 4.13).
 |---|---|---|---|---|
 | 2026-12-31 | `4f961a2` | 264 of 300 | 252 of 300 | The baseline. WAC is `tests/wacnew.epd` of Arasan, with corrected solutions, SHA-256 `9bfb7b42...` |
 
-### 7.5 Client Log
+### 7.6 Client Log
 
 Complete games in an outside UCI program (BC-039). `scripts/match.py` is not one: it gets the chess rules from our engine.
 
@@ -703,7 +703,7 @@ Complete games in an outside UCI program (BC-039). `scripts/match.py` is not one
 | 2026-12-31 | Stockfish at 1320 | 10+0.1 | 10 | 10 / 0 / 0 | 239 | 0 | 0 | 0 |
 
 - **The two losses on time** were by 7 and 5 ms, with 60 and 54 ms on the clock before the move. The engine's last `info` came 4 and 2 ms into the search by its own clock, and `bestmove` 53 and 62 ms after that line. Its limit for the first of these moves was 7 ms, and it looks at the clock every 1,024 nodes.
-- **The likely cause is the busy computer.** The first of the two searches was repeated 1,080 times at a load of 12. It never took more than 44 ms, and in the slowest six Linux counted 21 to 34 ms of waiting for a free core. `Move Overhead` covers 30 ms. A stall as long as the two in the games was not seen again. Stockfish lost one of its games at 10+0.1 on time as well, by 6 ms.
+- **The likely cause is the busy computer.** The first of the two searches was repeated 1,080 times at a load of 12. It never took more than 44 ms, and in the slowest six Linux counted 21 to 34 ms of waiting for a free core. `Move Overhead` covers 30 ms. A stall as long as the two in the games was not seen again. Stockfish lost one of its games at 10+0.1 on time as well, by 6 ms. The same games were not repeated on a quiet computer, so this is not proven.
 - **On a busy computer**, raise `Move Overhead` or use a slower clock than 1+0.01.
 - **A warning that is not a fault:** in 2% of our moves or less, FastChess noted that `bestmove` was not the first move of the last line shown. If time runs out during a depth that has already found a better move, the engine plays that move (section 4.7) without another `info` line.
 - **`fastchess --compliance`** passes all 40 steps.
