@@ -368,6 +368,55 @@ What a result means:
 | Not better | Not better | Look at the exactness check, the dataset report, the amount of data, then the settings |
 | Not better | Better | Accept, but first check the speeds: the gain comes from there |
 
+## After width 512
+
+The plan for the nets after #171 (BC-178, #267). Nothing here is built. Each step is one change and one net.
+
+**Where it leads.** Four strong engines have ended up with almost the same design. Read in their source on 2027-01-01:
+
+| Engine | King buckets | Other inputs | Width | Layers after it | Output buckets |
+|---|---|---|---|---|---|
+| [Obsidian](https://github.com/gab8192/Obsidian/blob/720614a61ed6201037516d555f0bd2f7e5aeae3c/src/nnue.h) | 13 | None | 1,536 | 16, 32 | 8 |
+| [Reckless](https://github.com/codedeliveryservice/Reckless/blob/01a2f98cbddfcb7b59e236678736174ad2afd624/src/nnue.rs) | 10 | Threats | 768 | 16, 32 | 8 |
+| [Caissa](https://github.com/Witek902/Caissa/blob/bb687ccc66d907baabf9410637685a49b54da76a/src/backend/PackedNeuralNetwork.hpp) | 32 | Threats, pawn pairs | 768 | 16, 32 | 8, each with and without queens |
+| [Viridithas](https://github.com/cosmobobak/viridithas/blob/54570e291018ecf3b9f3fee87c46a228f94e1a49/src/nnue/network.rs) | 16 | Threats, pawn pairs | 1,024 | 32, 32 | 8 |
+
+**The order:**
+
+| Step | Change | Needs first | Positions [Hobbes](https://github.com/kelseyde/hobbes-chess-engine/blob/d88f0038ea2c2bf7bfd1c6d39a59e0f739f9ecc6/network_history.txt) had for it |
+|---|---|---|---|
+| 1 | Finish #171: output buckets, mirrored king, width up to 512 | Net 1 (#168) | 115 million at width 128, 210 at 256, 310 at 384, 900 at 512 |
+| 2 | King input buckets, 4 at first | A Finny table ([nnue.md](nnue.md#king-buckets-and-finny-tables)) | 1.7 billion with 4 buckets at width 1,024. The net before, without buckets, had 1.2 billion |
+| 3 | Two small layers after the first, 16 and 32 wide | Step 4 planned with it, see below | About 28 billion, at width 1,280 |
+| 4 | Skip zeros in the first of these layers | Step 3. The net stays the same | None: a speedup, not a new net |
+| 5 | Threats, then pawn pairs, as two nets | The smaller weight limit in [nnue.md](nnue.md#threat-and-pawn-pair-inputs) | About 37.5 billion for its first net with threats (`hobbes-45`), about 40 billion for pawn pairs (`hobbes-47`) |
+
+**How to read the data column.** Hobbes trains only on its own games, as we do ([README](https://github.com/kelseyde/hobbes-chess-engine/blob/d88f0038ea2c2bf7bfd1c6d39a59e0f739f9ecc6/README.md)). The counts are what its log says it used, not the least that would have worked, and the log does not say whether they are before or after filtering. For steps 3 and 5 they are the sum of the sets listed for the first training stage. So they are a guide and no rule. We plan 20 to 50 million for net 1, less than half of what Hobbes had at the same width. If net 1 disappoints, try more data first.
+
+**Our own limit is making the data.** At the 1,100 positions per second under [Hardware and time](#hardware-and-time), with half surviving the filter, 900 million take about 19 days and 1.7 billion about 36. The 28 to 40 billion of steps 3 and 5 would take about 1.6 to 2.3 years on this PC. Those steps need many more positions per second, more PCs, or proof that less data is enough.
+
+**What to expect of step 3.** Hobbes logged 42.6 ± 11.6 Elo at 20,000 nodes and 9.0 ± 4.7 at `8+0.08` (`hobbes-39`). So most of the gain was lost again on the clock. The same net also got its first 8 output buckets and multiplied pairs of first-layer outputs, so the layers alone did not earn all of it. Later changes to the layers add to this number and are not in it.
+
+**Notes on the steps:**
+
+- **Step 2:** bullet's [`3_input_buckets.rs`](https://github.com/jw1912/bullet/blob/43e36092f8d659da15de82e9c7c2267bda48afdb/examples/progression/3_input_buckets.rs) has the training side: mirrored king buckets, and a shared set of input weights that is added to each bucket, so that rare buckets learn from all positions. Two weights are then added into one, so the trainer must clip both at 0.99 to stay within our limit of 505. The example does.
+- **Step 3:** the training side is [`4_multi_layer.rs`](https://github.com/jw1912/bullet/blob/43e36092f8d659da15de82e9c7c2267bda48afdb/examples/progression/4_multi_layer.rs), at width 1,024. It multiplies the first half of each player's outputs by the second half. The weights of the first small layer are `i8`, and the later layers are `f32`. The example says its file order is not the one for fast code.
+- **Overflow in step 3:** two products of a full `u8` (255) and an `i8` of 127 add up to 64,770, too much for `i16`. Reckless and Caissa shift the multiplied outputs right by 9 bits, so they are at most 127, and two products at most 32,258. Write the proof for our format before the code.
+- **`f32` in step 3:** "exactly the same score" then also depends on the order of the additions. Decide this in the format: a fixed order, or integers.
+- **Step 4 has not been measured here.** Section 4.17 of [writeup.md](writeup.md) found that skipping zeros does not pay, but for a layer with one output, where a skipped register saves a few instructions. Here each group of 4 inputs feeds 16 outputs or more, so a skipped group saves much more. All four engines above do it. How much it saves us depends on how many outputs of our net are 0. Count them on a trained net, then measure both kernels.
+- **Steps 3 and 4 belong together.** Train step 3 only when both kernels are ready and timed with made-up weights. Otherwise its timed match measures slow code.
+
+**For each change, in this order:**
+
+1. Write the format and the overflow proof in [nnue.md](nnue.md).
+2. Raise `VERSION` in `src/nnue.blood`. Extend `evaluate_plain` and `trainer/src/bin/reference.rs`.
+3. Get exact agreement from `net_check.py` with a made-up net.
+4. Only then train. Play both matches and add a row to the [net log](#net-log), also for a rejected net.
+
+**Stop when two steps in a row are not accepted at `8+0.08`.** Step 4 is not counted, because it has no net of its own.
+
+**Not verified:** how strong these designs would be for us, whether their authors chose them for the reasons given here, and the Elo numbers, which are from Hobbes' own log.
+
 ## Net log
 
 One row per net, oldest first. A result is Elo with its 95% margin and the number of games. Speed is in million nodes per second.
