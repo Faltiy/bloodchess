@@ -10,6 +10,9 @@ namespace search
 pub service Control {
     /// Whether to give up now. Asked every 1,024 positions.
     fn stop_requested() -> bool;
+    /// Whether the opponent is still thinking. Asked only if `Limits.ponder` is set, right after
+    /// `stop_requested`, until the answer is no.
+    fn pondering() -> bool;
     /// Called after each finished depth with the best line so far, and also when a depth has to be
     /// searched again because its score fell outside the window. `Progress.bound` tells which.
     fn report(p: Progress, line: [Move]);
@@ -18,6 +21,7 @@ pub service Control {
 /// Never stops early and reports nothing.
 pub layer Control.Quiet: Control {
     fn stop_requested() -> bool { false }
+    fn pondering() -> bool { false }
     fn report(_p: Progress, _line: [Move]) { () }
 }
 
@@ -29,6 +33,8 @@ pub struct Progress {
     pub score: i32
     /// `Lower` or `Upper` if the true score is at least or at most `score`, and the depth goes on.
     pub bound: tt.Bound = tt.Bound.Exact
+    /// 1 for the best line, 2 for the next one and so on, or 0 if only one was asked for.
+    pub rank: u64 = 0
     pub nodes: u64
     pub time_ms: u64
     /// How full the transposition table is, in thousandths.
@@ -51,6 +57,10 @@ pub struct Limits {
     pub stop_at_mate: bool = true
     /// If not 0, stop as soon as a mate in this many moves or fewer is found.
     pub mate: u64 = 0
+    /// Start without the time limits. They count from when `Control.pondering` first says no.
+    pub ponder: bool = false
+    /// How many best moves to find, each with its line. More than one slows the search down.
+    pub lines: u64 = 1
 }
 
 /// Whether a finished depth found a mate that searching on would not change. A mate seen past the
@@ -78,6 +88,14 @@ pub struct Found {
     /// The last depth searched completely.
     pub depth: u64
     pub nodes: u64
+    /// The answer expected to `best`, always legal after it, or `MOVE_NONE` if none is known.
+    pub ponder: Move = MOVE_NONE
+}
+
+/// A root move with what is expected to follow it.
+priv struct Choice {
+    score: i32
+    line: Vec<Move>
 }
 
 /// Everything a search writes to, allocated once and reused. Move lists live here and not in
@@ -108,6 +126,10 @@ pub struct Searcher {
     priv clock_draws: u64
     /// The best line of the last finished depth, or of a better move found since.
     priv line: Vec<Move>
+    /// With `Limits.lines` above 1, what the last finished depth found, best first.
+    priv choices: Vec<Choice>
+    /// Root moves that already have a line in this depth. The search for the next one skips them.
+    priv taken: Vec<Move>
     /// The score of the root's best move so far in this depth. Belongs to row 0 of `pv`.
     priv root_score: i32
     /// A root move just shown to beat the best one, while its exact score is still being found,
@@ -179,6 +201,8 @@ pub fn Searcher.new(hash_mb: u64) -> Searcher {
         stopped: false
         clock_draws: 0
         line: Vec.with_capacity(score.MAX_PLY)
+        choices: []
+        taken: []
         root_score: score.DRAW
         rising: MOVE_NONE
         rising_score: score.DRAW
@@ -240,6 +264,8 @@ needs { std.sys.Clock, Control } {
     s.seldepth = 0
     s.stopped = false
     s.line.clear()
+    s.choices.clear()
+    s.taken.clear()
     s.rising = MOVE_NONE
     s.verifying = false
     s.cutoffs = 0
@@ -258,10 +284,10 @@ needs { std.sys.Clock, Control } {
     // Something legal to play even if the search is stopped at once.
     let found = Found { best: MOVE_NONE, score: score.DRAW, depth: 0, nodes: 0 }
     for i in 0..legal.len() {
-        if s.allows(legal.at(i)) {
-            found.best = legal.at(i)
-            break
-        }
+        if !s.allows(legal.at(i)) { continue }
+        if found.best.is_none() { found.best = legal.at(i) }
+        if s.choices.len() >= limits.lines || limits.lines < 2 { break }
+        s.choices.push(Choice { score: score.DRAW, line: [legal.at(i)] })
     }
     if found.best.is_none() { return found }
     s.line.push(found.best)
@@ -269,52 +295,121 @@ needs { std.sys.Clock, Control } {
     let checked = b.in_check(b.side)
     let last = std.num.min(limits.depth, score.MAX_PLY - 1)
     for depth in 1..=last {
-        let window = window_around(s.params, found.score, depth)
-        loop {
-            let value = negamax(mut s, mut b, depth, 0, window.low, window.high, Node.Root, checked)
-            // An unfinished depth still counts if it got through at least one move. The previous
-            // best goes first, so the result is that move or one found to be better. A search
-            // that finds every move too bad has no line, and leaves the last one in place.
-            let line_len = s.stack.before(0, 0).line_len
-            if line_len > 0 {
-                s.line.clear()
-                for i in 0..line_len { s.line.push(s.pv[i]) }
-                found.best = s.line[0]
-                found.score = s.root_score
-            }
-            let bound = if value <= window.low { tt.Bound.Upper } else { tt.Bound.Lower }
-            if s.stopped || !widen(s.params, mut window, value) { break }
-            // After a drop this still shows the last depth's line, the best one known.
-            let _ = s.report(depth, value, bound)
+        found.score = if limits.lines < 2 {
+            s.deepen(mut b, depth, found.score, checked)
+        } else {
+            s.deepen_all(mut b, depth, checked)
         }
-        if s.stopped {
-            // Its exact score is not known, but that it is better is.
-            if !s.rising.is_none() {
-                s.line.clear()
-                s.line.push(s.rising)
-                found.best = s.rising
-                found.score = s.rising_score
-            }
-            break
-        }
+        found.best = s.line[0]
+        if s.stopped { break }
         found.depth = depth
-        let time_ms = s.report(depth, found.score, tt.Bound.Exact)
-        if time_ms >= limits.soft_ms || s.nodes >= limits.soft_nodes { break }
-        if is_settled(limits, found.score, depth) { break }
+        let time_ms = if limits.lines < 2 { s.report(depth, found.score, tt.Bound.Exact, 0) } else { s.report_all(depth) }
+        // `is_late` moves the limit in `s.limits` when pondering ends.
+        if !s.limits.ponder && time_ms >= s.limits.soft_ms || s.nodes >= limits.soft_nodes { break }
+        if limits.lines < 2 {
+            if is_settled(limits, found.score, depth) { break }
+        } else if s.choices.all({ c => is_settled(limits, c.score, depth) }) { break }
     }
     found.nodes = s.nodes
+    found.ponder = answer_in(mut b, s.line)
     found
+}
+
+/// The second move of `line`, if it is legal after the first.
+priv fn answer_in(mut b: board.Board, line: [Move]) -> Move {
+    if line.len() < 2 { return MOVE_NONE }
+    let legal = MoveList.new()
+    b.make_move(line[0])
+    movegen.legal(b, mut legal)
+    b.unmake_move(line[0])
+    for i in 0..legal.len() { if legal.at(i) == line[1] { return line[1] } }
+    MOVE_NONE
+}
+
+/// Searches the root `depth` deep, without the moves in `taken`. Replaces `line`, which must begin
+/// with an allowed move, and returns its score. `expected` is the score of the depth before.
+priv fn Searcher.deepen(mut s: Searcher, mut b: board.Board, depth: u64, expected: i32, checked: bool) -> i32
+needs { std.sys.Clock, Control } {
+    let result = expected
+    let window = window_around(s.params, expected, depth)
+    loop {
+        let value = negamax(mut s, mut b, depth, 0, window.low, window.high, Node.Root, checked)
+        // An unfinished depth still counts if it got through at least one move. The previous
+        // best goes first, so the result is that move or one found to be better. A search
+        // that finds every move too bad has no line, and leaves the last one in place.
+        let line_len = s.stack.before(0, 0).line_len
+        if line_len > 0 {
+            s.line.clear()
+            for i in 0..line_len { s.line.push(s.pv[i]) }
+            result = s.root_score
+        }
+        let bound = if value <= window.low { tt.Bound.Upper } else { tt.Bound.Lower }
+        if s.stopped || !widen(s.params, mut window, value) { break }
+        // After a drop this still shows the last depth's line, the best one known. Which place a
+        // line takes among several is known only at the end of the depth, so those wait.
+        if s.limits.lines < 2 { let _ = s.report(depth, value, bound, 0) }
+    }
+    // Its exact score is not known, but that it is better is.
+    if s.stopped && !s.rising.is_none() {
+        s.line.clear()
+        s.line.push(s.rising)
+        result = s.rising_score
+    }
+    result
+}
+
+/// Finds the best lines one after the other, each without the first moves of those before. Leaves
+/// the best one in `line` and returns its score. If stopped, only the finished ones count, or the
+/// first one if there are none, and `choices` keeps the last depth's.
+priv fn Searcher.deepen_all(mut s: Searcher, mut b: board.Board, depth: u64, checked: bool) -> i32
+needs { std.sys.Clock, Control } {
+    let done: Vec<Choice> = []
+    s.taken.clear()
+    for _ in 0..s.choices.len() {
+        // The best line of the last depth whose move is still free. There is one: every line there
+        // begins with another move, and fewer than that are taken.
+        let at: u64 = 0
+        while s.taken.contains(s.choices[at].line[0]) { at += 1 }
+        s.line = s.choices[at].line.clone()
+        let value = s.deepen(mut b, depth, s.choices[at].score, checked)
+        if s.stopped && !done.is_empty() { break }
+        s.taken.push(s.line[0])
+        // A later line can turn out better than an earlier one. Equal ones stay in order.
+        done.push(Choice { score: value, line: s.line.clone() })
+        let place = done.len() - 1
+        while place > 0 && done[place - 1].score < value {
+            done.swap(place - 1, place)
+            place -= 1
+        }
+        if s.stopped { break }
+    }
+    s.taken.clear()
+    let best = done[0].score
+    s.line = done[0].line.clone()
+    if !s.stopped { s.choices = done }
+    best
+}
+
+/// Reports every line of a finished depth, best first. Returns the time spent, in milliseconds.
+priv fn Searcher.report_all(mut s: Searcher, depth: u64) -> u64 needs { std.sys.Clock, Control } {
+    let time_ms: u64 = 0
+    for i in 0..s.choices.len() {
+        s.line = s.choices[i].line.clone()
+        time_ms = s.report(depth, s.choices[i].score, tt.Bound.Exact, i + 1)
+    }
+    s.line = s.choices[0].line.clone()
+    time_ms
 }
 
 /// Reports the best line so far. Returns the time spent, in milliseconds.
 ///
 /// The line must come from `pv`, never from following best moves through the table: entries get
 /// overwritten, and in repeated positions they can lead round in circles.
-priv fn Searcher.report(s: Searcher, depth: u64, value: i32, bound: tt.Bound) -> u64
+priv fn Searcher.report(s: Searcher, depth: u64, value: i32, bound: tt.Bound, rank: u64) -> u64
 needs { std.sys.Clock, Control } {
     let time_ms = s.elapsed_ms()
     let hashfull = s.table.permille_used()
-    Control.report(Progress { depth, seldepth: s.seldepth, score: value, bound, nodes: s.nodes, time_ms, hashfull }, s.line)
+    Control.report(Progress { depth, seldepth: s.seldepth, score: value, bound, rank, nodes: s.nodes, time_ms, hashfull }, s.line)
     time_ms
 }
 
@@ -353,7 +448,10 @@ priv fn widen(p: params.TuneParams, mut w: Window, value: i32) -> bool {
     true
 }
 
-priv fn Searcher.allows(s: Searcher, m: Move) -> bool { s.only.is_empty() || s.only.contains(m) }
+/// Whether the search at the root may play `m`.
+priv fn Searcher.allows(s: Searcher, m: Move) -> bool {
+    (s.only.is_empty() || s.only.contains(m)) && !s.taken.contains(m)
+}
 
 priv fn Searcher.elapsed_ms(s: Searcher) -> u64 needs { std.sys.Clock } {
     std.sys.Clock.now().saturating_sub(s.start_ns) / 1_000_000
@@ -384,9 +482,20 @@ priv fn Searcher.enter(mut s: Searcher, ply: u64) needs { std.sys.Clock, Control
     s.nodes += 1
     if ply > s.seldepth { s.seldepth = ply }
     if s.nodes >= s.limits.nodes { s.stopped = true }
-    if s.nodes & 1023 == 0 && (Control.stop_requested() || s.elapsed_ms() >= s.limits.hard_ms) {
-        s.stopped = true
+    if s.nodes & 1023 == 0 && (Control.stop_requested() || s.is_late()) { s.stopped = true }
+}
+
+/// Whether the hard time limit has passed. Until the opponent has moved, it never has. Then both
+/// limits start to count, since only then does our clock run.
+priv fn Searcher.is_late(mut s: Searcher) -> bool needs { std.sys.Clock, Control } {
+    let time_ms = s.elapsed_ms()
+    if s.limits.ponder {
+        if Control.pondering() { return false }
+        s.limits.ponder = false
+        s.limits.soft_ms = s.limits.soft_ms.saturating_add(time_ms)
+        s.limits.hard_ms = s.limits.hard_ms.saturating_add(time_ms)
     }
+    time_ms >= s.limits.hard_ms
 }
 
 /// Whether the position is a draw by rule or known to be one. Only for positions after the root, which is
@@ -591,8 +700,9 @@ needs { std.sys.Clock, Control } {
         }
     }
     let bound = if best >= beta { tt.Bound.Lower } else if best > alpha { tt.Bound.Exact } else { tt.Bound.Upper }
-    // With `searchmoves` the root's result is not the position's true value.
-    if !at_root || s.only.is_empty() {
+    // With `searchmoves`, or after the first of several lines, the root's result is not the
+    // position's true value.
+    if !at_root || s.only.is_empty() && s.taken.is_empty() {
         if s.clock_draws == clock_draws || b.halfmove_clock >= NEAR_FIFTY {
             s.table.store(table_key(b), best_move, best, depth, bound, ply, s.clock_draws != clock_draws)
         } else {

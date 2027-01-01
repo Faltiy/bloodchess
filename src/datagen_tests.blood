@@ -18,11 +18,7 @@ priv fn run_net(path: str, games: u64, net: str) -> u8 needs { Desk } {
 
 /// Saves `net` as the `pack-net` command would.
 priv fn save_net(path: str, net: nnue.Net) needs { std.sys.Fs } fails { nnue.NetError, std.sys.IoError } {
-    let raw = std.bytes.Bytes.new()
-    for w in net.weights { raw.push_u16_le((w.to_i32() & 0xFFFF).to_u16()) }
-    let used = raw.len()
-    while raw.len() % 64 != 0 { raw.push_byte("bullet".byte((raw.len() - used) % 6)) }
-    std.sys.Fs.write(path, nnue.pack(raw.view_of())?.view_of().to_vec())?
+    std.sys.Fs.write(path, nnue.file_of(net)?.view_of().to_vec())?
 }
 
 test "a net plays the same games each time, also after a stop, and they pass the check" {
