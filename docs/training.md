@@ -124,7 +124,7 @@ So a compiled-in net costs its own size, about a second of building at width 256
 .\bloodchess.exe pack-net quantised.bin net1.net
 ```
 
-This works out the width from the size and adds a header with the format version, width, QA, QB, SCALE and a checksum (layout in `src/nnue.blood`). Widths are multiples of 16 up to 1,024. Then, over UCI:
+This works out the width from the size and adds a header with the format version, width, QA, QB, SCALE, a factor of 1 and a checksum (layout in `src/nnue.blood`). Widths are multiples of 16 up to 1,024. Then, over UCI:
 
 ```
 setoption name EvalFile value C:\nets\net1.net
@@ -135,6 +135,25 @@ The engine answers with an `info string`. If the file is missing, cut off, damag
 Files with weights larger than training can produce are refused too: 505 in the first layer, 127 in the second and 32,314 for the last bias. With these limits no sum can overflow, at any width up to 1,024.
 
 **A loaded net plays.** The search judges every position with it instead of the classical evaluation, and `eval` also shows its score, as `Net: ` and centipawns for the side to move. Loading or removing a net clears the hash table, because the two kinds of score do not mix. `bench` still uses the classical evaluation, and so does `datagen` without `--net` (see [Playing with a net](#playing-with-a-net)).
+
+## Keeping one scale
+
+The margins of the search are in centipawns. A net whose scores are 30% larger changes what all of them mean, so a good net can look bad. Before its matches, put every new net on the scale of the best one:
+
+```powershell
+.\bloodchess.exe scale-net net2.net net2-scaled.net --like net1-scaled.net
+```
+
+Without `--like` the scale is that of the classical evaluation. Use that for net 1, because today's margins belong to it.
+
+- **What it does:** both score the same 1,000 positions, and the new net gets the factor that makes the average absolute score the same. It then measures the result again. If that is more than 5% off, or the factor is not between 0.1 and 10, it writes nothing and exits with 2.
+- **The factor is stored in the net file,** in thousandths. The weights do not change. A factor in the `--like` net counts too, so the scale is handed on from net to net.
+- **Positions:** `src/scale_positions.blood`, two from each of our own games. Do not change them: factors measured on other positions cannot be compared.
+- **Mate scores:** the search limits every net score to 28,000 either way (`eval.adjust`), and mates start beyond that. A test searches with the highest and lowest scores any net can give, at the largest factor.
+- **Exactness:** `net_check.py` packs the net itself, with a factor of 1, so it still compares with bullet's own numbers.
+- **Search margins** are tuned again (#90) only after a net is accepted.
+
+**Not tested on trained nets.** There is none yet (#168). The tests use made-up nets, so the 5% between two real nets is still to be shown (#170).
 
 ## Following moves
 
@@ -230,7 +249,7 @@ Measured on 2026-12-31 on the dev PC under Linux (WSL), 5,000 nodes per move:
 
 - **Speed:** median and range of 4 alternating runs with seed 1, 15 games without and 25 with the net. Other programs were using the whole CPU, so this is CPU time, not the time on the clock as in the table further down. The two play different games, so this is not the cost of the net alone.
 - **Games ended early:** seeds 11 to 13, 50 games each. `datagen` now prints both counts with its progress, for the games of that run.
-- **The limits still have to be checked for a real net (#170):** 1,500 for a won game, 10 for a drawn one and 300 for an opening are in centipawns of the classical evaluation. A net has its own scale. If its share of games ended early is far from the classical one, look at these limits before making a large dataset.
+- **The limits still have to be checked for a real net (#170):** 1,500 for a won game, 10 for a drawn one and 300 for an opening are in centipawns of the classical evaluation. Put the net on that scale first with `scale-net` ([Keeping one scale](#keeping-one-scale)). If its share of games ended early is far from the classical one, look at these limits before making a large dataset.
 
 ### Several processes at once
 
@@ -332,7 +351,7 @@ Leave out `--old-net` to play against the classical evaluation. Both sides run t
 | 10,000 nodes per move | Does the net know more? | For information. It explains a loss on the clock |
 | `8+0.08` | Is it still better at its real speed? | **This one decides** |
 
-1. Before the matches, run `net_check.py` on the net (see [Checking the math](#checking-the-math)). A net that Blood scores differently from the trainer is not tested.
+1. Before the matches, run `net_check.py` on the net (see [Checking the math](#checking-the-math)). A net that Blood scores differently from the trainer is not tested. Then run `scale-net`, play with the file it writes, and log its factor.
 2. Use the match settings as they are: `--elo0 0 --elo1 10`, 5% error each way, 16 MB of hash. Choose the seed before the first game, and do not repeat a lost match with another one.
 3. Play the timed match on an idle PC, with no more games at once (`--concurrency`) than the CPU has cores. Losses on time (`time forfeit` in the output) mean the PC was too busy: play it again.
 4. The net is accepted only if the timed match ends with `ACCEPTED`. `UNDECIDED` is not enough.

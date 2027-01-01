@@ -1,0 +1,81 @@
+// Copyright (C) 2026 Faltiy
+// SPDX-License-Identifier: GPL-3.0-only
+
+namespace net_scale
+
+/// `test_net` with its second layer divided, so that its scores are that much smaller.
+priv fn quieter(by: i16) -> nnue.Net {
+    let net = nnue.test_net()
+    for i in 769 * net.width..net.weights.len() { net.weights[i] = net.weights[i] / by }
+    net
+}
+
+priv fn size_of_scores(path: str) -> f64 needs { std.sys.Fs } fails { board.FenError } {
+    match nnue.load(path) {
+        .Ok(net) => average(Judge.OfNet(net), scale_positions.POSITIONS)?
+        .Err(_) => 0.0
+    }
+}
+
+test "the positions are legal, different and not decided" {
+    let seen = Set.new<str>()
+    for fen in scale_positions.POSITIONS {
+        let b = board.Board.from_fen(fen)?
+        assert seen.insert(fen.clone()) && !b.in_check(b.side) && !rules.is_material_draw(b)
+    }
+    // The classical evaluation is what the first net is measured against. If this changes, nets
+    // measured before and after cannot be compared through it.
+    let size = average(Judge.Classical, scale_positions.POSITIONS)?
+    assert size > 50.0 && size < 500.0
+}
+
+test "factors are rounded, limited and printed" {
+    assert factor_for(100.0, 100.0) == .Some(1000) && factor_for(300.0, 200.0) == .Some(667)
+    assert factor_for(1000.0, 100.0) == .Some(100) && factor_for(100.0, 1000.0) == .Some(10_000)
+    for (got, want) in [(0.0f64, 100.0f64), (100.0, 0.0), (1100.0, 100.0), (100.0, 1001.0)] {
+        assert factor_for(got, want).is_none()
+    }
+    assert factor_text(1000) == "1.000" && factor_text(1234) == "1.234" && factor_text(100) == "0.100"
+    assert factor_text(10_000) == "10.000" && factor_text(1007) == "1.007"
+}
+
+test "scale-net brings nets within 5% of another and of the classical evaluation" {
+    provide { std.sys.Stdio.Capture, std.sys.MemFs } {
+        std.sys.Fs.write("old.net", nnue.file_of(nnue.test_net())?.view_of().to_vec())?
+        std.sys.Fs.write("half.net", nnue.file_of(quieter(2))?.view_of().to_vec())?
+        let old = size_of_scores("old.net")?
+        assert percent_off(size_of_scores("half.net")?, old) < -40.0
+
+        assert command(["half.net", "new.net", "--like", "old.net"]) == 0
+        assert percent_off(size_of_scores("new.net")?, old).abs() < 5.0
+        // Against itself a net gets a factor of 1, also if it had another.
+        assert command(["new.net", "same.net", "--like", "half.net"]) == 0
+        assert std.sys.Fs.read("same.net")? == std.sys.Fs.read("half.net")?
+
+        // The factor of the old net counts too, so the scale is handed on from net to net.
+        // The test net itself is too loud for the classical evaluation: no allowed factor fits.
+        std.sys.Fs.write("quiet.net", nnue.file_of(quieter(8))?.view_of().to_vec())?
+        assert command(["quiet.net", "first.net"]) == 0
+        let classical = average(Judge.Classical, scale_positions.POSITIONS)?
+        assert percent_off(size_of_scores("first.net")?, classical).abs() < 5.0
+        assert command(["half.net", "second.net", "--like", "first.net"]) == 0
+        assert percent_off(size_of_scores("second.net")?, classical).abs() < 5.0
+        assert std.sys.Stdio.Capture.stderr_text()? == ""
+        assert std.sys.Stdio.Capture.stdout_text()?.contains("classical evaluation: ")
+    }
+}
+
+test "scale-net writes nothing if it cannot finish" {
+    provide { std.sys.Stdio.Capture, std.sys.MemFs } {
+        std.sys.Fs.write("good.net", nnue.file_of(nnue.test_net())?.view_of().to_vec())?
+        // Divided by this much, every output weight is zero, and so is every score.
+        std.sys.Fs.write("silent.net", nnue.file_of(quieter(16_001))?.view_of().to_vec())?
+        std.sys.Fs.write("text.net", std.bytes.of_str("hello"))?
+        assert command(["silent.net", "out.net"]) == 2 && command(["good.net", "out.net", "--like", "silent.net"]) == 2
+        assert command(["missing.net", "out.net"]) == 2 && command(["good.net", "out.net", "--like", "text.net"]) == 2
+        assert command(["good.net"]) == 2 && command(["good.net", "out.net", "--as", "good.net"]) == 2
+        assert !std.sys.Fs.exists("out.net")?
+        let said = std.sys.Stdio.Capture.stderr_text()?
+        assert said.contains("no factor fits") && said.contains("cannot use text.net") && said.contains("usage: ")
+    }
+}

@@ -1008,12 +1008,19 @@ test "a net changes the search, and without it everything is as before" {
 test "a net can never claim a mate" {
     provide { std.sys.Clock.Fixed, Control.Quiet } {
         let s = Searcher.new(1)
-        s.use_net(.Some(nnue.loudest_net()))
         let b = board.Board.startpos()
-        // Each side thinks it is winning by as much as possible, so the sign depends on the depth.
-        for depth in 1..=4 {
-            let value = s.run(mut b, Limits { depth }).score
-            assert value == score.MATE_BOUND || value == -score.MATE_BOUND
+        for (width, factor) in [(128u64, nnue.FACTOR_ONE), (1024, nnue.FACTOR_ONE), (1024, nnue.MAX_FACTOR)] {
+            for high in [true, false] {
+                s.use_net(.Some(nnue.loudest_net(width, factor, high)))
+                // No net can score higher or lower than these, so the limit holds for all of them.
+                let raw = s.net_score(b) ?? 0
+                assert score.is_mate(raw) && (raw > 0) == high
+                // Each side thinks the same of itself, so the sign depends on the depth.
+                for depth in 1..=4 {
+                    let value = s.run(mut b, Limits { depth }).score
+                    assert !score.is_mate(value) && value.abs() == score.MATE_BOUND
+                }
+            }
         }
     }
 }
