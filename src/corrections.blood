@@ -1,0 +1,92 @@
+// Copyright (C) 2026 Faltiy
+// SPDX-License-Identifier: GPL-3.0-only
+
+// Correction history: how far the static value was off in earlier positions with the same pawns,
+// or with the same pieces of one color. Positions that share those tend to be misjudged alike.
+
+namespace corrections
+
+/// Entries for each color to move and each key.
+priv const SLOTS: u64 = 16_384
+priv const KINDS: u64 = 3
+
+/// Entries stay within this distance of zero.
+priv const MAX_ENTRY: i32 = params.DEFAULT.correction_entry
+
+/// Hashes of the pawns, of White's other pieces and of Black's.
+@derive(Copy, Eq)
+pub struct Keys {
+    priv pawns: u64
+    priv white: u64
+    priv black: u64
+}
+
+pub const NO_KEYS: Keys = Keys { pawns: 0, white: 0, black: 0 }
+
+/// Adds a piece to the keys, or takes it out again.
+priv fn Keys.toggled(k: Keys, p: Piece, s: Square) -> Keys {
+    let key = zobrist.piece(p, s)
+    let out = k
+    if p.kind() == PieceType.Pawn { out.pawns ^= key }
+    else if p.color() == Color.White { out.white ^= key }
+    else { out.black ^= key }
+    out
+}
+
+pub fn Keys.of(b: board.Board) -> Keys {
+    let k = NO_KEYS
+    for i in 0..64 {
+        let s = Square.from_index(i)
+        let p = b.piece_at(s)
+        if !p.is_none() { k = k.toggled(p, s) }
+    }
+    k
+}
+
+/// The keys after `m`, which has not been made yet.
+pub fn Keys.after(k: Keys, b: board.Board, m: Move) -> Keys {
+    let (from, to) = (m.from(), m.to())
+    let p = b.piece_at(from)
+    let out = k.toggled(p, from)
+    if m.is_capture() {
+        let at = if m.is_en_passant() { Square.new(to.file(), from.rank()) } else { to }
+        out = out.toggled(b.piece_at(at), at)
+    }
+    if m.is_castle() {
+        let (corner, beside) = if to.file() > from.file() { (7u64, 5u64) } else { (0u64, 3u64) }
+        let rook = Piece.new(p.color(), PieceType.Rook)
+        out = out.toggled(rook, Square.new(corner, from.rank())).toggled(rook, Square.new(beside, from.rank()))
+    }
+    out.toggled(if m.is_promotion() { Piece.new(p.color(), m.promotion_kind()) } else { p }, to)
+}
+
+pub struct Corrections { priv entries: Vec<i16> }
+
+pub fn Corrections.new() -> Corrections { Corrections { entries: Vec.filled(2 * KINDS * SLOTS, 0) } }
+
+/// Forgets everything, for a new game.
+pub fn Corrections.clear(mut c: Corrections) {
+    for i in 0..c.entries.len() { c.entries[i] = 0 }
+}
+
+priv fn slot(us: Color, kind: u64, key: u64) -> u64 { (us.index() * KINDS + kind) * SLOTS + key % SLOTS }
+
+/// Centipawns to add to the static value, from the point of view of `us`, the side to move.
+pub fn Corrections.at(c: Corrections, us: Color, k: Keys, p: params.TuneParams) -> i32 {
+    let sum = c.entries[slot(us, 0, k.pawns)].to_i32() + c.entries[slot(us, 1, k.white)].to_i32()
+        + c.entries[slot(us, 2, k.black)].to_i32()
+    let most = params.live(p).correction_max
+    std.num.clamp(sum / params.live(p).correction_grain, -most, most)
+}
+
+/// Learns that a search `depth` plies deep found `off` centipawns more than the corrected value.
+pub fn Corrections.learn(mut c: Corrections, us: Color, k: Keys, off: i32, depth: u64, p: params.TuneParams) {
+    let weight = std.num.min(depth, params.live(p).correction_depth.to_u64()).to_i32()
+    let step = std.num.clamp(off * weight / params.live(p).correction_divisor, -MAX_ENTRY / 4, MAX_ENTRY / 4)
+    let size = if step < 0 { -step } else { step }
+    for i in [slot(us, 0, k.pawns), slot(us, 1, k.white), slot(us, 2, k.black)] {
+        let e = c.entries[i].to_i32()
+        // The closer an entry is to its limit, the less it moves that way, so it cannot pass it.
+        c.entries[i] = (e + step - e * size / MAX_ENTRY).to_i16()
+    }
+}

@@ -4,17 +4,15 @@
 // The transposition table: results of earlier searches, found again by position hash. The same
 // position is often reached by different move orders, and at every new depth.
 //
-// Each position belongs to one cluster of three slots, and may be in any of them. Only 37 bits of the
-// hash are kept, so now and then another position's result is taken for this one's: about one probe in
-// 46 billion, if the cluster is full. A stored move is only a hint for ordering: the search looks for
-// it among the moves it generated, so a wrong one can never be played.
+// Each position has one slot. A stored move is only a hint for ordering: the search looks for
+// it among the moves it generated, so a wrong one, from two positions with equal hashes, can
+// never be played.
 //
-// Several threads may read and write one table at the same time, without locks. A cluster is four
-// words, and each of them is always whole. Each of the first three holds one result with a part of
-// its key, so a result is never mixed. The fourth has the rest of the three keys, each combined with
-// its result: if the two do not belong together, no position fits, and the entry counts as not there.
-// Two threads that write to one cluster at once can lose a result, which costs time and nothing else.
-// Section 4.29 of docs/writeup.md.
+// Several threads may read and write one table at the same time, without locks. An entry is two
+// words, and each of them is always whole, but a thread can find one word of one result next to one
+// of another. So the second word is the hash combined with the first: if they do not belong
+// together, no position fits, and the entry counts as not there. Two threads that write to one slot
+// at once can lose a result, which costs time and nothing else. Section 4.29 of docs/writeup.md.
 
 namespace tt
 
@@ -43,17 +41,13 @@ pub struct Entry {
     pub clocked: bool
 }
 
-// A result's word, from the lowest bit: 16 for the move, 16 for the score, 8 for the depth, 2 for the
-// bound, 1 for `Entry.clocked`, 5 for the age, 16 for the lowest part of the hash. Without a bound the
-// slot is empty.
+// The first word of a slot, from the lowest bit: 16 for the move, 16 for the score, 8 for the depth,
+// 8 for the age, 2 for the bound, 1 for `Entry.clocked`. All zero means that the slot is empty.
 
 /// Added to a score, so that no stored one is negative.
 priv const SCORE_SHIFT: i32 = 32_768
 
-/// Ages count from 0 to 31 and start again.
-priv const AGES: u64 = 32
-
-priv fn pack(e: Entry, age: u64, hash: u64) -> u64 {
+priv fn pack(e: Entry, age: u8) -> u64 {
     let bound: u64 = match e.bound {
         .None => 0
         .Exact => 1
@@ -62,7 +56,7 @@ priv fn pack(e: Entry, age: u64, hash: u64) -> u64 {
     }
     let clocked: u64 = if e.clocked { 1 } else { 0 }
     e.best.bits().to_u64() | (e.score.to_i32() + SCORE_SHIFT).to_u64() << 16 | e.depth.to_u64() << 32
-        | bound << 40 | clocked << 42 | age << 43 | (hash & 0xFFFF) << 48
+        | age.to_u64() << 40 | bound << 48 | clocked << 50
 }
 
 priv fn unpack(data: u64) -> Entry {
@@ -70,21 +64,21 @@ priv fn unpack(data: u64) -> Entry {
         best: Move.from_bits((data & 0xFFFF).to_u16())
         score: ((data >> 16 & 0xFFFF).to_i32() - SCORE_SHIFT).to_i16()
         depth: depth_of(data).to_u8()
-        bound: match data >> 40 & 3 {
+        bound: match data >> 48 & 3 {
             1 => .Exact
             2 => .Lower
             3 => .Upper
             _ => .None
         }
-        clocked: data >> 42 & 1 != 0
+        clocked: data >> 50 & 1 != 0
     }
 }
 
-priv fn is_empty(data: u64) -> bool { data >> 40 & 3 == 0 }
+priv fn is_empty(data: u64) -> bool { data >> 48 & 3 == 0 }
 
 priv fn depth_of(data: u64) -> u64 { data >> 32 & 0xFF }
 
-priv fn age_of(data: u64) -> u64 { data >> 43 & 31 }
+priv fn age_of(data: u64) -> u8 { (data >> 40 & 0xFF).to_u8() }
 
 /// The depth that results of quiescence search are stored with. Real depths start at 1, so such a
 /// result never passes for one of them.
@@ -93,30 +87,26 @@ pub const QUIET_DEPTH: u64 = 0
 pub const DEFAULT_MB: u64 = 16
 pub const MAX_MB: u64 = 1024
 
-/// Results in a cluster.
-priv const SLOTS: u64 = 3
-/// Words in a cluster. 32 bytes, so two clusters fit in a cache line.
-priv const WORDS: u64 = 4
-
 pub struct Table {
-    /// Four for each cluster: three results as `pack` makes them, and the rest of their keys.
+    /// Two for each slot: what `pack` makes, and that combined with the hash. 16 bytes, so four
+    /// slots fit in a cache line.
     priv words: Vec<std.sync.Atomic<u64>>
-    /// Counts searches, to tell old results from new. Always below `AGES`.
-    priv age: u64
+    /// Counts searches, wrapping around, to tell old results from new.
+    priv age: u8
 }
 
 /// A size outside 1 to `MAX_MB` is moved into that range.
-pub fn Table.new(mb: u64) -> Table { Table { words: Vec.zeroed_atomic_u64(clusters_in(mb) * WORDS), age: 0 } }
+pub fn Table.new(mb: u64) -> Table { Table { words: Vec.zeroed_atomic_u64(slots(mb) * 2), age: 0 } }
 
 /// Holds nothing and takes no memory. Only to stand in for a table that is in use elsewhere.
 pub fn Table.none() -> Table { Table { words: [], age: 0 } }
 
-priv fn clusters_in(mb: u64) -> u64 { std.num.clamp(mb, 1, MAX_MB) * 32_768 }
+priv fn slots(mb: u64) -> u64 { std.num.clamp(mb, 1, MAX_MB) * 65_536 }
 
 /// Changes the size and forgets everything. Frees the old table before making the new one.
 pub fn Table.resize(mut t: Table, mb: u64) {
     t.words = []
-    t.words = Vec.zeroed_atomic_u64(clusters_in(mb) * WORDS)
+    t.words = Vec.zeroed_atomic_u64(slots(mb) * 2)
 }
 
 pub fn Table.clear(mut t: Table) {
@@ -124,85 +114,43 @@ pub fn Table.clear(mut t: Table) {
     t.age = 0
 }
 
-/// Call once per search, so that results of earlier ones make way first.
-pub fn Table.new_search(mut t: Table) { t.age = (t.age + 1) % AGES }
+/// Call once per search, so that it can replace results of earlier ones.
+@overflow(wrap)
+pub fn Table.new_search(mut t: Table) { t.age += 1 }
 
-/// Scales the hash to the number of clusters without a division. Always below `len`. This goes by the
-/// highest 25 bits at most, and the key has the lowest 37, so the two never say the same.
-priv fn cluster(hash: u64, len: u64) -> u64 { std.u64.mul_hi(hash, len) }
+/// Scales the hash to the number of slots without a division. Always below `len`.
+priv fn slot(hash: u64, len: u64) -> u64 { std.u64.mul_hi(hash, len) }
 
-/// Where the first word of the hash's cluster is.
-priv fn place(t: Table, hash: u64) -> u64 { cluster(hash, t.words.len() / WORDS) * WORDS }
+/// Where the first word of the hash's slot is.
+priv fn place(t: Table, hash: u64) -> u64 { slot(hash, t.words.len() / 2) * 2 }
 
 // `Relaxed` is enough: nothing else in memory depends on an entry, and `holds` tells whether its
-// two parts belong together.
+// two words belong together.
 priv fn load(t: Table, i: u64) -> u64 { t.words[i].load(.Relaxed) }
 
-/// Bits of each key in the fourth word.
-priv const CHECK_BITS: u64 = 21
-priv const CHECK_MASK: u64 = (1 << CHECK_BITS) - 1
-
-/// The part of the fourth word that belongs to a result: the next bits of the hash, combined with
-/// every bit of the result.
-priv fn check_of(data: u64, hash: u64) -> u64 {
-    (hash >> 16 ^ data ^ data >> CHECK_BITS ^ data >> 2 * CHECK_BITS) & CHECK_MASK
-}
-
-/// Whether slot `i` holds a result for this position. `checks` is the fourth word of the cluster.
-priv fn holds(data: u64, checks: u64, i: u64, hash: u64) -> bool {
-    data >> 48 == hash & 0xFFFF && !is_empty(data) && checks >> i * CHECK_BITS & CHECK_MASK == check_of(data, hash)
-}
+/// Whether the two words of a slot were written together, for this position.
+priv fn holds(data: u64, check: u64, hash: u64) -> bool { check ^ data == hash && !is_empty(data) }
 
 pub fn Table.probe(t: Table, hash: u64) -> Option<Entry> {
-    let c = place(t, hash)
-    let checks = load(t, c + SLOTS)
-    for i in 0..SLOTS {
-        let data = load(t, c + i)
-        if holds(data, checks, i, hash) { return .Some(unpack(data)) }
-    }
-    .None
+    let i = place(t, hash)
+    let data = load(t, i)
+    if holds(data, load(t, i + 1), hash) { .Some(unpack(data)) } else { .None }
 }
 
-/// How much a stored result is worth keeping: its depth, less 8 for every search since.
-priv fn worth(data: u64, now: u64) -> i32 {
-    if is_empty(data) { return std.i32.MIN }
-    depth_of(data).to_i32() - 8 * ((now + AGES - age_of(data)) % AGES).to_i32()
-}
-
-/// Saves a result found `ply` moves into the search. A result of the same position makes way, unless
-/// it is from this search and more than three plies deeper. An exact score always goes in. For a new
-/// position, the result in its cluster that is worth least makes way.
-///
-/// Results of quiescence search are worth less: they never replace a deeper result for the same
-/// position, however old, nor one of this search more than three plies deeper, even if exact.
-/// `clocked` says that a draw by the 50-move rule had a part in the score.
+/// Saves a result found `ply` moves into the search. A result from an earlier search always
+/// makes way. One from this search does unless it is more than three plies deeper. An exact score
+/// always goes in, except from quiescence search, which also never replaces a deeper result for the
+/// same position, however old. `clocked` says that a draw by the 50-move rule had a part in the score.
 pub fn Table.store(t: Table, hash: u64, best: Move, value: i32, depth: u64, bound: Bound, ply: u64, clocked: bool = false)
 requires depth < 256 {
-    let c = place(t, hash)
-    let checks = load(t, c + SLOTS)
-    let to: u64 = 0
-    let least = std.i32.MAX
-    let old: u64 = 0
-    let same = for i in 0..SLOTS {
-        let data = load(t, c + i)
-        if holds(data, checks, i, hash) {
-            to = i
-            old = data
-            break true
-        }
-        let w = worth(data, t.age)
-        if w < least {
-            least = w
-            to = i
-            old = data
-        }
-    } else { false }
-    let quiet = depth == QUIET_DEPTH
-    if (same || quiet) && !is_empty(old) && age_of(old) == t.age && depth + 3 < depth_of(old)
-        && (bound != Bound.Exact || quiet) {
+    let i = place(t, hash)
+    let old = load(t, i)
+    let same = holds(old, load(t, i + 1), hash)
+    if !is_empty(old) && age_of(old) == t.age && depth + 3 < depth_of(old)
+        && (bound != Bound.Exact || depth == QUIET_DEPTH) {
         return
     }
-    if same && quiet && depth_of(old) > QUIET_DEPTH { return }
+    if same && depth == QUIET_DEPTH && depth_of(old) > QUIET_DEPTH { return }
     let e = Entry {
         // A search that found no good move should not erase one found before.
         best: if best.is_none() && same { unpack(old).best } else { best }
@@ -211,10 +159,9 @@ requires depth < 256 {
         bound
         clocked
     }
-    let data = pack(e, t.age, hash)
-    let shift = to * CHECK_BITS
-    t.words[c + to].store(data, .Relaxed)
-    t.words[c + SLOTS].store(checks & ~(CHECK_MASK << shift) | check_of(data, hash) << shift, .Relaxed)
+    let data = pack(e, t.age)
+    t.words[i].store(data, .Relaxed)
+    t.words[i + 1].store(hash ^ data, .Relaxed)
 }
 
 /// The score as seen `ply` moves into the current search.
@@ -246,14 +193,12 @@ priv fn from_root(value: i32, ply: u64) -> i16 {
 
 priv fn limited(value: i32) -> i32 { std.num.clamp(value, -MAX_STORED, MAX_STORED) }
 
-/// How many slots in a thousand the current search has filled, judged by the first thousand clusters.
+/// How many slots in a thousand the current search has filled, judged by the first thousand.
 pub fn Table.permille_used(t: Table) -> u64 {
     let n: u64 = 0
-    for c in 0..1000 {
-        for i in 0..SLOTS {
-            let data = load(t, c * WORDS + i)
-            if !is_empty(data) && age_of(data) == t.age { n += 1 }
-        }
+    for i in 0..1000 {
+        let data = load(t, i * 2)
+        if !is_empty(data) && age_of(data) == t.age { n += 1 }
     }
-    n / SLOTS
+    n
 }

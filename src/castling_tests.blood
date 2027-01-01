@@ -1,0 +1,158 @@
+// Copyright (C) 2026 Faltiy
+// SPDX-License-Identifier: GPL-3.0-only
+
+namespace board
+
+/// The first rank of Chess960 start position `n`, from 0 to 959, in Scharnagl's numbering. 518 is
+/// the usual one.
+priv fn back_rank(n: u64) -> str {
+    let rank: [u8; 8] = ['-'; 8]
+    rank[n % 4 * 2 + 1] = 'B'
+    rank[n / 4 % 4 * 2] = 'B'
+    place_free(mut rank, n / 16 % 6, 'Q')
+    // The two knights among the five squares left.
+    let knights = [(0u64, 1u64), (0, 2), (0, 3), (0, 4), (1, 2), (1, 3), (1, 4), (2, 3), (2, 4), (3, 4)]
+    let (first, second) = knights[n / 96]
+    place_free(mut rank, second, 'N')
+    place_free(mut rank, first, 'N')
+    let rest: [u8; 3] = ['R', 'K', 'R']
+    for c in rest { place_free(mut rank, 0, c) }
+    let out = ""
+    for i in 0..8 { out.push_byte(rank[i] & 127) }
+    out
+}
+
+/// Puts a piece on the free square with `skip` free ones before it.
+priv fn place_free(mut rank: [u8; 8], skip: u64, piece: u8) {
+    let left = skip
+    for i in 0..8 {
+        if rank[i] != '-' { continue }
+        if left == 0 {
+            rank[i] = piece
+            return
+        }
+        left -= 1
+    }
+}
+
+/// A start position with each side shuffled by its own number.
+pub fn shuffled_fen(white: u64, black: u64) -> str {
+    "${std.text.ascii_lower_str(back_rank(black))}/pppppppp/8/8/8/8/PPPPPPPP/${back_rank(white)} w KQkq - 0 1"
+}
+
+priv fn error_960(fen: str) -> Option<FenError> { (try Board.from_fen_960(fen)).err() }
+
+test "the shuffled start positions" {
+    assert back_rank(518) == "RNBQKBNR" && back_rank(0) == "BBQNNRKR" && back_rank(959) == "RKRNNQBB"
+    for n in 0..960 {
+        let b = Board.from_fen_960(shuffled_fen(n, 959 - n))?
+        assert b.broken_invariant() == Option.None
+        assert b.castling == ALL_CASTLING
+        assert Board.from_fen_960(b.to_fen())?.to_fen() == b.to_fen()
+    }
+}
+
+test "both ways to write Chess960 castling rights" {
+    for (given, want) in [
+        ("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1", "HAha"),
+        ("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w ahAH - 0 1", "HAha"),
+        ("1r2k1r1/8/8/8/8/8/8/1R2K1R1 w KQkq - 0 1", "GBgb"),
+        ("1r2k1r1/8/8/8/8/8/8/1R2K1R1 b Gb - 0 1", "Gb"),
+        // `K` is the outer rook; only a letter can mean the inner one.
+        ("4k3/8/8/8/8/8/8/1K1R1R2 w K - 0 1", "F"),
+        ("4k3/8/8/8/8/8/8/1K1R1R2 w D - 0 1", "D"),
+        ("4k3/8/8/8/8/8/8/4K3 w - - 0 1", "-"),
+    ] {
+        let fields = Board.from_fen_960(given)?.to_fen().split(" ")
+        std.test.assert_eq(given, fields[2], want)
+    }
+}
+
+test "impossible Chess960 castling rights" {
+    let rest = "- 0 1"
+    assert error_960("4k3/8/8/8/8/8/8/RK5R w KX $rest") == Option.Some(FenError.BadCastling)
+    assert error_960("4k3/8/8/8/8/8/8/RK5R w K- $rest") == Option.Some(FenError.BadCastling)
+    assert error_960("4k3/8/8/8/8/8/8/RK5R w KH $rest") == Option.Some(FenError.BadCastling)
+    assert error_960("4k3/8/8/8/8/8/8/1K1R1R2 w DF $rest") == Option.Some(FenError.BadCastling)
+    // No rook there, the king itself, no rook on that side, and a king that has left its rank.
+    assert error_960("4k3/8/8/8/8/8/8/RK5R w C $rest") == Option.Some(FenError.CastlingImpossible)
+    assert error_960("4k3/8/8/8/8/8/8/RK5R w B $rest") == Option.Some(FenError.CastlingImpossible)
+    assert error_960("4k3/8/8/8/8/8/8/RK6 w K $rest") == Option.Some(FenError.CastlingImpossible)
+    assert error_960("4k3/8/8/8/8/8/1K6/R6R w K $rest") == Option.Some(FenError.CastlingImpossible)
+    assert error_960("4k3/8/8/8/8/8/8/RK5R w h $rest") == Option.Some(FenError.CastlingImpossible)
+    // Without Chess960, castling starts from the usual squares only.
+    assert (try Board.from_fen("4k3/8/8/8/8/8/8/RK5R w K $rest")).err() == Option.Some(FenError.CastlingImpossible)
+}
+
+/// Castles on a Chess960 board, and checks the result and that undoing restores everything.
+priv fn check_castling(fen: str, kingside: bool, text: str, want: str) needs { std.test.Asserts } fails { FenError } {
+    let b = Board.from_fen_960(fen)?
+    let (before, hash) = (b.to_fen(), b.hash)
+    assert b.can_castle(kingside)
+    let flag = if kingside { FLAG_KING_CASTLE } else { FLAG_QUEEN_CASTLE }
+    let m = Move.new(b.king_square(b.side), castled_king(b.side, kingside), flag)
+    std.test.assert_eq(fen, b.setup.to_uci(m), text)
+    b.make_move(m)
+    std.test.assert_eq("$text in $fen", b.to_fen(), want)
+    assert b.broken_invariant() == Option.None
+    assert b.hash == Board.from_fen_960(want)?.hash
+    b.unmake_move(m)
+    std.test.assert_eq("undo $text", b.to_fen(), before)
+    assert b.broken_invariant() == Option.None && b.hash == hash
+}
+
+test "castling where the pieces share squares" {
+    // The usual one, and both pieces trade places.
+    check_castling("4k3/8/8/8/8/8/8/R3K2R w HA - 0 1", true, "e1h1", "4k3/8/8/8/8/8/8/R4RK1 b - - 1 1")?
+    check_castling("4k3/8/8/8/8/8/8/5KR1 w G - 0 1", true, "f1g1", "4k3/8/8/8/8/8/8/5RK1 b - - 1 1")?
+    check_castling("2rk4/8/8/8/8/8/8/4K3 b c - 0 1", false, "d8c8", "2kr4/8/8/8/8/8/8/4K3 w - - 1 2")?
+    // Only the rook moves, and only the king does.
+    check_castling("4k3/8/8/8/8/8/8/6KR w H - 0 1", true, "g1h1", "4k3/8/8/8/8/8/8/5RK1 b - - 1 1")?
+    check_castling("4k3/8/8/8/8/8/8/3RK3 w D - 0 1", false, "e1d1", "4k3/8/8/8/8/8/8/2KR4 b - - 1 1")?
+    // The king lands where the rook was, and the rook where the king was.
+    check_castling("4k3/8/8/8/8/8/8/1K4R1 w G - 0 1", true, "b1g1", "4k3/8/8/8/8/8/8/5RK1 b - - 1 1")?
+    check_castling("4k3/8/8/8/8/8/8/R2K4 w A - 0 1", false, "d1a1", "4k3/8/8/8/8/8/8/2KR4 b - - 1 1")?
+}
+
+test "when Chess960 castling is not allowed" {
+    for (fen, kingside, want) in [
+        // The rook on b1 shields c1 from a1, and would leave.
+        ("4k3/8/8/8/8/8/8/qRK5 w B - 0 1", false, false),
+        ("4k3/8/8/8/8/8/8/bRK5 w B - 0 1", false, true),
+        // The rook's own way: pieces block it, attacks do not.
+        ("1r2k3/8/8/8/8/8/8/R3K3 w A - 0 1", false, true),
+        ("4k3/8/8/8/8/8/8/RN2K3 w A - 0 1", false, false),
+        ("4k3/8/8/8/8/8/8/1RK1N3 w B - 0 1", false, true),
+        ("4k3/8/8/8/8/8/8/1RKN4 w B - 0 1", false, false),
+        // The king's way, and where it ends.
+        ("4kr2/8/8/8/8/8/8/1K5R w H - 0 1", true, false),
+        ("4k1r1/8/8/8/8/8/8/1K5R w H - 0 1", true, false),
+        ("4k2r/8/8/8/8/8/8/1K5R w H - 0 1", true, true),
+        ("1r2k3/8/8/8/8/8/8/1K5R w H - 0 1", true, false),
+    ] {
+        std.test.assert_eq(fen, Board.from_fen_960(fen)?.can_castle(kingside), want)
+    }
+}
+
+test "random Chess960 games stay consistent" (seed: u64, mut t: std.Tape) {
+    let b = Board.from_fen_960(shuffled_fen(t.pick(960), t.pick(960)))?
+    let played: Vec<Move> = []
+    let seen: Vec<str> = []
+    for _ in 0..80 {
+        let list = MoveList.new()
+        movegen.legal(b, mut list)
+        if list.is_empty() { break }
+        let m = list.at(t.pick(list.len()))
+        // Castling is rare among all the moves, so take it half of the times it is there.
+        for i in 0..list.len() { if list.at(i).is_castle() && t.pick(2) == 0 { m = list.at(i) } }
+        assert movegen.parse_uci(b, b.setup.to_uci(m))? == m
+        seen.push("${b.to_fen()} ${b.hash}")
+        played.push(m)
+        b.make_move(m)
+        assert b.broken_invariant() == Option.None
+    }
+    while !played.is_empty() {
+        b.unmake_move(played.pop()?)
+        assert "${b.to_fen()} ${b.hash}" == seen.pop()?
+    }
+}

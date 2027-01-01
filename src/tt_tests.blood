@@ -10,13 +10,6 @@ priv fn a_move() -> Move { Move.new(Square.from_index(12), Square.from_index(28)
 /// For `probe` in tests, where a missing entry should fail the next comparison.
 priv const EMPTY: Entry = Entry { best: MOVE_NONE, score: 0, depth: 0, bound: Bound.None, clocked: false }
 
-/// Another position in the same cluster as `HASH`, for 0 to 3. The first is `HASH` itself.
-priv fn neighbor(i: u64) -> u64 { HASH + i }
-
-priv fn depth_at(t: Table, hash: u64) -> Option<u64> {
-    if t.probe(hash) is .Some(e) { .Some(e.depth.to_u64()) } else { .None }
-}
-
 test "what is stored is found again, and nothing else" {
     let t = Table.new(1)
     assert t.probe(HASH).is_none() && t.probe(0).is_none()
@@ -25,11 +18,8 @@ test "what is stored is found again, and nothing else" {
         t.store(HASH, a_move(), -57, 9, bound, 3)
         let .Some(e) = t.probe(HASH) else { assert false; return }
         assert e.best == a_move() && e.score_at(8) == -57 && e.depth == 9 && e.bound == bound
-        // Same cluster, different position, whichever bit of the key differs.
-        for bit in 0..37u64 {
-            assert place(t, HASH ^ 1 << bit) == place(t, HASH)
-            assert t.probe(HASH ^ 1 << bit).is_none()
-        }
+        // Same slot, different position.
+        assert t.probe(HASH ^ 1).is_none()
     }
     t.clear()
     assert t.probe(HASH).is_none()
@@ -85,47 +75,25 @@ test "a score of any size can be stored, read and negated" {
     }
 }
 
-test "deeper results of the same position and search are kept" {
+test "deeper results of the same search are kept" {
     let t = Table.new(1)
+    let other = HASH ^ 1
     t.store(HASH, a_move(), 1, 10, Bound.Lower, 0)
-    t.store(HASH, a_move(), 2, 6, Bound.Lower, 0)
-    assert depth_at(t, HASH) == .Some(10)
-    t.store(HASH, a_move(), 2, 7, Bound.Lower, 0)
-    assert depth_at(t, HASH) == .Some(7)
+    t.store(other, a_move(), 2, 6, Bound.Lower, 0)
+    assert t.probe(HASH).is_some() && t.probe(other).is_none()
+    t.store(other, a_move(), 2, 7, Bound.Lower, 0)
+    assert t.probe(HASH).is_none() && t.probe(other).is_some()
     // An exact score always goes in, and so does anything once a new search has begun.
     t.store(HASH, a_move(), 1, 1, Bound.Exact, 0)
-    assert depth_at(t, HASH) == .Some(1)
+    assert t.probe(HASH).is_some()
     t.store(HASH, a_move(), 1, 60, Bound.Exact, 0)
     t.new_search()
-    t.store(HASH, a_move(), 2, 1, Bound.Upper, 0)
-    assert depth_at(t, HASH) == .Some(1)
-}
-
-test "a cluster holds three positions, and the shallowest makes way" {
-    for order in [[5u64, 9, 7], [9, 7, 5], [7, 5, 9]] {
-        let t = Table.new(1)
-        for i in 0..3u64 { t.store(neighbor(i), a_move(), 1, order[i], Bound.Lower, 0) }
-        for i in 0..3u64 { assert depth_at(t, neighbor(i)) == .Some(order[i]) }
-        // However shallow the new one is: what was just searched is likely to be needed soon.
-        t.store(neighbor(3), a_move(), 1, 1, Bound.Upper, 0)
-        assert depth_at(t, neighbor(3)) == .Some(1)
-        for i in 0..3u64 { assert t.probe(neighbor(i)).is_some() == (order[i] != 5) }
-    }
-}
-
-test "every search since makes a result worth 8 plies less" {
-    for (searches, old_stays) in [(0u64, true), (1, true), (2, false), (31, false)] {
-        let t = Table.new(1)
-        // Also where the age starts again at 0.
-        for _ in 0..30 { t.new_search() }
-        t.store(HASH, a_move(), 1, 20, Bound.Lower, 0)
-        for _ in 0..searches { t.new_search() }
-        for i in 1..4u64 { t.store(neighbor(i), a_move(), 1, 10, Bound.Lower, 0) }
-        assert t.probe(HASH).is_some() == old_stays
-    }
+    t.store(other, a_move(), 2, 1, Bound.Upper, 0)
+    assert t.probe(other).is_some()
 }
 
 test "results of quiescence search never push out deeper ones" {
+    let other = HASH ^ 1
     for bound in [Bound.Exact, Bound.Lower, Bound.Upper] {
         for depth in [1u64, 3, 4, 127] {
             let t = Table.new(1)
@@ -137,19 +105,19 @@ test "results of quiescence search never push out deeper ones" {
                 assert e.depth.to_u64() == depth && e.score_at(0) == 1
                 t.new_search()
             }
-            // For another one, only if all three are old or hardly deeper. Exact scores are no exception.
-            for i in 0..3u64 { t.store(neighbor(i), a_move(), 1, depth, Bound.Upper, 0) }
-            t.store(neighbor(3), a_move(), 2, QUIET_DEPTH, bound, 0)
-            assert t.probe(neighbor(3)).is_some() == (depth <= 3)
+            // For another one, only if it is old or hardly deeper. Exact scores are no exception.
+            t.store(HASH, a_move(), 1, depth, Bound.Upper, 0)
+            t.store(other, a_move(), 2, QUIET_DEPTH, bound, 0)
+            assert t.probe(other).is_some() == (depth <= 3)
             t.new_search()
-            t.store(neighbor(3), a_move(), 2, QUIET_DEPTH, bound, 0)
-            assert t.probe(neighbor(3)).is_some()
+            t.store(other, a_move(), 2, QUIET_DEPTH, bound, 0)
+            assert t.probe(other).is_some()
         }
         // A real search, even one ply deep, replaces them.
         let t = Table.new(1)
         t.store(HASH, a_move(), 2, QUIET_DEPTH, Bound.Exact, 0)
         t.store(HASH, a_move(), 1, 1, bound, 0)
-        assert depth_at(t, HASH) == .Some(1)
+        assert (t.probe(HASH) ?? EMPTY).depth == 1
     }
 }
 
@@ -158,21 +126,16 @@ test "a result without a move keeps the known one for that position only" {
     t.store(HASH, a_move(), 1, 3, Bound.Lower, 0)
     t.store(HASH, MOVE_NONE, -5, 4, Bound.Upper, 0)
     assert (t.probe(HASH) ?? EMPTY).best == a_move() && (t.probe(HASH) ?? EMPTY).bound == Bound.Upper
-    // Also if the new position takes its slot.
-    for i in 1..4u64 {
-        t.store(neighbor(i), MOVE_NONE, -5, 4, Bound.Upper, 0)
-        let .Some(e) = t.probe(neighbor(i)) else { assert false; return }
-        assert e.best.is_none()
-    }
-    assert t.probe(HASH).is_none()
+    t.store(HASH ^ 1, MOVE_NONE, -5, 4, Bound.Upper, 0)
+    assert (t.probe(HASH ^ 1) ?? EMPTY).best.is_none()
 }
 
-test "clusters stay in range for every hash and size" {
+test "slots stay in range for every hash and size" {
     for mb in [0u64, 1, 2, 3, 16, 1000, 1024, 5000, std.u64.MAX] {
-        let n = clusters_in(mb)
-        assert n >= 32_768 && n <= 1024 * 32_768
-        for hash in [0u64, 1, HASH, 1 << 63, std.u64.MAX - 1, std.u64.MAX] { assert cluster(hash, n) < n }
-        assert cluster(std.u64.MAX, n) == n - 1
+        let n = slots(mb)
+        assert n >= 65_536 && n <= 1024 * 65_536
+        for hash in [0u64, 1, HASH, 1 << 63, std.u64.MAX - 1, std.u64.MAX] { assert slot(hash, n) < n }
+        assert slot(std.u64.MAX, n) == n - 1
     }
 }
 
@@ -180,7 +143,7 @@ test "resizing empties the table each time" {
     let t = Table.new(1)
     for mb in [2u64, 1, 4, 1, 0, 3] {
         t.resize(mb)
-        assert t.words.len() == clusters_in(mb) * WORDS && t.probe(std.u64.MAX).is_none()
+        assert t.words.len() == slots(mb) * 2 && t.probe(std.u64.MAX).is_none()
         t.store(std.u64.MAX, a_move(), 1, 1, Bound.Exact, 0)
         assert t.probe(std.u64.MAX).is_some()
     }
@@ -188,12 +151,10 @@ test "resizing empties the table each time" {
 
 test "the age wraps around and usage counts the current search only" {
     let t = Table.new(1)
-    for _ in 0..31 { t.new_search() }
+    for _ in 0..255 { t.new_search() }
     assert t.permille_used() == 0
-    // Cluster `i` of 32,768 begins at hash `i << 49`. This fills all of every fourth one.
-    for i in 0..250u64 {
-        for k in 1..4u64 { t.store(i * 4 << 49 | k, a_move(), 0, 1, Bound.Exact, 0) }
-    }
+    // Slot `i` of 65,536 begins at hash `i << 48`.
+    for i in 0..250u64 { t.store(i * 4 << 48 | 1, a_move(), 0, 1, Bound.Exact, 0) }
     assert t.permille_used() == 250
     t.new_search()
     assert t.age == 0 && t.permille_used() == 0
@@ -211,15 +172,14 @@ test "every field survives packing" {
     for score in [-32_767i16, -1, 0, 1, 32_767] {
         for depth in [0u8, 1, 127, 255] {
             for bound in [Bound.Exact, Bound.Lower, Bound.Upper] {
-                for age in [0u64, 1, 31] {
+                for age in [0u8, 1, 255] {
                     for best in [MOVE_NONE, a_move(), Move.from_bits(std.u16.MAX)] {
                         for clocked in [false, true] {
-                            let data = pack(Entry { best, score, depth, bound, clocked }, age, HASH)
+                            let data = pack(Entry { best, score, depth, bound, clocked }, age)
                             let e = unpack(data)
                             assert e.best == best && e.score == score && e.depth == depth
                             assert e.bound == bound && e.clocked == clocked
                             assert !is_empty(data) && age_of(data) == age && depth_of(data) == depth.to_u64()
-                            assert data >> 48 == HASH & 0xFFFF
                         }
                     }
                 }
@@ -228,25 +188,25 @@ test "every field survives packing" {
     }
 }
 
-test "a result with the rest of another one's key is never used" {
+test "an entry made of two results is never used" {
     let t = Table.new(1)
-    let c = place(t, HASH)
-    // The same position, and others that differ in either part of the key or in both.
-    for second in [HASH, HASH ^ 1, HASH ^ 1 << 16, HASH ^ 1 << 36, HASH ^ 1 << 36 ^ 1] {
+    let other = HASH ^ 1
+    let i = place(t, HASH)
+    assert i == place(t, other)
+    // The same position and another one, with a different result.
+    for second in [HASH, other] {
         t.clear()
         t.store(HASH, a_move(), 100, 5, Bound.Exact, 0)
-        let (data, checks) = (load(t, c), load(t, c + SLOTS))
-        t.clear()
+        let (data, check) = (load(t, i), load(t, i + 1))
         t.store(second, MOVE_NONE, -7, 6, Bound.Upper, 0)
-        let (new_data, new_checks) = (load(t, c), load(t, c + SLOTS))
-        for (a, b) in [(data, new_checks), (new_data, checks), (0u64, checks), (data, 0u64)] {
-            t.clear()
-            t.words[c].store(a, .Relaxed)
-            t.words[c + SLOTS].store(b, .Relaxed)
-            assert t.probe(HASH).is_none() && t.probe(second).is_none()
-            // And it does not stand in the way of new results.
-            for i in 0..3u64 { t.store(neighbor(i), a_move(), 3, 9, Bound.Exact, 0) }
-            for i in 0..3u64 { assert depth_at(t, neighbor(i)) == .Some(9) }
+        let (new_data, new_check) = (load(t, i), load(t, i + 1))
+        for (a, b) in [(data, new_check), (new_data, check), (0u64, check), (data, 0u64)] {
+            t.words[i].store(a, .Relaxed)
+            t.words[i + 1].store(b, .Relaxed)
+            assert t.probe(HASH).is_none() && t.probe(other).is_none()
+            // And it does not stand in the way of a new result.
+            t.store(HASH, a_move(), 3, 9, Bound.Exact, 0)
+            assert (t.probe(HASH) ?? EMPTY).score_at(0) == 3
         }
     }
 }
@@ -256,23 +216,20 @@ priv fn numbered_store(t: Table, hash: u64, n: u64) {
     t.store(hash, Move.from_bits((n % 65_535 + 1).to_u16()), (n % 20_000).to_i32(), n % 4, Bound.Exact, 0, n % 2 == 1)
 }
 
-/// The first two differ only in the part of the key that is not beside the result.
-priv fn hammered(i: u64) -> u64 { HASH ^ [0u64, 1 << 16, 1, 1 << 36 | 1][i] }
-
-/// Writes to one cluster and reads from it, for four positions, so that slots change hands. Returns how often it found a result,
+/// Writes to one slot and reads from it, for two positions. Returns how often it found a result,
 /// and how many of those were wrong.
 priv fn hammer(t: Table, first: u64, rounds: u64) -> (u64, u64) {
     let hits: u64 = 0
     let wrong: u64 = 0
     for i in 0..rounds {
-        // The lowest two bits of the number say which of the positions it is for.
+        // The lowest bit of the number says which of the two positions it is for.
         let n = first + i * 7
-        numbered_store(t, hammered(n % 4), n)
-        for side in 0..4u64 {
-            if t.probe(hammered(side)) is .Some(e) {
+        numbered_store(t, HASH ^ n % 2, n)
+        for side in 0..2u64 {
+            if t.probe(HASH ^ side) is .Some(e) {
                 hits += 1
                 let m = e.best.bits().to_u64() - 1
-                let fits = m % 4 == side && e.score_at(0) == (m % 20_000).to_i32() && e.depth.to_u64() == m % 4
+                let fits = m % 2 == side && e.score_at(0) == (m % 20_000).to_i32() && e.depth.to_u64() == m % 4
                     && e.bound == Bound.Exact && e.clocked == (m % 2 == 1)
                 if !fits { wrong += 1 }
             }
@@ -281,7 +238,7 @@ priv fn hammer(t: Table, first: u64, rounds: u64) -> (u64, u64) {
     (hits, wrong)
 }
 
-test "threads that write to one cluster at the same time never read a mixed result" {
+test "threads that write to one slot at the same time never read a mixed result" {
     provide { std.tasks.PoolTasks } {
         let t = Table.new(1)
         // Numbers stay below 65,535, where `numbered_store` starts again.

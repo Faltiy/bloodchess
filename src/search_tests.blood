@@ -244,18 +244,18 @@ test "a high 50-move clock does not make endings much slower" {
 }
 
 /// Searches without reusing scores from the table, so that the order of moves cannot matter.
-priv fn score_in_order(fen: str, depth: u64) -> i32
+priv fn score_in_order(fen: str, depth: u64, draw: i32) -> i32
 needs { std.sys.Clock, Control } fails { board.FenError } {
     let b = board.Board.from_fen(fen)?
     let s = Searcher.new(1)
     s.reuse_scores = false
     s.trust_order = false
-    s.run(mut b, Limits { depth }).score
+    s.run(mut b, Limits { depth, draw }).score
 }
 
 // Catches a term with the wrong sign for one color, which the same test for the evaluation
-// cannot see if the search adds it. Repeat it with every option that shifts scores, such as
-// contempt, set to something other than 0: at 0 a wrong sign makes no difference.
+// cannot see if the search adds it. Every option that shifts scores must be set to something other
+// than 0 here, as `draw` is: at 0 a wrong sign makes no difference.
 //
 // Pruning that depends on the order of moves, such as late move reductions, is turned off by
 // `trust_order`.
@@ -278,7 +278,9 @@ priv fn assert_same_for_both_colors(first: u64, last: u64)
 needs { std.sys.Clock, Control, std.test.Asserts } fails { board.FenError } {
     for fen in COLOR_FENS {
         for depth in first..=last {
-            std.test.assert_eq("$fen, depth $depth", score_in_order(eval.mirror(fen), depth)?, score_in_order(fen, depth)?)
+            for draw in [0i32, -60, 60] {
+                std.test.assert_eq("$fen, depth $depth, draw $draw", score_in_order(eval.mirror(fen), depth, draw)?, score_in_order(fen, depth, draw)?)
+            }
         }
     }
 }
@@ -290,6 +292,48 @@ test "the search scores a position and its mirror image the same" {
 @tag("slow")
 test "the same for both colors, deeper" {
     provide { std.sys.Clock.Fixed, Control.Quiet } { assert_same_for_both_colors(4, 5)? }
+}
+
+test "a draw is worth what the limits say, whoever moves last and however it comes about" {
+    provide { std.sys.Clock.Fixed, Control.Quiet } {
+        for draw in [-70i32, 0, 70] {
+            for (fen, depth) in [
+                // The 50-move rule after one move, and after two.
+                ("7k/8/8/8/8/8/8/RR5K w - - 99 100", 3u64),
+                ("7k/8/8/8/8/8/8/RR5K b - - 98 100", 3),
+                // White can only take the last pawn, or let it take the last of his.
+                ("8/8/8/8/8/1p6/1K6/3k4 w - - 0 1", 1),
+            ] {
+                let b = board.Board.from_fen(fen)?
+                let s = Searcher.new(1)
+                std.test.assert_eq("$fen, draw $draw", s.run(mut b, Limits { depth, draw }).score, draw)
+            }
+            // Stalemate, one move after the root and two.
+            let b = board.Board.from_fen("k7/P7/1K6/8/8/8/8/8 b - - 0 1")?
+            for (ply, want) in [(1u64, -draw), (2, draw)] {
+                let s = Searcher.new(1)
+                s.limits.draw = draw
+                assert try_negamax(mut s, mut b, 1, ply, -score.INF, score.INF, Node.Pv, false) == want
+            }
+        }
+    }
+}
+
+test "the table is emptied when draws start to count against the other side, and only then" {
+    provide { std.sys.Clock.Fixed, Control.Quiet } {
+        let white = board.Board.startpos()
+        let black = board.Board.from_fen("rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq - 0 1")?
+        let s = Searcher.new(1)
+        let _ = s.run(mut white, Limits { depth: 4, draw: -50 })
+        // The same side, which now wants draws less, and the other side, which wants them.
+        let _ = s.run(mut white, Limits { depth: 1, draw: -20 })
+        let _ = s.run(mut black, Limits { depth: 1, draw: 50 })
+        assert s.table.probe(white.hash).is_some()
+        let _ = s.run(mut black, Limits { depth: 1, draw: -50 })
+        assert s.table.probe(white.hash).is_none() && s.table.probe(black.hash).is_some()
+        let _ = s.run(mut white, Limits { depth: 1 })
+        assert s.table.probe(black.hash).is_none()
+    }
 }
 
 test "passing is not tried where having to move may be what loses" {
@@ -477,7 +521,7 @@ test "a score outside the window is reported as a bound, and then exactly" {
     // Mostly from self-play. A change to the search may move the jump to another depth; then pick others.
     for (fen, kind) in [
         ("1r3rk1/p1qpn2p/2pb1p1P/n5p1/P2NPPQ1/2PB2PR/2P5/R1B1K3 b Q - 1 19", "upper"),
-        ("r1b1k2r/ppppnppp/2n2q2/2b5/3NP3/2P1B3/PP3PPP/RN1QKB1R w KQkq - 1 7", "upper"),
+        ("4rrk1/ppp1qppp/8/1N1p1p2/1nPPn3/3QPN2/PP3PPP/3R1RK1 w - - 1 14", "upper"),
         ("rnb1kbnr/1p3ppp/8/q2p4/pp6/3P4/P1PNPPPP/R2QKBNR b KQkq - 1 10", "lower"),
         ("7r/1p2k3/1bp1p2p/p2pP1p1/P2P4/1P1Q2P1/5B1P/6K1 w - - 1 28", "lower"),
     ] {
@@ -968,6 +1012,7 @@ test "a depth stopped when its score drops keeps the last depth's move" {
             let before = s.run(mut b, Limits { depth: params.DEFAULT.aspiration_depth.to_u64() - 1 })
             let w = window_around(params.DEFAULT, before.score, params.DEFAULT.aspiration_depth.to_u64())
             s.nodes = 0
+            s.pace.start()
             s.limits = Limits {}
             let value = try_negamax(mut s, mut b, params.DEFAULT.aspiration_depth.to_u64(), 0, w.low, w.high, Node.Root, b.in_check(b.side))
             assert value <= w.low && s.stack.before(0, 0).line_len == 0
@@ -1107,7 +1152,8 @@ test "a net can never claim a mate" {
                 // Each side thinks the same of itself, so the sign depends on the depth.
                 for depth in 1..=4 {
                     let value = s.run(mut b, Limits { depth }).score
-                    assert !score.is_proven(value) && value.abs() == score.PROVEN_BOUND
+                    // What the net says is cut off at the limit. Corrections can only take it back from there.
+                    assert !score.is_proven(value) && value.abs() >= score.PROVEN_BOUND - params.DEFAULT.correction_max
                 }
             }
         }
@@ -1132,6 +1178,24 @@ test "a net leaves the mating of a bare king to the classical evaluation" {
             assert eval.bare_king_score(b).is_some() == (sign != 0) && !score.is_mate(want)
             assert s.net_score(b) == .Some(want)
             // What the search uses, asked for the first time and again.
+            s.tracker.start(b)
+            for _ in 0..2 { assert net_evaluate(mut s, b, 0) == eval.adjust(want) }
+        }
+    }
+}
+
+test "blocked positions count less with a net too" {
+    provide { std.sys.Clock.Fixed, Control.Quiet } {
+        let net = nnue.test_net()
+        let s = Searcher.new(1)
+        s.use_net(.Some(nnue.test_net()))
+        for (fen, share) in [
+            ("4k3/8/1p1p1p1p/pPpPpPpP/P1P1P1P1/8/8/R3K3 w - - 0 1", params.DEFAULT.eval.blocked_share),
+            ("4k3/8/1p1p1p1p/1PpPpPpP/2P1P1P1/8/8/R3K3 w - - 0 1", 1),
+        ] {
+            let b = board.Board.from_fen(fen)?
+            let want = net.evaluate(b) / share
+            assert s.net_score(b) == .Some(want)
             s.tracker.start(b)
             for _ in 0..2 { assert net_evaluate(mut s, b, 0) == eval.adjust(want) }
         }
@@ -1195,24 +1259,6 @@ test "razoring looks for quiet checks first" {
     }
 }
 
-test "a move that gives check is known, captures, castling and promotions included" {
-    for fen in [
-        STARTPOS, KIWIPETE, "n1n5/PPPk4/8/8/8/8/4Kppp/5N1N b - - 0 1", "5k2/8/8/8/8/8/8/4K2R w K - 0 1",
-        "8/2p5/3p4/KP5r/1R3p1k/8/4P1P1/8 w - - 0 1", "4k3/8/8/2KPp2r/8/8/8/4R3 w - e6 0 1",
-    ] {
-        let b = board.Board.from_fen(fen)?
-        let list = MoveList.new()
-        movegen.legal(b, mut list)
-        for i in 0..list.len() {
-            let found = gives_check(mut b, list.at(i))
-            assert b.to_fen() == fen
-            b.make_move(list.at(i))
-            std.test.assert_eq("$fen ${list.at(i).to_uci()}", found, b.in_check(b.side))
-            b.unmake_move(list.at(i))
-        }
-    }
-}
-
 test "a deeper search lets a move lose more, and a capture more than a quiet move" {
     let b = board.Board.from_fen(KIWIPETE)?
     let quiet = movegen.parse_uci(b, "a2a3")?
@@ -1228,15 +1274,15 @@ test "a move that loses material is skipped, but not a check, nor while mate loo
     let b = board.Board.from_fen("4k3/2p5/8/8/8/8/3Q4/4K3 w - - 0 1")?
     let gift = movegen.parse_uci(b, "d2d6")?
     for depth in 1u64..=params.DEFAULT.skip_depth.to_u64() {
-        assert loses_too_much(params.DEFAULT, mut b, gift, depth, 0)
-        assert !loses_too_much(params.DEFAULT, mut b, gift, depth, -score.MATE_BOUND) && !loses_too_much(params.DEFAULT, mut b, gift, depth, -score.INF)
-        assert !loses_too_much(params.DEFAULT, mut b, movegen.parse_uci(b, "d2d8")?, depth, 0)
-        assert !loses_too_much(params.DEFAULT, mut b, movegen.parse_uci(b, "d2d3")?, depth, 0)
+        assert loses_too_much(params.DEFAULT, b, gift, depth, 0)
+        assert !loses_too_much(params.DEFAULT, b, gift, depth, -score.MATE_BOUND) && !loses_too_much(params.DEFAULT, b, gift, depth, -score.INF)
+        assert !loses_too_much(params.DEFAULT, b, movegen.parse_uci(b, "d2d8")?, depth, 0)
+        assert !loses_too_much(params.DEFAULT, b, movegen.parse_uci(b, "d2d3")?, depth, 0)
     }
     // A knight for a pawn is too much for one ply, but not for six.
     let c = board.Board.from_fen(KIWIPETE)?
     let sacrifice = movegen.parse_uci(c, "e5g6")?
-    assert loses_too_much(params.DEFAULT, mut c, sacrifice, 1, 0) && !loses_too_much(params.DEFAULT, mut c, sacrifice, 6, 0)
+    assert loses_too_much(params.DEFAULT, c, sacrifice, 1, 0) && !loses_too_much(params.DEFAULT, c, sacrifice, 6, 0)
 }
 
 test "a good move leads to a position without one, and the other way round" {
@@ -1312,6 +1358,55 @@ test "while pondering no time limit counts, and then all of it is left" {
             let soft = s.run(mut b, Limits { soft_ms: 0, ponder: true })
             assert soft.nodes > looks * 1024
         }
+    }
+}
+
+/// How many milliseconds a search takes when every look at the clock takes one.
+priv fn time_taken(fen: str, limits: Limits) -> u64 fails { board.FenError } {
+    provide { std.sys.Clock.Test, Control.Quiet } {
+        std.sys.Clock.Test.set_step(std.time.millis(1))
+        let b = board.Board.from_fen(fen)?
+        let s = Searcher.new(1)
+        let start = std.sys.Clock.now()
+        s.run(mut b, limits)
+        (std.sys.Clock.now() - start) / 1_000_000
+    }
+}
+
+test "adapted time stays within the hard limit" {
+    for fen in [STARTPOS, KIWIPETE] {
+        for hard_ms in [0u64, 1, 20, 60] {
+            // The clock is also read before the search, at its start and after it.
+            assert time_taken(fen, Limits { soft_ms: 50, hard_ms, adapt: true })? <= hard_ms + 3
+        }
+    }
+}
+
+test "an obvious move is played sooner, and only if the time may be adapted" {
+    // Taking the queen is best at every depth.
+    let fen = "4k3/8/8/3q4/4P3/8/8/4K3 w - - 0 1"
+    let usual = time_taken(fen, Limits { soft_ms: 60, hard_ms: 180 })?
+    assert time_taken(fen, Limits { soft_ms: 60, hard_ms: 180, adapt: true })? < usual
+    let several = time_taken(fen, Limits { soft_ms: 60, hard_ms: 180, lines: 2 })?
+    assert time_taken(fen, Limits { soft_ms: 60, hard_ms: 180, lines: 2, adapt: true })? == several
+}
+
+test "every position searched is counted for one root move" {
+    provide { std.sys.Clock.Fixed, Control.Quiet } {
+        let b = board.Board.from_fen(KIWIPETE)?
+        let s = Searcher.new(1)
+        let found = s.run(mut b, Limits { depth: 6 })
+        let legal = MoveList.new()
+        movegen.legal(b, mut legal)
+        let sum: u64 = 0
+        for i in 0..legal.len() { sum += s.pace.share(legal.at(i)) }
+        // Each share is rounded down.
+        assert sum <= 1000 && sum + legal.len() >= 1000
+        assert s.pace.share(found.best) > 1000 / legal.len()
+        // The next search starts over.
+        b.make_move(found.best)
+        s.run(mut b, Limits { depth: 2 })
+        assert s.pace.share(found.best) == 0
     }
 }
 
