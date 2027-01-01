@@ -524,6 +524,17 @@ priv fn castling_possible(b: Board) -> bool {
     true
 }
 
+/// Takes away the castling rights that `castling_possible` objects to. Returns whether there were any.
+priv fn drop_impossible_castling(mut b: Board) -> bool {
+    let before = b.castling
+    for us in [Color.White, Color.Black] {
+        for kingside in [true, false] {
+            if !at_home(b, us, kingside) { b.castling = b.castling.without(castling_right(us, kingside)) }
+        }
+    }
+    b.castling != before
+}
+
 /// Whether the en passant square is `NO_SQUARE` or one the last move can have skipped: the
 /// enemy pawn stands just past it, and both the square and the one behind it are empty.
 priv fn ep_possible(b: Board) -> bool {

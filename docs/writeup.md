@@ -255,7 +255,8 @@ python scripts/match.py new.exe old.exe --nodes 100000 --save games.jsonl   # ca
 
 ### 4.7 UCI Edge Cases
 
-- **Bad moves:** `position ... moves` stops before the first move that is malformed or illegal, keeps the moves before it, ignores the rest, and says so in an `info string`. A bad FEN leaves the old position in place. The message goes to stdout because GUIs log `info string` but often discard stderr.
+- **Bad moves:** `position ... moves` stops before the first move that is malformed or illegal, keeps the moves before it, ignores the rest, and says so in an `info string`. The message goes to stdout because GUIs log `info string` but often discard stderr.
+- **Bad FENs:** `position` mends three details that leave the board clear, and says so in an `info string`: it drops castling rights without their king or rook, drops an en passant square that no pawn can have skipped, and takes move number 0 as 1. Test files and training data are read strictly, so that a mistake there is noticed. Any other bad FEN is refused. The old position stays on the board for `d`, `eval` and `perft`, but `go` answers `bestmove 0000` with the reason until a good `position` or `ucinewgame` arrives. A move for the old position would look like one for the new.
 - **One `stop` per search:** a search reads no further than the first `stop`, so a later one still ends the search it was meant for. Before, quick `go infinite` / `stop` pairs could leave the engine thinking forever.
 - **Commands during a search:** `isready` is answered at once. Everything else except `stop`, `ponderhit` and `quit` waits until the search has given its move, then is carried out in order. So a second `go` starts a second search, and a `setoption` never changes a running one. `stop` without a search does nothing.
 - **Pondering and several lines:** see section 4.22.
