@@ -26,7 +26,7 @@ test "engine is silent without input" {
 
 test "handshake" {
     provide { FakeGui } {
-        let want = "id name bloodchess $ENGINE_VERSION\nid author Faltiy\noption name Hash type spin default 16 min 1 max 1024\noption name Clear Hash type button\noption name Threads type spin default 1 min 1 max 1\noption name Move Overhead type spin default 30 min 0 max 5000\noption name Ponder type check default false\noption name MultiPV type spin default 1 min 1 max 256\noption name EvalFile type string default <empty>\noption name BookFile type string default <empty>\nuciok\nreadyok\n"
+        let want = "id name bloodchess $ENGINE_VERSION\nid author Faltiy\noption name Hash type spin default 16 min 1 max 1024\noption name Clear Hash type button\noption name Threads type spin default 1 min 1 max 1\noption name Move Overhead type spin default 30 min 0 max 5000\noption name Ponder type check default false\noption name MultiPV type spin default 1 min 1 max 256\noption name UCI_ShowWDL type check default false\noption name EvalFile type string default <empty>\noption name BookFile type string default <empty>\nuciok\nreadyok\n"
         assert reply_to("uci\nisready\nquit\n")? == want
     }
 }
@@ -539,5 +539,60 @@ test "MultiPV shows as many lines as asked for, or as there are moves" {
     }
     provide { FakeGui } {
         assert reply_to("setoption name MultiPV value 5\nposition fen R5k1/5ppp/8/8/8/8/8/4K3 b - - 0 1\ngo depth 3\n")? == "bestmove 0000\n"
+    }
+}
+
+/// The numbers after `wdl` in an `info` line.
+priv fn odds_of(line: str) -> Vec<u64> {
+    let out: Vec<u64> = []
+    let words = line.split(" ")
+    for i in 0..words.len() {
+        if words[i] != "wdl" { continue }
+        for k in 1..4 {
+            let n: Option<u64> = try std.num.parse_u64(words[i + k])
+            out.push(n ?? 9999)
+        }
+    }
+    out
+}
+
+test "UCI_ShowWDL adds the odds to every score and changes nothing else" {
+    for setup in ["", "setoption name MultiPV value 4\n"] {
+        let plain = ""
+        provide { FakeGui } { plain = reply_to("${setup}go depth 6\n")? }
+        assert !plain.contains("wdl")
+        provide { FakeGui } {
+            let shown = reply_to("${setup}setoption name UCI_ShowWDL value true\ngo depth 6\n")?
+            let without = ""
+            let last: u64 = 0
+            for line in shown.lines() {
+                if !line.starts_with("info ") {
+                    without.push("$line\n")
+                    continue
+                }
+                let o = odds_of(line)
+                assert o.len() == 3
+                assert o[0] + o[1] + o[2] == 1000
+                // Lines of one depth come best first, so the chance to win falls from line to line.
+                if line.contains(" multipv ") && !line.contains(" multipv 1 ") { assert o[0] <= last }
+                last = o[0]
+                without.push("${line.replace(" wdl ${o[0]} ${o[1]} ${o[2]}", "")}\n")
+            }
+            assert without == plain
+        }
+    }
+}
+
+test "UCI_ShowWDL shows mates as certain, and can be turned off again" {
+    let mate = "position fen 6k1/5ppp/8/8/8/8/8/R3K3 w - - 0 1\ngo depth 3\n"
+    let mated = "position fen 7k/8/5K2/6Q1/8/8/8/8 b - - 0 1\ngo depth 4\n"
+    provide { FakeGui } {
+        let on = "setoption name uci_showwdl value TRUE\nsetoption name UCI_ShowWDL value maybe\n"
+        let reply = reply_to("$on$mate$mated")?
+        assert reply.contains(" score mate 1 wdl 1000 0 0 nodes ")
+        assert reply.contains(" score mate -1 wdl 0 0 1000 nodes ")
+    }
+    provide { FakeGui } {
+        assert !reply_to("setoption name UCI_ShowWDL value true\nsetoption name UCI_ShowWDL value false\n$mate")?.contains("wdl")
     }
 }

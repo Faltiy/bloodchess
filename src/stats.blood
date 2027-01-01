@@ -23,7 +23,7 @@ pub struct Counts {
     pub table_upper: u64 = 0
     pub table_misses: u64 = 0
     pub table_cutoffs: u64 = 0
-    /// Quiet moves in the move lists, and how many of them were played.
+    /// Quiet moves put in the move lists, remembered or generated, and how many of them were played.
     pub quiets_made: u64 = 0
     pub quiets_played: u64 = 0
     /// Positions of quiescence search.
