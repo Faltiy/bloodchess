@@ -567,9 +567,13 @@ needs { std.sys.Clock, Control } {
     let hope = score.INF
     // Whether moves that lose material may be skipped.
     let may_drop = false
-    if !has_window && !checked && !s.verifying && !score.is_mate(beta) {
-        let static_eval = s.evaluate(b, ply)
+    let static_eval = stack.NO_EVAL
+    if !checked {
+        static_eval = s.evaluate(b, ply)
         s.stack.frames[stack.slot(ply)].static_eval = static_eval
+    }
+    let stuck = s.trust_order && is_stuck(s.stack, ply)
+    if !has_window && !checked && !s.verifying && !score.is_mate(beta) {
         may_skip = depth <= s.tune().skip_depth.to_u64() && s.trust_order
         may_drop = may_skip
         hope = static_eval + s.tune().futility_base + s.tune().futility_margin * depth.to_i32()
@@ -618,7 +622,7 @@ needs { std.sys.Clock, Control } {
         // them to help, or if many better-looking moves have failed. Checks stay: without them
         // even a mate in two can be missed. The first move is always searched, so skipping
         // cannot make a position look like mate.
-        if may_skip && best > -score.MATE_BOUND && m.is_quiet() && (hope <= alpha || i >= many(s.params, depth)) {
+        if may_skip && best > -score.MATE_BOUND && m.is_quiet() && (hope <= alpha || i >= many(s.params, depth, stuck)) {
             if hope <= alpha && hope > best { best = hope }
             let before = if stats.ENABLED { s.moves[ply].len() } else { 0 }
             s.drop_quiets(b, ply, i)
@@ -654,7 +658,8 @@ needs { std.sys.Clock, Control } {
                 let extra = if depth > s.tune().lmr_capture_depth.to_u64() && !hint.is_none() && !hint.is_quiet() { 1 } else { 0 }
                 // A root move keeps half its depth, or a quiet sacrifice that mates could stay hidden.
                 let most = if at_root { (depth - 1) / 2 } else { depth.saturating_sub(2) }
-                std.num.min(usual + extra, most)
+                let slow = if stuck && usual > 0 { s.tune().lmr_stuck.to_u64() } else { 0 }
+                std.num.min(usual + extra + slow, most)
             }
             // A reduced move is expected to fail, whatever this position is.
             let child = if less > 0 { Node.Cut } else { narrow_child(node) }
@@ -768,10 +773,23 @@ priv fn max_loss(p: params.TuneParams, depth: u64, m: Move) -> i32 {
     depth.to_i32() * if m.is_quiet() { params.live(p).see_quiet } else { params.live(p).see_capture }
 }
 
-/// How many moves are tried before late quiet ones are skipped.
+/// How many moves are tried before late quiet ones are skipped. Fewer if the position is `stuck`, but not at
+/// depth 1, where that would leave two and hide Morphy's mate in two (`src/hidden.blood`).
 @inline
-priv fn many(p: params.TuneParams, depth: u64) -> u64 {
-    params.live(p).lmp_base.to_u64() + depth * depth * params.live(p).lmp_scale.to_u64() / 100
+priv fn many(p: params.TuneParams, depth: u64, stuck: bool) -> u64 {
+    let usual = params.live(p).lmp_base.to_u64() + depth * depth * params.live(p).lmp_scale.to_u64() / 100
+    if stuck && depth > 1 { usual * params.live(p).lmp_stuck.to_u64() / 100 } else { usual }
+}
+
+/// Whether the side to move stands no better than on its last turn, by the static values, or on the
+/// one before if it was in check then. If so, its quiet moves are less likely to achieve something.
+/// Not if it is in check, or if there is nothing to compare with.
+priv fn is_stuck(s: stack.SearchStack, ply: u64) -> bool {
+    let now = s.before(ply, 0).static_eval
+    if now == stack.NO_EVAL { return false }
+    let last = s.before(ply, 2).static_eval
+    if last == stack.NO_EVAL { last = s.before(ply, 4).static_eval }
+    last != stack.NO_EVAL && now <= last
 }
 
 /// Takes the quiet moves that give no check, from position `from` on, off this ply's list.

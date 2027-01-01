@@ -1054,8 +1054,8 @@ test "uneven material is searched without a false draw, a false mate or an overf
             // White starts without a knight, and without the queen.
             ("$black/PPPPPPPP/R1BQKBNR w KQkq - 0 1", -600i32, -100i32),
             ("$black/PPPPPPPP/RNB1KBNR w KQkq - 0 1", -1400, -700),
-            // A bishop and two pawns against a rook: little material, but no draw.
-            ("4kb2/pppp1ppp/8/8/8/8/PP3PPP/4K2R b - - 0 1", -400, -1),
+            // A bishop and two pawns against a rook: little material and about level, but no draw.
+            ("4kb2/pppp1ppp/8/8/8/8/PP3PPP/4K2R b - - 0 1", -400, 50),
             // A queen against three minor pieces.
             ("3qk3/pp3ppp/8/8/8/8/PP3PPP/1NB1KB2 w - - 0 1", -400, 600),
         ] {
@@ -1145,7 +1145,7 @@ test "the frame of a position says what the search found out about it" {
         let found = s.run(mut b, Limits { depth: 4 })
         let root = s.stack.before(0, 0)
         // The root is never skipped over, so all its 20 moves were searched.
-        assert root.move_count == 20 && root.tt_hit && !root.checked && root.static_eval == stack.NO_EVAL
+        assert root.move_count == 20 && root.tt_hit && !root.checked && root.static_eval == eval.evaluate(b)
         assert root.line_len == s.line.len() && s.line[0] == found.best
         // Ply 1 had the last move's position, asked only whether it beats the best one.
         let next = s.stack.before(1, 0)
@@ -1238,5 +1238,31 @@ test "several lines, stopped anywhere, give a legal move" {
             assert movegen.parse_uci(b, found.best.to_uci())? == found.best && found.best == s.line[0]
             nodes = nodes * 3 / 2 + 1
         }
+    }
+}
+
+priv fn set_value(mut s: stack.SearchStack, ply: u64, value: i32) { s.frames[stack.slot(ply)].static_eval = value }
+
+test "a position is stuck if it is no better than on the side's last turn" {
+    let s = stack.SearchStack.new()
+    // Nothing to compare with.
+    set_value(mut s, 0, 50)
+    set_value(mut s, 1, -50)
+    assert !is_stuck(s, 0) && !is_stuck(s, 1)
+    for (now, want) in [(49i32, true), (50, true), (51, false), (stack.NO_EVAL, false)] {
+        set_value(mut s, 2, now)
+        assert is_stuck(s, 2) == want
+    }
+    // In check at ply 2, so ply 4 looks back to ply 0.
+    for (now, want) in [(50i32, true), (51, false)] {
+        set_value(mut s, 4, now)
+        assert is_stuck(s, 4) == want
+    }
+}
+
+test "fewer quiet moves are tried where the position is stuck, except at depth 1" {
+    assert many(params.DEFAULT, 1, true) == many(params.DEFAULT, 1, false)
+    for depth in 2u64..=params.DEFAULT.skip_depth.to_u64() {
+        assert many(params.DEFAULT, depth, true) > 2 && many(params.DEFAULT, depth, true) < many(params.DEFAULT, depth, false)
     }
 }

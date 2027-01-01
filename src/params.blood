@@ -45,6 +45,8 @@ pub struct TuneParams {
     /// Late move pruning starts after `lmp_base` moves and `lmp_scale` hundredths of the depth squared.
     pub lmp_base: i32 = 4
     pub lmp_scale: i32 = 100
+    /// Hundredths of those moves that are left where the position is not improving.
+    pub lmp_stuck: i32 = 50
     /// What a move may lose per ply of depth without being skipped.
     pub see_quiet: i32 = 60
     pub see_capture: i32 = 100
@@ -69,6 +71,8 @@ pub struct TuneParams {
     pub lmr_history: i32 = 8_192
     /// Above this depth, quiet moves lose one more ply where the table's move is a capture.
     pub lmr_capture_depth: i32 = 3
+    /// Plies that quiet moves lose besides, where the position is not improving.
+    pub lmr_stuck: i32 = 1
 
     /// Delta pruning: what a capture may win besides the piece it takes.
     pub delta_margin: i32 = 120
