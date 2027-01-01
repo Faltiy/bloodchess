@@ -1,0 +1,107 @@
+// Copyright (C) 2026 Faltiy
+// SPDX-License-Identifier: GPL-3.0-only
+
+namespace eval_report
+
+priv fn at(fen: str) -> board.Board fails { board.FenError } { board.Board.from_fen(fen)? }
+
+priv fn has(b: board.Board, group: u64, side: Color) -> bool { groups_of(b, Color.White).contains((group, side)) }
+
+/// A game from `fen` in which every score is 0.
+priv fn game(mut out: std.bytes.Bytes, fen: str, moves: str) fails { board.FenError, movegen.MoveError } {
+    let b = at(fen)?
+    let r = viriformat.Recorder.new(b)
+    for text in moves.split(" ") {
+        let m = movegen.parse_uci(b, text)?
+        r.add(b.side, m, 0)
+        b.make_move(m)
+    }
+    viriformat.Recorder.finish(move r, .Draw, mut out)
+}
+
+test "only positions where nothing is about to be won are quiet" {
+    assert is_quiet(board.Board.startpos())
+    for fen in [
+        "4k3/8/8/8/8/8/4r3/R3K2R w KQ - 0 9" // In check.
+        "4k3/8/8/3q4/4P3/8/8/4K3 w - - 0 9" // A pawn takes a queen.
+        "8/P3k3/8/8/8/8/8/4K3 w - - 0 9" // Promotes.
+        "7k/5K2/6Q1/8/8/8/8/8 b - - 0 30" // Stalemate.
+    ] { assert !is_quiet(at(fen)?) }
+    // A knight that is defended by a pawn is no gain for the bishop.
+    assert is_quiet(at("4k3/2p5/3n4/8/5B2/8/8/4K3 w - - 0 9")?)
+}
+
+test "one-sided groups look at the side with the feature" {
+    // White has a rook for a bishop.
+    let up = at("4k3/5ppp/3b4/8/8/8/5PPP/3RK3 w - - 0 30")?
+    assert has(up, EXCHANGE, Color.White) && !has(up, EXCHANGE, Color.Black)
+    assert exchange_up(at("3rk3/5ppp/8/8/8/3B4/5PPP/4K3 w - - 0 30")?) == .Some(Color.Black)
+    // With a second minor piece less it is another imbalance.
+    assert exchange_up(at("4k1n1/5ppp/3b4/8/8/8/5PPP/3RK3 w - - 0 30")?).is_none()
+
+    // Black's king has no pawns in front of it, White's has three.
+    let open = at("3q2k1/8/8/8/8/8/5PPP/3Q2K1 w - - 0 30")?
+    assert has(open, ONE_EXPOSED, Color.Black) && !has(open, ONE_EXPOSED, Color.White) && !has(open, BOTH_EXPOSED, Color.White)
+    assert has(at("3q2k1/8/8/8/8/8/8/3Q2K1 w - - 0 30")?, BOTH_EXPOSED, Color.White)
+    assert !is_exposed(at("6k1/8/8/8/8/8/8/6K1 w - - 0 30")?, Color.White)
+}
+
+test "opposite bishops, blocked pawns, phase and pieces" {
+    let b = at("4k3/3b4/8/3p4/3P4/8/3B4/4K3 w - - 0 30")?
+    assert has(b, OPPOSITE_ALONE, Color.White) && has(b, 10, Color.White) && has(b, 3, Color.White) && has(b, 7, Color.White)
+    assert !has_opposite_bishops(at("4k3/2b5/8/8/8/8/3B4/4K3 w - - 0 30")?)
+    assert has(at("r3k3/3b4/8/8/8/8/3B4/R3K3 w - - 0 30")?, OPPOSITE_MORE, Color.White)
+    assert has(at("4k3/8/2p1p3/1pPpPp2/1P1P1P2/8/8/4K3 w - - 0 30")?, 12, Color.White)
+    assert has(board.Board.startpos(), 1, Color.White) && has(board.Board.startpos(), 4, Color.White)
+}
+
+test "an even trade is a capture and a recapture of the same worth" {
+    let b = at("4k3/2p5/3n4/8/5B2/8/8/4K3 w - - 0 9")?
+    let first = movegen.parse_uci(b, "f4d6")?
+    b.make_move(first)
+    let second = movegen.parse_uci(b, "c7d6")?
+    let king = movegen.parse_uci(b, "e8d7")?
+    let before = at("4k3/2p5/3n4/8/5B2/8/8/4K3 w - - 0 9")?
+    assert trade_group(before, first, second) == .Some(2)
+    assert trade_group(before, first, king).is_none() && trade_group(before, second, first).is_none()
+}
+
+test "averages, and a margin that counts games and not positions" {
+    let s = Stats.new()
+    for g in 0..4 { for _ in 0..50 { s.add(g, if g % 2 == 0 { 10 } else { -30 }) } }
+    assert s.count == 200 && s.by_game.len() == 4
+    assert s.mean_error() == 20.0 && s.bias / 200.0 == -10.0
+    // Four games with averages 10 and 30: 1.96 * sqrt(4 * 100 / 3) / sqrt(4).
+    assert (s.margin() - 11.316).abs() < 0.001
+    assert !s.is_judged()
+    let many = Stats.new()
+    for g in 0..MIN_GAMES { for _ in 0..4 { many.add(g, 1) } }
+    assert many.is_judged()
+    assert worst([Stats.new(), s, many]) == [2]
+}
+
+test "positions are spread evenly" {
+    assert spread(10, 5) == [0, 2, 4, 6, 8] && spread(3, 5) == [0, 1, 2] && spread(0, 5).is_empty()
+}
+
+test "the same file gives the same report, and a damaged one none" {
+    let data = std.bytes.Bytes.new()
+    game(mut data, "4k2r/2p2ppp/3n4/8/5B2/8/5PPP/4K2R w - - 40 30", "f4d6 c7d6 e1e2 e8e7")?
+    // The same start again: each position counts once.
+    game(mut data, "4k2r/2p2ppp/3n4/8/5B2/8/5PPP/4K2R w - - 40 30", "f4d6 c7d6 e1e2 e8e7")?
+    let all = collect(data)?
+    assert all.positions.len() == 3 && all.trades.len() == 1
+    assert all.positions[0].fen.ends_with(" w - - 0 1")
+    provide { std.sys.Stdio.Capture, std.sys.Clock.Test, std.sys.MemFs } {
+        std.sys.Fs.write("a.vf", data.view_of().to_vec())?
+        assert command(["a.vf", "--nodes", "2000"]) == 0
+        let once = std.sys.Stdio.Capture.stdout_text()?
+        assert command(["a.vf", "--nodes", "2000"]) == 0
+        assert std.sys.Stdio.Capture.stdout_text()? == "$once$once"
+        assert once.contains("Positions: 3 of 3") && once.contains("Trades:    1 of 1") && once.contains("too few to judge")
+
+        std.sys.Fs.write("cut.vf", data.view_range(0, 40).to_vec())?
+        assert command(["cut.vf"]) == 2 && command(["none.vf"]) == 2 && command([]) == 2
+        assert command(["a.vf", "--nodes", "0"]) == 2 && command(["a.vf", "--what", "1"]) == 2
+    }
+}

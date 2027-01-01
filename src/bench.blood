@@ -47,10 +47,12 @@ priv const POSITIONS: [str; 24] = [
     "4k3/8/8/8/8/2N5/1B6/4K3 w - - 90 120"
 ]
 
-@derive(Copy, Eq, Show)
+@derive(Eq, Show)
 pub struct Totals {
     pub nodes: u64
     pub time_ms: u64
+    /// All zero unless `stats.ENABLED`.
+    pub stats: stats.Counts = stats.Counts {}
 }
 
 /// Searches every position `depth` plies deep. Each gets a new `Searcher`, so nothing learned
@@ -59,18 +61,24 @@ pub struct Totals {
 pub fn run(depth: u64) -> Totals needs { std.sys.Clock } fails { board.FenError } {
     let nodes: u64 = 0
     let time_ns: u64 = 0
+    let counts = stats.Counts {}
     for fen in POSITIONS {
         let b = board.Board.from_fen(fen)?
         let s = search.Searcher.new(HASH_MB)
+        if stats.ENABLED { std.mem.swap(mut s.stats, mut counts) }
         let start = std.sys.Clock.now()
         provide { search.Control.Quiet } { nodes += s.run(mut b, search.Limits { depth }).nodes }
         time_ns += std.sys.Clock.now().saturating_sub(start)
+        if stats.ENABLED { std.mem.swap(mut s.stats, mut counts) }
     }
-    Totals { nodes, time_ms: time_ns / 1_000_000 }
+    Totals { nodes, time_ms: time_ns / 1_000_000, stats: counts }
 }
 
-/// The result as text. OpenBench and Fishtest look for the first and last line.
+/// The result as text. OpenBench and Fishtest look for the first and last line, so a
+/// build with statistics, which adds a table at the end, is not for them.
 pub fn Totals.to_text(t: Totals) -> str {
     let nps = t.nodes.saturating_mul(1000) / std.num.max(t.time_ms, 1)
-    "Nodes searched  : ${t.nodes}\nTotal time (ms) : ${t.time_ms}\nNodes/second    : $nps\n"
+    let text = "Nodes searched  : ${t.nodes}\nTotal time (ms) : ${t.time_ms}\nNodes/second    : $nps\n"
+    if stats.ENABLED { text.push(t.stats.to_text(t.nodes)) }
+    text
 }
