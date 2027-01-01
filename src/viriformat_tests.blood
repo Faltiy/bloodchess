@@ -58,7 +58,8 @@ test "reads the specification's example" {
 
 /// The two bytes of a legal move, as a number.
 priv fn raw(fen: str, text: str) -> u16 fails { board.FenError, movegen.MoveError } {
-    raw_move(movegen.parse_uci(board.Board.from_fen(fen)?, text)?)
+    let b = board.Board.from_fen(fen)?
+    raw_move(b.setup, movegen.parse_uci(b, text)?)
 }
 
 test "special moves use the file's own codes" {
@@ -219,4 +220,23 @@ test "reads a game longer than a u16 can count" {
     let at: u64 = 0
     assert next(out, mut at)?.steps.len() == 65_536
     assert at == out.len()
+}
+
+test "a Chess960 game comes back the same" {
+    for (fen, text) in [
+        ("1r3kr1/6p1/8/8/8/8/6P1/1R3KR1 w GBgb - 0 1", "f1g1"),
+        // Corner rooks, but the king is not on the e-file.
+        ("r2k3r/8/8/8/8/8/8/R2K3R b HAha - 0 1", "d8a8"),
+    ] {
+        let b = board.Board.from_fen_960(fen)?
+        let m = movegen.parse_uci(b, text)?
+        let r = Recorder.new(b)
+        r.add(b.side, m, 5)
+        let out = std.bytes.Bytes.new()
+        Recorder.finish(move r, .Draw, mut out)
+        let at: u64 = 0
+        let g = next(out, mut at)?
+        std.test.assert_eq("start", g.start.to_fen(), fen)
+        assert g.steps.len() == 1 && g.steps[0].played == m && m.is_castle()
+    }
 }

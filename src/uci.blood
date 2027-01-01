@@ -51,6 +51,8 @@ pub fn banner() -> str {
     out.push("option name Ponder type check default false\n")
     out.push("option name MultiPV type spin default 1 min 1 max $MAX_LINES\n")
     out.push("option name UCI_ShowWDL type check default false\n")
+    out.push("option name ContemptElo type spin default 0 min ${-wdl.MAX_ELO} max ${wdl.MAX_ELO}\n")
+    out.push("option name UCI_Chess960 type check default false\n")
     out.push("option name EvalFile type string default $NO_FILE\n")
     out.push("option name BookFile type string default $NO_FILE\n")
     out.push("option name SyzygyPath type string default $NO_FILE\n")
@@ -80,6 +82,10 @@ pub struct Session {
     priv lines: u64
     /// Whether to show the odds of each score, from `UCI_ShowWDL`.
     priv show_odds: bool
+    /// How much stronger than the opponent we are, from `ContemptElo`.
+    priv lead_elo: i32
+    /// From `UCI_Chess960`. Counts from the next `position` or `ucinewgame`.
+    priv chess960: bool
     /// The opening book from `BookFile`.
     priv book: Option<polyglot.Book>
 }
@@ -92,6 +98,8 @@ pub fn Session.new() -> Session {
         overhead_ms: DEFAULT_OVERHEAD
         lines: 1
         show_odds: false
+        lead_elo: 0
+        chess960: false
         book: .None
     }
 }
@@ -121,7 +129,7 @@ needs { std.sys.Stdio, std.sys.Clock, std.sys.Fs } {
         "uci" if words.len() == 1 => link.send(banner())
         "isready" => link.send("readyok\n")
         "ucinewgame" => {
-            s.board = board.Board.startpos()
+            s.board = s.startpos()
             s.searcher.clear()
             for i in 0..s.helpers.len() { s.helpers[i].clear() }
         }
@@ -164,6 +172,12 @@ priv fn split_words(line: str) -> Vec<str> {
     line.replace("\t", " ").split(" ").filter { w => !w.is_empty() }
 }
 
+priv fn Session.startpos(s: Session) -> board.Board {
+    let b = board.Board.startpos()
+    if s.chess960 { b.write_chess960() }
+    b
+}
+
 /// `position startpos|fen <fen> [moves ...]`. Returns what was wrong, if anything. A bad FEN
 /// leaves the old position; a bad move stops at the position before it.
 priv fn Session.set_position(mut s: Session, words: Vec<str>) -> Option<str> {
@@ -176,10 +190,10 @@ priv fn Session.set_position(mut s: Session, words: Vec<str>) -> Option<str> {
         }
     }
     match words[1] {
-        "startpos" => { s.board = board.Board.startpos() }
+        "startpos" => { s.board = s.startpos() }
         "fen" => {
             let fen = std.text.join(words.slice(2, moves_at), " ")
-            match try board.Board.from_fen(fen) {
+            match try { if s.chess960 { board.Board.from_fen_960(fen)? } else { board.Board.from_fen(fen)? } } {
                 .Ok(b) => { s.board = b }
                 .Err(e) => { return .Some("position ignored, bad FEN: $e") }
             }
@@ -224,13 +238,15 @@ priv fn set_option(mut s: Session, words: Vec<str>) {
             if number(value) is .Some(n) { s.overhead_ms = std.num.min(n, MAX_OVERHEAD) }
         }
         "multipv" => { if number(value) is .Some(n) { s.lines = std.num.clamp(n, 1, MAX_LINES) } }
-        "uci_showwdl" => {
-            match std.text.ascii_lower_str(value) {
-                "true" => { s.show_odds = true }
-                "false" => { s.show_odds = false }
-                _ => {}
+        "contemptelo" => {
+            if signed_number(value, wdl.MAX_ELO) is .Some(elo) && elo != s.lead_elo {
+                s.lead_elo = elo
+                // Its scores hold the old value of a draw.
+                s.searcher.table.clear()
             }
         }
+        "uci_showwdl" => { if truth(value) is .Some(on) { s.show_odds = on } }
+        "uci_chess960" => { if truth(value) is .Some(on) { s.chess960 = on } }
         _ => {
             // Changing a number forgets what was learned, so it also clears the hash table.
             if params.ENABLED && number(value) is .Some(n) && params.changed(s.searcher.tune(), name, n) is .Some(p) {
@@ -349,6 +365,14 @@ priv fn push_word(mut text: str, word: str) {
     text.push(word)
 }
 
+priv fn truth(text: str) -> Option<bool> {
+    match std.text.ascii_lower_str(text) {
+        "true" => .Some(true)
+        "false" => .Some(false)
+        _ => .None
+    }
+}
+
 /// A whole number. Negative ones count as 0, since GUIs send them for an overrun clock, and
 /// ones too large to hold count as the largest.
 priv fn number(text: str) -> Option<u64> {
@@ -361,6 +385,16 @@ priv fn number(text: str) -> Option<u64> {
         n = n.saturating_mul(10).saturating_add((c - '0').to_u64())
     }
     .Some(if text.starts_with("-") { 0 } else { n })
+}
+
+/// A whole number moved into the range from `-most` to `most`.
+priv fn signed_number(text: str, most: i32) -> Option<i32> {
+    let negative = text.starts_with("-")
+    let digits = if negative { text[1..text.len()].clone() } else { text.clone() }
+    if digits.starts_with("-") { return .None }
+    let .Some(n) = number(digits) else { return .None }
+    let size = std.num.min(n, most.to_u64()).to_i32()
+    .Some(if negative { -size } else { size })
 }
 
 /// What a `go` command asks for.
@@ -443,6 +477,7 @@ pub fn parse_go(p: params.TuneParams, words: Vec<str>, side: Color, overhead_ms:
         let (soft, hard) = share_of_clock(p, left, increment, moves_to_go, overhead_ms)
         go.limits.soft_ms = std.num.min(go.limits.soft_ms, soft)
         go.limits.hard_ms = std.num.min(go.limits.hard_ms, hard)
+        go.limits.adapt = true
         limited = true
     }
     if !limited { go.infinite = true }
@@ -484,6 +519,8 @@ priv fn hundredths(x: u64, part: i32) -> u64 {
 priv fn Session.prepare(mut s: Session, words: Vec<str>, link: Link) -> Option<Go> needs { std.sys.Stdio, std.sys.Clock, std.sys.Fs } {
     let go = parse_go(s.searcher.tune(), words, s.board.side, s.overhead_ms)
     go.limits.lines = s.lines
+    // Only for playing: an analysis wants the plain truth.
+    if !go.infinite && go.limits.mate == 0 { go.limits.draw = wdl.draw_value(s.lead_elo, wdl.material(s.board)) }
     s.searcher.only.clear()
     for text in go.searchmoves {
         match try movegen.parse_uci(s.board, text) {
@@ -492,7 +529,8 @@ priv fn Session.prepare(mut s: Session, words: Vec<str>, link: Link) -> Option<G
         }
     }
     if s.book_move(go) is .Some(m) {
-        link.send("info string book move ${m.to_uci()}\nbestmove ${m.to_uci()}\n")
+        let text = s.board.setup.to_uci(m)
+        link.send("info string book move $text\nbestmove $text\n")
         return .None
     }
     if s.may_move(go) { s.ask_tables(mut go, link) }
@@ -505,9 +543,9 @@ priv fn Session.may_move(s: Session, go: Go) -> bool { go.searchmoves.is_empty()
 
 priv fn no_move() -> str { "bestmove ${MOVE_NONE.to_uci()}" }
 
-priv fn answer_of(found: search.Found) -> str {
-    let answer = "bestmove ${found.best.to_uci()}"
-    if !found.ponder.is_none() { answer.push(" ponder ${found.ponder.to_uci()}") }
+priv fn answer_of(found: search.Found, setup: board.CastlingSetup) -> str {
+    let answer = "bestmove ${setup.to_uci(found.best)}"
+    if !found.ponder.is_none() { answer.push(" ponder ${setup.to_uci(found.ponder)}") }
     answer
 }
 
@@ -524,15 +562,17 @@ priv fn Session.odds_for(s: Session) -> Option<i32> { if s.show_odds { .Some(wdl
 priv fn Session.think(mut s: Session, limits: search.Limits, link: Link, crew: search.Crew) -> str
 needs { std.sys.Stdio, std.sys.Clock } {
     let pieces = s.odds_for()
-    provide { Listening(link, pieces, crew, limits.nodes) } { answer_of(s.searcher.run(mut s.board, limits)) }
+    let setup = s.board.setup
+    provide { Listening(link, pieces, crew, limits.nodes, setup) } { answer_of(s.searcher.run(mut s.board, limits), setup) }
 }
 
 /// The same with the helpers.
 priv fn Session.think_together(mut s: Session, limits: search.Limits, link: Link, crew: search.Crew) -> str
 needs { std.sys.Stdio, std.sys.Clock, std.tasks.Tasks } {
     let pieces = s.odds_for()
-    provide { Listening(link, pieces, crew, limits.nodes) } {
-        answer_of(s.searcher.run_with(mut s.helpers, crew, mut s.board, limits))
+    let setup = s.board.setup
+    provide { Listening(link, pieces, crew, limits.nodes, setup) } {
+        answer_of(s.searcher.run_with(mut s.helpers, crew, mut s.board, limits), setup)
     }
 }
 
@@ -551,8 +591,8 @@ priv fn Session.book_move(s: Session, go: Go) -> Option<Move> needs { std.sys.Cl
 }
 
 /// The `info` line for a finished depth, or for one that must be searched again. With `pieces`, the
-/// material on the board, the odds follow the score.
-pub fn info_line(p: search.Progress, line: [Move], pieces: Option<i32>) -> str {
+/// material on the board, the odds follow the score. `setup` is that of the game.
+pub fn info_line(p: search.Progress, line: [Move], pieces: Option<i32>, setup: board.CastlingSetup) -> str {
     let nps = p.nodes.saturating_mul(1000) / std.num.max(p.time_ms, 1)
     let out = "info depth ${p.depth} seldepth ${p.seldepth}"
     if p.rank > 0 { out.push(" multipv ${p.rank}") }
@@ -565,7 +605,7 @@ pub fn info_line(p: search.Progress, line: [Move], pieces: Option<i32>) -> str {
     }
     let hits = if p.table_hits > 0 { " tbhits ${p.table_hits}" } else { "" }
     out.push(" nodes ${p.nodes} nps $nps hashfull ${p.hashfull}$hits time ${p.time_ms} pv")
-    for m in line { out.push(" ${m.to_uci()}") }
+    for m in line { out.push(" ${setup.to_uci(m)}") }
     out.push("\n")
     out
 }

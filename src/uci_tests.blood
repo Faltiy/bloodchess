@@ -152,6 +152,16 @@ test "each side uses its own clock" {
     assert white.hard_ms > black.hard_ms
 }
 
+test "only play by the clock adapts its time" {
+    for line in ["go wtime 60000 btime 60000", "go ponder wtime 1000 btime 1000", "go movetime 250 wtime 60000"] {
+        assert go(line, Color.White).limits.adapt
+    }
+    // The user asked for exactly this much, or for analysis.
+    for line in ["go movetime 250", "go depth 6", "go nodes 1000", "go infinite"] {
+        assert !go(line, Color.White).limits.adapt
+    }
+}
+
 test "the clock is never overspent" {
     for left in [0u64, 1, 29, 30, 31, 100, 1000, 60_000, 7_200_000, std.u64.MAX] {
         for increment in [0u64, 100, 10_000, std.u64.MAX] {
@@ -316,7 +326,7 @@ test "info lines mark scores that are only bounds" {
     ] {
         p.score = value
         p.bound = bound
-        assert info_line(p, [MOVE_NONE], .None) == "info depth 7 seldepth 9 score $want nodes 500 nps 250000 hashfull 3 time 2 pv 0000\n"
+        assert info_line(p, [MOVE_NONE], .None, board.Board.startpos().setup) == "info depth 7 seldepth 9 score $want nodes 500 nps 250000 hashfull 3 time 2 pv 0000\n"
     }
 }
 

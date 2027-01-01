@@ -75,8 +75,8 @@ pub enum MoveError {
     MissingPromotion
 }
 
-/// Reads a move such as `e2e4`, `e1g1` or `e7e8q`, and returns it only if it is legal. The
-/// promotion letter may be uppercase, which some GUIs send.
+/// Reads a move such as `e2e4`, `e1g1` or `e7e8q`, and returns it only if it is legal. On a
+/// Chess960 board castling is `e1h1`, from the king to its rook, and only that. The promotion letter may be uppercase, which some GUIs send.
 pub fn parse_uci(b: board.Board, text: str) -> Move fails { MoveError } {
     if text.len() != 4 && text.len() != 5 { fail .Malformed }
     for i in 0..text.len() { if text.byte(i) >= 128 { fail .Malformed } }
@@ -97,7 +97,7 @@ pub fn parse_uci(b: board.Board, text: str) -> Move fails { MoveError } {
     let promotes = false
     for i in 0..moves.len() {
         let m = moves.at(i)
-        if m.from() != from || m.to() != to { continue }
+        if m.from() != from || b.setup.target(m) != to { continue }
         if m.promotion_kind() == kind { return m }
         promotes = m.is_promotion()
     }
@@ -123,14 +123,16 @@ pub fn is_pseudo_legal(b: board.Board, m: Move) -> bool {
     let from = m.from()
     let to = m.to()
     let piece = b.piece_at(from)
-    if piece.is_none() || piece.color() != us || bitboard.has(b.color_mask(us), to) { return false }
+    if piece.is_none() || piece.color() != us { return false }
+    // Before the next test, because in Chess960 the king may land where it or its rook stands.
+    if m.is_castle() {
+        let kingside = m.flags() == FLAG_KING_CASTLE
+        return piece.kind() == PieceType.King && to == board.castled_king(us, kingside) && b.can_castle(kingside)
+    }
+    if bitboard.has(b.color_mask(us), to) { return false }
     // En passant lands on an empty square.
     if bitboard.has(b.occupied, to) != (m.is_capture() && !m.is_en_passant()) { return false }
     if piece.kind() != PieceType.Pawn {
-        if m.is_castle() {
-            let kingside = m.flags() == FLAG_KING_CASTLE
-            return piece.kind() == PieceType.King && to == castled_king(us, kingside) && can_castle(b, kingside)
-        }
         if m.flags() != FLAG_QUIET && m.flags() != FLAG_CAPTURE { return false }
         let reach = match piece.kind() {
             .Knight => attacks.knight(from)
@@ -302,33 +304,8 @@ priv fn promotions(from: Square, targets: u64, capture: bool, part: Part, mut ou
 
 priv fn castling_moves(b: board.Board, mut out: MoveList) {
     let king = b.king_square(b.side)
-    if can_castle(b, true) { out.push(Move.new(king, castled_king(b.side, true), FLAG_KING_CASTLE)) }
-    if can_castle(b, false) { out.push(Move.new(king, castled_king(b.side, false), FLAG_QUEEN_CASTLE)) }
-}
-
-/// Where castling puts the king.
-priv fn castled_king(us: Color, kingside: bool) -> Square {
-    Square.new(if kingside { 6 } else { 2 }, if us == Color.White { 0 } else { 7 })
-}
-
-/// The king may not castle out of check, across an attacked square or onto one, so castling
-/// is always legal. On the queenside the rook also passes the b-file, which must be empty but
-/// may be attacked.
-priv fn can_castle(b: board.Board, kingside: bool) -> bool {
-    let white = b.side == Color.White
-    let right = if kingside {
-        if white { WHITE_KINGSIDE } else { BLACK_KINGSIDE }
-    } else {
-        if white { WHITE_QUEENSIDE } else { BLACK_QUEENSIDE }
-    }
-    if !b.castling.has(right) { return false }
-    let them = b.side.flip()
-    let rank: u64 = if white { 0 } else { 7 }
-    let king = Square.new(4, rank)
-    attacks.between(king, Square.new(if kingside { 7 } else { 0 }, rank)) & b.occupied == 0
-        && !b.is_attacked(king, them)
-        && !b.is_attacked(Square.new(if kingside { 5 } else { 3 }, rank), them)
-        && !b.is_attacked(castled_king(b.side, kingside), them)
+    if b.can_castle(true) { out.push(Move.new(king, board.castled_king(b.side, true), FLAG_KING_CASTLE)) }
+    if b.can_castle(false) { out.push(Move.new(king, board.castled_king(b.side, false), FLAG_QUEEN_CASTLE)) }
 }
 
 /// Counts the positions exactly `depth` legal moves away. Every last move is really played,
@@ -359,7 +336,7 @@ pub fn perft_divide(mut b: board.Board, depth: u64) -> str requires depth > 0 {
         b.make_move(m)
         let nodes = perft(mut b, depth - 1)
         b.unmake_move(m)
-        out.push("${m.to_uci()}: $nodes\n")
+        out.push("${b.setup.to_uci(m)}: $nodes\n")
         total += nodes
     }
     out.push("\nNodes: $total\n")

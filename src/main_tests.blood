@@ -26,7 +26,7 @@ test "engine is silent without input" {
 
 test "handshake" {
     provide { FakeGui } {
-        let want = "id name bloodchess $ENGINE_VERSION\nid author Faltiy\noption name Hash type spin default 16 min 1 max 1024\noption name Clear Hash type button\noption name Threads type spin default 1 min 1 max 64\noption name Move Overhead type spin default 30 min 0 max 5000\noption name Ponder type check default false\noption name MultiPV type spin default 1 min 1 max 256\noption name UCI_ShowWDL type check default false\noption name EvalFile type string default <empty>\noption name BookFile type string default <empty>\noption name SyzygyPath type string default <empty>\nuciok\nreadyok\n"
+        let want = "id name bloodchess $ENGINE_VERSION\nid author Faltiy\noption name Hash type spin default 16 min 1 max 1024\noption name Clear Hash type button\noption name Threads type spin default 1 min 1 max 64\noption name Move Overhead type spin default 30 min 0 max 5000\noption name Ponder type check default false\noption name MultiPV type spin default 1 min 1 max 256\noption name UCI_ShowWDL type check default false\noption name ContemptElo type spin default 0 min -1000 max 1000\noption name UCI_Chess960 type check default false\noption name EvalFile type string default <empty>\noption name BookFile type string default <empty>\noption name SyzygyPath type string default <empty>\nuciok\nreadyok\n"
         assert reply_to("uci\nisready\nquit\n")? == want
     }
 }
@@ -294,11 +294,7 @@ test "go perft counts moves with two threads too" {
     }
 }
 
-test "Chess960 is refused, not misplayed" {
-    // Not offered, and ignored if a GUI sets it anyway.
-    provide { FakeGui } {
-        assert !reply_to("uci\nsetoption name UCI_Chess960 value true\n")?.contains("960")
-    }
+test "Chess960 is refused without the option" {
     // Castling rights by file, and the usual letters with a king or rook off its usual square.
     for (fen, why) in [
         ("4k3/8/8/8/8/8/8/R3K2R w HA - 0 1", "BadCastling"),
@@ -314,6 +310,28 @@ test "Chess960 is refused, not misplayed" {
         let reply = reply_to("position fen 4k3/8/8/8/8/8/8/R3K2R w KQ - 0 1 moves e1h1\nd\n")?
         assert reply.starts_with("info string stopped before move e1h1: MoveError.Illegal\n")
         assert reply.contains("Fen: 4k3/8/8/8/8/8/8/R3K2R w KQ - 0 1\n")
+    }
+}
+
+test "UCI_Chess960 changes how castling is read and written" {
+    let on = "setoption name UCI_Chess960 value true\nsetoption name uci_chess960 value perhaps\n"
+    for (input, want) in [
+        ("position fen 4k3/8/8/8/8/8/8/5KR1 w G - 0 1 moves f1g1", "4k3/8/8/8/8/8/8/5RK1 b - - 1 1"),
+        ("position fen 4k3/8/8/8/8/8/8/4K2R w K - 0 1 moves e1h1", "4k3/8/8/8/8/8/8/5RK1 b - - 1 1"),
+        ("position startpos", "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w HAha - 0 1"),
+        ("ucinewgame", "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w HAha - 0 1"),
+        ("setoption name UCI_Chess960 value false\nposition startpos", "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1"),
+    ] {
+        provide { FakeGui } {
+            let reply = reply_to("$on$input\nd\n")?
+            assert !reply.contains("info string")
+            assert reply.contains("Fen: $want\n")
+        }
+    }
+    // `e1g1` would be wrong here, both as the answer and in the line before it.
+    provide { FakeGui } {
+        let reply = reply_to("${on}position fen 4k3/8/8/8/8/8/8/4K2R w K - 0 1\ngo depth 2 searchmoves e1h1\n")?
+        assert reply.contains(" pv e1h1") && reply.contains("bestmove e1h1") && !reply.contains("e1g1")
     }
 }
 
@@ -603,6 +621,33 @@ test "UCI_ShowWDL shows mates as certain, and can be turned off again" {
     }
     provide { FakeGui } {
         assert !reply_to("setoption name UCI_ShowWDL value true\nsetoption name UCI_ShowWDL value false\n$mate")?.contains("wdl")
+    }
+}
+
+test "ContemptElo sets what a draw is worth, only for playing" {
+    // The 50-move rule ends the game after every move.
+    let drawn = "position fen 7k/8/8/8/8/8/8/RR5K w - - 99 100\n"
+    for (value, want) in [
+        ("100", "cp -70"), ("-100", "cp 70"), ("5000", "cp -100"), ("-99999999999999999999", "cp 100"),
+        ("0", "cp 0"), ("x", "cp 0"), ("--100", "cp 0"), ("-", "cp 0"),
+    ] {
+        provide { FakeGui } {
+            let reply = reply_to("setoption name contemptelo value $value\n${drawn}go depth 2\n")?
+            assert reply.contains("info depth 2 ")
+            for line in reply.lines() { if line.starts_with("info ") { assert line.contains(" score $want nodes ") } }
+        }
+    }
+    provide { FakeGui } {
+        let on = "setoption name ContemptElo value 100\n"
+        for ask in ["go mate 1\n", "go depth 2 infinite\nstop\n"] { assert !reply_to("$on$drawn$ask")?.contains("cp -70") }
+    }
+}
+
+test "ContemptElo 0 plays as if the option did not exist, also after another value" {
+    let plain = ""
+    provide { FakeGui } { plain = reply_to("go depth 6\n")? }
+    for setup in ["setoption name ContemptElo value 0\n", "setoption name ContemptElo value 200\nsetoption name ContemptElo value 0\n"] {
+        provide { FakeGui } { assert reply_to("${setup}go depth 6\n")? == plain }
     }
 }
 

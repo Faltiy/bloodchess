@@ -55,3 +55,28 @@ test "material counts the pieces of both sides" {
         assert material(board.Board.from_fen(fen)?) == want
     }
 }
+
+test "a draw is worth nothing between equals, and as much less to one side as more to the other" {
+    for pieces in 0..104 {
+        let p = pieces.to_i32()
+        assert draw_value(0, p) == 0
+        let last: i32 = 0
+        for step in 1..41 {
+            let elo = step.to_i32() * 25
+            let value = draw_value(elo, p)
+            assert value <= last && value >= -MAX_DRAW && draw_value(-elo, p) == -value
+            last = value
+        }
+        assert last == -MAX_DRAW && draw_value(1, p) < 0
+        assert draw_value(-2_000_000_000, p) == MAX_DRAW && draw_value(2_000_000_000, p) == -MAX_DRAW
+    }
+}
+
+test "giving up a draw at its value brings the points the ratings promise" {
+    for (elo, points) in [(50i32, 0.571f64), (100, 0.640)] {
+        for pieces in [30i32, 45, 78] {
+            let (win, draw, _) = OWN_GAMES.chances(-draw_value(elo, pieces), pieces)
+            assert std.f64.abs(win + draw / 2.0 - points) < 0.005
+        }
+    }
+}
