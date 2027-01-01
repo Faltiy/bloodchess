@@ -32,6 +32,21 @@ test "the keys follow every kind of move" {
     }
 }
 
+test "the keys follow Chess960 castling" {
+    for fen in [
+        // Castling kingside, the king stays on its square.
+        "r5kr/pppppppp/8/8/8/8/PPPPPPPP/R5KR w KQkq - 0 1"
+        // Castling queenside, the king moves towards the other side.
+        "rk5r/pppppppp/8/8/8/8/PPPPPPPP/RK5R w KQkq - 0 1"
+        // Castling kingside, the rook stays on its square. The other one does not start in the corner.
+        "1r2kr2/pppppppp/8/8/8/8/PPPPPPPP/1R2KR2 w KQkq - 0 1"
+    ] {
+        let b = board.Board.from_fen_960(fen)?
+        // One move for each side, so that both castle.
+        assert keys_agree(mut b, Keys.of(b), 2)
+    }
+}
+
 test "corrections lean towards what was found, for the same side and pieces only" {
     let b = board.Board.startpos()
     let k = Keys.of(b)
