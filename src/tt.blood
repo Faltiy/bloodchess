@@ -39,6 +39,10 @@ pub struct Entry {
 
 priv const EMPTY: Entry = Entry { key: 0, best: MOVE_NONE, score: 0, depth: 0, bound: Bound.None, age: 0, clocked: false }
 
+/// The depth that results of quiescence search are stored with. Real depths start at 1, so such a
+/// result never passes for one of them.
+pub const QUIET_DEPTH: u64 = 0
+
 pub const DEFAULT_MB: u64 = 16
 pub const MAX_MB: u64 = 1024
 
@@ -77,16 +81,19 @@ pub fn Table.probe(t: Table, hash: u64) -> Option<Entry> {
 }
 
 /// Saves a result found `ply` moves into the search. A result from an earlier search always
-/// makes way. One from this search does unless it is more than three plies deeper.
-/// `clocked` says that a draw by the 50-move rule had a part in the score.
+/// makes way. One from this search does unless it is more than three plies deeper. An exact score
+/// always goes in, except from quiescence search, which also never replaces a deeper result for the
+/// same position, however old. `clocked` says that a draw by the 50-move rule had a part in the score.
 pub fn Table.store(mut t: Table, hash: u64, best: Move, value: i32, depth: u64, bound: Bound, ply: u64, clocked: bool = false)
 requires depth < 256 {
     let i = slot(hash, t.entries.len())
     let old = t.entries[i]
     let same = old.key == hash && old.bound != Bound.None
-    if old.bound != Bound.None && old.age == t.age && depth + 3 < old.depth.to_u64() && bound != Bound.Exact {
+    if old.bound != Bound.None && old.age == t.age && depth + 3 < old.depth.to_u64()
+        && (bound != Bound.Exact || depth == QUIET_DEPTH) {
         return
     }
+    if same && depth == QUIET_DEPTH && old.depth.to_u64() > QUIET_DEPTH { return }
     t.entries[i] = Entry {
         key: hash
         // A search that found no good move should not erase one found before.

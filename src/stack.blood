@@ -20,8 +20,6 @@ pub struct Frame {
     pub played: Move = MOVE_NONE
     /// Quiet moves that refuted a sibling position, the latest first.
     pub killers: [Move; 2] = [MOVE_NONE; 2]
-    /// The move to leave out, while `search.singular` asks how good the others are. Otherwise `MOVE_NONE`.
-    pub excluded: Move = MOVE_NONE
     /// The static value for the side to move, or `NO_EVAL`.
     pub static_eval: i32 = NO_EVAL
     /// Whether the side to move is in check.
@@ -58,8 +56,7 @@ pub fn SearchStack.before(s: SearchStack, ply: u64, n: u64) -> Frame requires n 
     s.frames[slot(ply) - n]
 }
 
-/// Starts a position. Keeps the killers, which its siblings found, the cutoffs its parent counts, and
-/// the excluded move, which says what this search is about.
+/// Starts a position. Keeps the killers, which its siblings found, and the cutoffs its parent counts.
 pub fn SearchStack.enter(mut s: SearchStack, ply: u64, checked: bool) {
     let i = slot(ply)
     s.frames[i].line_len = 0

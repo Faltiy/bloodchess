@@ -43,11 +43,6 @@ pub struct Counts {
     pub researched: u64 = 0
     /// Positions searched a ply deeper for a check, and a ply less deep for want of a move to try first.
     pub check_extensions: u64 = 0
-    /// How often all moves but the table's were searched, how often none of them came close, and how
-    /// often one of them was good enough to end the search of the position.
-    pub singular_tries: u64 = 0
-    pub singular_extensions: u64 = 0
-    pub multi_cutoffs: u64 = 0
     pub unguided: u64 = 0
 }
 
@@ -65,8 +60,6 @@ pub fn Counts.to_text(c: Counts, nodes: u64) -> str {
     push_row(mut out, "Quiescence nodes", c.quiesce_nodes, nodes, "nodes")
     push_row(mut out, "Null move cutoffs", c.null_cutoffs, c.null_tries, "tries")
     push_row(mut out, "Reductions searched again", c.researched, c.reduced, "reduced moves")
-    push_row(mut out, "Singular extensions", c.singular_extensions, c.singular_tries, "tries")
-    push_row(mut out, "Multi-cut cutoffs", c.multi_cutoffs, c.singular_tries, "tries")
     push_count(mut out, "Reverse futility cutoffs", c.standing_cutoffs)
     push_count(mut out, "Razoring cutoffs", c.razor_cutoffs)
     push_count(mut out, "Futility pruned moves", c.futile_moves)
