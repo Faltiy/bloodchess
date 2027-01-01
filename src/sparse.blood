@@ -1,0 +1,119 @@
+// Copyright (C) 2026 Faltiy
+// SPDX-License-Identifier: GPL-3.0-only
+
+// An experiment, not used by the engine: does skipping zeros make a net's output layer faster?
+//
+// All functions here work out the same number, the sum of `clamp(x, 0, QA)^2 * weight` that
+// `Net.output` in `nnue.blood` needs, for inputs and weights of the real format. They must agree bit
+// for bit. `benches.blood` compares their speed, and section 4.14 of `docs/writeup.md` has the result.
+//
+// The weights must be within `nnue.MAX_OUTPUT`, and there may be at most 2,048 of them. Then
+// nothing overflows, as `nnue.blood` explains.
+
+namespace sparse
+
+priv const STEP: u64 = 16
+priv const MOST: i32 = 255
+
+/// One number at a time and with overflow checks. Needs no SIMD, so it runs on any target.
+@inline(never)
+pub fn plain(xs: [i16], ws: [i16]) -> i64 requires xs.len == ws.len {
+    let sum: i64 = 0
+    for i in 0..xs.len {
+        let y = std.num.clamp(xs[i].to_i32(), 0, MOST)
+        sum += (y * y * ws[i].to_i32()).to_i64()
+    }
+    sum
+}
+
+/// Every input, 16 at a time, as the engine does it.
+@inline(never)
+pub fn dense(xs: [i16], ws: [i16]) -> i64 requires xs.len == ws.len && xs.len % 16 == 0 {
+    let total = std.simd.i32x8.splat(0)
+    let at: u64 = 0
+    while at < xs.len {
+        let x = active(xs, at)
+        total = std.simd.i32x8.wrapping_add(total, products(x, ws, at))
+        at += STEP
+    }
+    add_up(total)
+}
+
+/// Skips 32 bytes, one register, if all 16 inputs in it are zero after clamping.
+@inline(never)
+pub fn skip_registers(xs: [i16], ws: [i16]) -> i64 requires xs.len == ws.len && xs.len % 16 == 0 {
+    let total = std.simd.i32x8.splat(0)
+    let zero = std.simd.i16x16.splat(0)
+    let at: u64 = 0
+    while at < xs.len {
+        let x = active(xs, at)
+        if (x > zero).bitmask() != 0 {
+            total = std.simd.i32x8.wrapping_add(total, products(x, ws, at))
+        }
+        at += STEP
+    }
+    add_up(total)
+}
+
+/// Skips every 8 bytes, 4 inputs, that are all zero after clamping. SIMD finds them. What is left is
+/// too short for a register, so it is done one number at a time.
+@inline(never)
+pub fn skip_chunks(xs: [i16], ws: [i16]) -> i64 requires xs.len == ws.len && xs.len % 16 == 0 {
+    let sum: i64 = 0
+    let zero = std.simd.i16x16.splat(0)
+    let at: u64 = 0
+    while at < xs.len {
+        let left = (std.simd.i16x16.load_slice(xs, at) > zero).bitmask().to_u64()
+        while left != 0 {
+            let chunk = left.trailing_zeros() / 4
+            for i in at + 4 * chunk..at + 4 * chunk + 4 {
+                let y = std.num.clamp(xs[i].to_i32(), 0, MOST)
+                sum += (y * y * ws[i].to_i32()).to_i64()
+            }
+            left = left & ~(15u64 << (4 * chunk).to_u32())
+        }
+        at += STEP
+    }
+    sum
+}
+
+@inline
+priv fn active(xs: [i16], at: u64) -> simd<i16, 16> {
+    let x = std.simd.i16x16.max(std.simd.i16x16.load_slice(xs, at), std.simd.i16x16.splat(0))
+    std.simd.i16x16.min(x, std.simd.i16x16.splat(MOST.to_i16()))
+}
+
+@inline
+priv fn products(x: simd<i16, 16>, ws: [i16], at: u64) -> simd<i32, 8> {
+    std.simd.i16x16.madd(x * std.simd.i16x16.load_slice(ws, at), x)
+}
+
+@inline
+priv fn add_up(total: simd<i32, 8>) -> i64 {
+    let lanes = total.to_array()
+    let sum: i64 = 0
+    for i in 0..8 { sum += lanes[i].to_i64() }
+    sum
+}
+
+/// Made-up inputs for tests and benchmarks: `percent` of them are above zero, scattered or, if
+/// `in_blocks`, in whole registers. The others are zero or below, as sums in a net often are.
+pub fn inputs(len: u64, percent: u64, in_blocks: bool, seed: u64) -> Vec<i16> {
+    let rng = std.rand.seeded(seed)
+    let out: Vec<i16> = Vec.with_capacity(len)
+    let on = false
+    for i in 0..len {
+        if !in_blocks || i % STEP == 0 { on = rng.below(100) < percent }
+        let size = rng.below(400).to_i16()
+        out.push(if on { size + 1 } else { -size })
+    }
+    out
+}
+
+/// Made-up output weights within the limit for real ones.
+pub fn weights(len: u64, seed: u64) -> Vec<i16> {
+    let rng = std.rand.seeded(seed)
+    let out: Vec<i16> = Vec.with_capacity(len)
+    for _ in 0..len { out.push(rng.below(255).to_i16() - 127) }
+    out
+}
