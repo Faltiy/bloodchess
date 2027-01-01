@@ -116,6 +116,7 @@ priv fn is_true(fen: str, truth: Truth) -> bool fails { board.FenError } {
 priv layer Announced: Control, Seen {
     let text: std.sync.Shared<std.sync.Mutex<str>> = std.sync.Shared.new_mutex<str>("")
     fn stop_requested() -> bool { false }
+    fn pondering() -> bool { false }
     fn report(p: Progress, line: [Move]) {
         // A bound says nothing about the line shown with it.
         if score.is_mate(p.score) && p.bound == tt.Bound.Exact {
