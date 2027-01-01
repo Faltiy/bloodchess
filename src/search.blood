@@ -94,6 +94,8 @@ pub struct Searcher {
     priv trust_order: bool
     /// The net that judges positions. Off for the classical evaluation. See `use_net`.
     priv tracker: nnue.Tracker
+    /// Classical evaluations of positions seen lately. They depend on nothing but the position.
+    priv evals: eval.Cache
     priv ordering: ordering.Ordering
     priv limits: Limits
     priv start_ns: u64
@@ -141,6 +143,7 @@ pub fn Searcher.new(hash_mb: u64) -> Searcher {
         reuse_scores: true
         trust_order: true
         tracker: nnue.Tracker.off()
+        evals: eval.Cache.new()
         ordering: ordering.Ordering.new()
         limits: Limits {}
         start_ns: 0
@@ -329,13 +332,13 @@ priv fn Searcher.make(mut s: Searcher, mut b: board.Board, ply: u64, m: Move) {
 /// The static value of the position at `ply`. Never a mate score.
 priv fn Searcher.evaluate(mut s: Searcher, b: board.Board, ply: u64) -> i32 {
     if s.tracker.is_on() { return eval.adjust(s.tracker.evaluate(b, ply)) }
-    eval.evaluate(b)
+    s.evals.evaluate(b)
 }
 
 /// The same for a search that needs the exact value only between `alpha` and `beta`.
 priv fn Searcher.evaluate_within(mut s: Searcher, b: board.Board, ply: u64, alpha: i32, beta: i32) -> i32 {
     if s.tracker.is_on() { return eval.adjust(s.tracker.evaluate(b, ply)) }
-    eval.evaluate_within(b, alpha, beta)
+    s.evals.evaluate_within(b, alpha, beta)
 }
 
 /// Counts a position and decides whether to stop. Once `stopped` is set, every score still
@@ -681,8 +684,7 @@ needs { std.sys.Clock, Control } {
     if ply > 0 && s.is_draw(mut b, ply) { return score.DRAW }
     if ply >= score.MAX_PLY - 1 { return s.evaluate(b, ply) }
 
-    let us = b.side
-    let checked = if known_check is .Some(known) { known } else { b.in_check(us) }
+    let checked = if known_check is .Some(known) { known } else { b.in_check(b.side) }
     let best = -score.INF
     let low = alpha
     s.moves[ply].clear()
@@ -697,6 +699,9 @@ needs { std.sys.Clock, Control } {
     s.rate_moves(b, ply, MOVE_NONE)
     let static_eval = best
 
+    // Worked out once a capture is worth playing, which often none is.
+    let threats = board.KingThreats { checkers: 0, blockers: 0, pinners: 0 }
+    let knows_threats = false
     for i in 0..s.moves[ply].len() {
         let m = if checked { s.next_move(b, ply, i) } else { s.best_left(ply, i) }
         if checked {
@@ -715,12 +720,14 @@ needs { std.sys.Clock, Control } {
         }
         // A capture that loses material is unlikely to beat stopping here.
         if !checked && !see.at_least(b, m, 0) { continue }
-        s.make(mut b, ply, m)
-        // Trying a capture is quicker than testing beforehand whether it is legal.
-        if !checked && b.in_check(us) {
-            b.unmake_move(m)
-            continue
+        if !checked {
+            if !knows_threats {
+                threats = b.king_threats(b.side)
+                knows_threats = true
+            }
+            if !movegen.is_legal(b, threats, m) { continue }
         }
+        s.make(mut b, ply, m)
         let value = -quiesce(mut s, mut b, ply + 1, -beta, -low, .None)
         b.unmake_move(m)
         if s.stopped { return 0 }
@@ -750,10 +757,7 @@ priv fn Searcher.extend_line(mut s: Searcher, ply: u64, m: Move) {
 /// Gives every move of this ply a score to be tried by, `hint` first if it is among them.
 priv fn Searcher.rate_moves(mut s: Searcher, b: board.Board, ply: u64, hint: Move) {
     let counter = s.ordering.counter(b, s.last_move(ply))
-    for i in 0..s.moves[ply].len() {
-        let rating = s.ordering.rate(b, s.moves[ply].at(i), ply, hint, counter)
-        s.scores[ply].set(i, rating)
-    }
+    s.ordering.rate_all(b, s.moves[ply], ply, hint, counter, mut s.scores[ply])
 }
 
 /// The move that led to this ply, or `MOVE_NONE` at the root.
@@ -773,10 +777,7 @@ priv fn Searcher.next_move(mut s: Searcher, b: board.Board, ply: u64, i: u64) ->
 /// Moves the best-rated move from position `i` on to position `i` and returns it. Sorting
 /// one step at a time pays off because a cutoff often comes within a few moves.
 priv fn Searcher.best_left(mut s: Searcher, ply: u64, i: u64) -> Move {
-    let top = i
-    for j in i + 1..s.moves[ply].len() {
-        if s.scores[ply].at(j) > s.scores[ply].at(top) { top = j }
-    }
+    let top = s.scores[ply].highest(i, s.moves[ply].len())
     if top != i {
         s.moves[ply].swap(i, top)
         s.scores[ply].swap(i, top)

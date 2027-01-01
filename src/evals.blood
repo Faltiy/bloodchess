@@ -1,0 +1,69 @@
+// Copyright (C) 2026 Faltiy
+// SPDX-License-Identifier: GPL-3.0-only
+
+// A small table of classical evaluations. A search comes back to most positions at every new depth,
+// and this is small enough to stay in the processor's cache, unlike the transposition table.
+
+namespace eval
+
+/// How many evaluations are kept: 256 KB.
+priv const CACHED: u64 = 32_768
+
+/// A slot holds 32 bits of the position's hash, the score without mobility and the mobility score,
+/// 16 bits each. Empty slots are 0, which only a position with the hash bits 0 could match.
+pub struct Cache { priv slots: Vec<u64> }
+
+pub fn Cache.new() -> Cache { Cache { slots: Vec.filled(CACHED, 0) } }
+
+/// In place of a mobility score that has not been needed yet.
+priv const UNKNOWN: i32 = -32_768
+
+/// The same as `evaluate`.
+pub fn Cache.evaluate(mut c: Cache, b: board.Board) -> i32 {
+    let (pieces, known) = find(c, b.hash)
+    if known != UNKNOWN { return adjust(pieces + known) }
+    let (fresh, phase) = piece_score(b)
+    let moves = mobility_score(b, phase)
+    save(mut c, b.hash, fresh, moves)
+    adjust(fresh + moves)
+}
+
+/// The same as `evaluate_within`.
+pub fn Cache.evaluate_within(mut c: Cache, b: board.Board, alpha: i32, beta: i32) -> i32 {
+    let (pieces, known) = find(c, b.hash)
+    if pieces != UNKNOWN {
+        let least = adjust(pieces - MAX_MOBILITY)
+        if least >= beta { return least }
+        let most = adjust(pieces + MAX_MOBILITY)
+        if most <= alpha { return most }
+        if known != UNKNOWN { return adjust(pieces + known) }
+    }
+    let (fresh, phase) = piece_score(b)
+    let least = adjust(fresh - MAX_MOBILITY)
+    let most = adjust(fresh + MAX_MOBILITY)
+    if least >= beta || most <= alpha {
+        save(mut c, b.hash, fresh, UNKNOWN)
+        return if least >= beta { least } else { most }
+    }
+    let moves = mobility_score(b, phase)
+    save(mut c, b.hash, fresh, moves)
+    adjust(fresh + moves)
+}
+
+/// Both scores of a position, each `UNKNOWN` if it is not stored.
+priv fn find(c: Cache, hash: u64) -> (i32, i32) {
+    let e = c.slots[hash % CACHED]
+    if e >> 32 != hash >> 32 || e == 0 { return (UNKNOWN, UNKNOWN) }
+    (signed(e >> 16), signed(e))
+}
+
+priv fn save(mut c: Cache, hash: u64, pieces: i32, moves: i32) {
+    // Only made-up positions with a board full of queens get this far.
+    if pieces <= UNKNOWN || pieces > 32_767 { return }
+    c.slots[hash % CACHED] = hash >> 32 << 32 | bits(pieces) << 16 | bits(moves)
+}
+
+priv fn bits(x: i32) -> u64 { (x + 32_768).to_u64() ^ 0x8000 }
+
+/// The low 16 bits as a signed number.
+priv fn signed(x: u64) -> i32 { ((x ^ 0x8000) & 0xFFFF).to_i32() - 32_768 }

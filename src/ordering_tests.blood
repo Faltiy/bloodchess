@@ -3,6 +3,14 @@
 
 namespace ordering
 
+priv fn rating_of(o: Ordering, b: board.Board, m: Move, ply: u64, hint: Move, counter: Move) -> i32 {
+    let moves = MoveList.new()
+    moves.push(m)
+    let out = MoveScores.new()
+    o.rate_all(b, moves, ply, hint, counter, mut out)
+    out.at(0)
+}
+
 priv fn list(b: board.Board, moves: [str]) -> MoveList fails { movegen.MoveError } {
     let l = MoveList.new()
     for m in moves { l.push(movegen.parse_uci(b, m)?) }
@@ -27,12 +35,12 @@ test "moves are tried group by group" {
     let counter = o.counter(b, last)
     let before = std.i32.MAX
     for i in 0..order.len() {
-        let rating = o.rate(b, order.at(i), 5, hint, counter)
+        let rating = rating_of(o, b, order.at(i), 5, hint, counter)
         assert rating < before || (i == 12 && rating == before)
         before = rating
     }
     // Another ply has its own killers.
-    assert o.rate(b, l.at(2), 6, hint, counter) < COUNTER
+    assert rating_of(o, b, l.at(2), 6, hint, counter) < COUNTER
 }
 
 test "a losing capture goes after quiet moves and before underpromotions" {
@@ -43,7 +51,7 @@ test "a losing capture goes after quiet moves and before underpromotions" {
     // A king taking a pawn rates lowest of all captures.
     assert is_unproven(best) && is_unproven(worst) && !is_unproven(HINT) && !is_unproven(KILLER + 1) && !is_unproven(demoted(best))
     assert demoted(best) < -MAX_HISTORY && demoted(worst) > UNDERPROMOTION
-    assert o.rate(b, MOVE_NONE, 0, MOVE_NONE, MOVE_NONE) == HINT
+    assert rating_of(o, b, MOVE_NONE, 0, MOVE_NONE, MOVE_NONE) == HINT
 }
 
 test "a killer is not stored twice" {
@@ -101,7 +109,7 @@ test "a new search drops killers and halves history, a new game drops everything
     assert o.captures[capture_slot(c, taken.at(0))] == 0
 }
 
-priv fn rate_plain(o: Ordering, b: board.Board, m: Move) -> i32 { o.rate(b, m, 0, MOVE_NONE, MOVE_NONE) }
+priv fn rate_plain(o: Ordering, b: board.Board, m: Move) -> i32 { rating_of(o, b, m, 0, MOVE_NONE, MOVE_NONE) }
 
 test "captures learn from cutoffs, and a bad record can outweigh a better attacker" {
     // The pawn and the queen can both take the rook.

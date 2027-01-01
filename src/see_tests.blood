@@ -3,6 +3,64 @@
 
 namespace see
 
+/// The exact outcome of the exchange that `m` starts, worked out to
+/// the end. `at_least` must always agree with it.
+priv fn value(b: board.Board, m: Move) -> i32 {
+    if m.is_castle() { return 0 }
+    let to = m.to()
+    let us = b.side
+    let occ = b.occupied & ~bitboard.of(m.from()) | bitboard.of(to)
+    if m.is_en_passant() {
+        occ &= ~(if us == Color.White { bitboard.south(bitboard.of(to)) } else { bitboard.north(bitboard.of(to)) })
+    }
+    let queens = b.pieces_of(Color.White, PieceType.Queen) | b.pieces_of(Color.Black, PieceType.Queen)
+    let diagonal = b.pieces_of(Color.White, PieceType.Bishop) | b.pieces_of(Color.Black, PieceType.Bishop) | queens
+    let straight = b.pieces_of(Color.White, PieceType.Rook) | b.pieces_of(Color.Black, PieceType.Rook) | queens
+    let attackers = b.attackers_to(to, occ) & occ & ~bitboard.of(to)
+    let threats = [b.king_threats(Color.White), b.king_threats(Color.Black)]
+
+    // `gains[n]` is what capture `n` wins by itself. At most 32 pieces can take part.
+    let gains: [i32; 32] = [0; 32]
+    gains[0] = gain(b, m)
+    let n: u64 = 1
+    let standing = arriving(b, m)
+    let side = us.flip()
+    while n < 32 {
+        let mine = attackers & b.color_mask(side) & ~held(b, side, threats[side.index()], to, occ)
+        if mine == 0 { break }
+        let kind = PieceType.King
+        let from: u64 = 0
+        for k in BY_VALUE {
+            from = mine & b.pieces_of(side, k)
+            if from != 0 {
+                kind = k
+                break
+            }
+        }
+        occ ^= bitboard.of(bitboard.lsb(from))
+        // Whatever stood behind the piece that moved can now join in.
+        attackers = attackers | attacks.bishop(to, occ) & diagonal | attacks.rook(to, occ) & straight
+        attackers = attackers & occ & ~bitboard.of(to)
+        // A king may not take a defended piece.
+        if kind == PieceType.King && attackers & b.color_mask(side.flip()) != 0 { break }
+        gains[n] = eval.VALUES[standing.index()]
+        standing = kind
+        if kind == PieceType.Pawn && is_last_rank(to) {
+            gains[n] += eval.VALUES[PieceType.Queen.index()] - eval.VALUES[0]
+            standing = PieceType.Queen
+        }
+        n += 1
+        side = side.flip()
+    }
+    // From the last capture back to the first reply, each is made only if it pays.
+    let result: i32 = 0
+    while n > 1 {
+        n -= 1
+        result = std.num.max(gains[n] - result, 0)
+    }
+    gains[0] - result
+}
+
 priv fn worth(fen: str, uci: str) -> i32 fails { board.FenError, movegen.MoveError } {
     let b = board.Board.from_fen(fen)?
     value(b, movegen.parse_uci(b, uci)?)

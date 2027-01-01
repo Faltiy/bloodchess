@@ -89,8 +89,16 @@ pub fn Ordering.counter(o: Ordering, b: board.Board, last: Move) -> Move {
     match counter_slot(b, last) { .Some(i) => o.counters[i], .None => MOVE_NONE }
 }
 
-/// The higher, the earlier `m` should be tried. `counter` comes from `Ordering.counter`.
-pub fn Ordering.rate(o: Ordering, b: board.Board, m: Move, ply: u64, hint: Move, counter: Move) -> i32 {
+/// Rates every move of a position: the higher, the earlier it should be tried. `counter` comes
+/// from `Ordering.counter`.
+pub fn Ordering.rate_all(o: Ordering, b: board.Board, moves: MoveList, ply: u64, hint: Move, counter: Move, mut out: MoveScores) {
+    let first = o.killers[2 * ply]
+    let second = o.killers[2 * ply + 1]
+    for i in 0..moves.len() { out.set(i, o.rate(b, moves.at(i), first, second, hint, counter)) }
+}
+
+@inline
+priv fn Ordering.rate(o: Ordering, b: board.Board, m: Move, first: Move, second: Move, hint: Move, counter: Move) -> i32 {
     if m == hint { return HINT }
     if m.is_promotion() && m.promotion_kind() != PieceType.Queen { return UNDERPROMOTION }
     if !m.is_quiet() {
@@ -104,8 +112,8 @@ pub fn Ordering.rate(o: Ordering, b: board.Board, m: Move, ply: u64, hint: Move,
         if m.is_promotion() { rating += EXCHANGE * 16 * PieceType.Queen.index().to_i32() }
         return rating
     }
-    if m == o.killers[2 * ply] { return KILLER + 1 }
-    if m == o.killers[2 * ply + 1] { return KILLER }
+    if m == first { return KILLER + 1 }
+    if m == second { return KILLER }
     if m == counter { return COUNTER }
     o.history[history_slot(b.side, m)]
 }

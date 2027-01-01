@@ -46,6 +46,12 @@ Or run all four at once, with the MSVC libraries located for you:
 powershell -ExecutionPolicy Bypass -File scripts/verify.ps1
 ```
 
+For the fastest engine, which takes about three times as long to build and needs LLVM's `llvm-profdata`:
+
+```powershell
+blood run scripts/build_fast.blood -- bloodchess.exe "C:\Program Files\LLVM\bin\llvm-profdata.exe"
+```
+
 If linking fails with `could not open 'msvcrt.lib'`, see [Windows setup notes](docs/writeup.md#51-windows-setup-notes).
 
 To find the bad moves in your own games (needs Python):

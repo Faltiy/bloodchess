@@ -5,7 +5,7 @@
 // history that undoing moves and detecting repetitions need.
 //
 // The bitboards, the mailbox, the hash and the sums for the evaluation all describe the same
-// pieces. Only `put` and `take` change them, so they cannot drift apart. Other files of the package may read every field
+// pieces. Only `put`, `take`, `shift` and `unmake_move` change them, so they cannot drift apart. Other files of the package may read every field
 // but not write one.
 
 namespace board
@@ -52,6 +52,9 @@ pub fn Board.empty() -> Board {
         ep_square: NO_SQUARE
         halfmove_clock: 0
         hash: 0
+        mg: 0
+        eg: 0
+        phase: 0
     }
     let b = Board {
         pieces: [0; 12]
@@ -105,30 +108,62 @@ pub fn Board.king_square(b: Board, color: Color) -> Square {
 
 /// Adds a piece to an empty square, to the hash and to the sums.
 priv fn put(mut b: Board, p: Piece, s: Square) requires b.piece_at(s).is_none() {
-    let bit = bitboard.of(s)
-    b.pieces[p.index()] |= bit
-    b.colors[p.color().index()] |= bit
-    b.occupied |= bit
-    b.mailbox[s.index()] = p
+    put_back(mut b, p, s)
     b.hash ^= zobrist.piece(p, s)
     b.mg += eval.MG_SCORES[p.index()][s.index()]
     b.eg += eval.EG_SCORES[p.index()][s.index()]
     b.phase += eval.PHASES[p.index()]
 }
 
-/// Removes and returns the piece on an occupied square, and takes it out of the hash
-/// and the sums.
+/// Removes and returns the piece on an occupied square, and takes it out of both as well.
 priv fn take(mut b: Board, s: Square) -> Piece requires !b.piece_at(s).is_none() {
+    let p = take_back(mut b, s)
+    b.hash ^= zobrist.piece(p, s)
+    b.mg -= eval.MG_SCORES[p.index()][s.index()]
+    b.eg -= eval.EG_SCORES[p.index()][s.index()]
+    b.phase -= eval.PHASES[p.index()]
+    p
+}
+
+/// Moves the piece on `from` to an empty square. The same as `take` and `put`, but quicker.
+priv fn shift(mut b: Board, from: Square, to: Square) -> Piece
+requires !b.piece_at(from).is_none() && b.piece_at(to).is_none() {
+    let p = shift_back(mut b, from, to)
+    b.hash ^= zobrist.piece(p, from) ^ zobrist.piece(p, to)
+    b.mg += eval.MG_SCORES[p.index()][to.index()] - eval.MG_SCORES[p.index()][from.index()]
+    b.eg += eval.EG_SCORES[p.index()][to.index()] - eval.EG_SCORES[p.index()][from.index()]
+    p
+}
+
+/// `shift` for undoing a move.
+priv fn shift_back(mut b: Board, from: Square, to: Square) -> Piece {
+    let p = b.piece_at(from)
+    let both = bitboard.of(from) | bitboard.of(to)
+    b.pieces[p.index()] ^= both
+    b.colors[p.color().index()] ^= both
+    b.occupied ^= both
+    b.mailbox[from.index()] = NO_PIECE
+    b.mailbox[to.index()] = p
+    p
+}
+
+/// `put` for undoing a move: `restore` brings back the old hash and sums.
+priv fn put_back(mut b: Board, p: Piece, s: Square) {
+    let bit = bitboard.of(s)
+    b.pieces[p.index()] |= bit
+    b.colors[p.color().index()] |= bit
+    b.occupied |= bit
+    b.mailbox[s.index()] = p
+}
+
+/// `take` for undoing a move.
+priv fn take_back(mut b: Board, s: Square) -> Piece {
     let p = b.piece_at(s)
     let bit = bitboard.of(s)
     b.pieces[p.index()] ^= bit
     b.colors[p.color().index()] ^= bit
     b.occupied ^= bit
     b.mailbox[s.index()] = NO_PIECE
-    b.hash ^= zobrist.piece(p, s)
-    b.mg -= eval.MG_SCORES[p.index()][s.index()]
-    b.eg -= eval.EG_SCORES[p.index()][s.index()]
-    b.phase -= eval.PHASES[p.index()]
     p
 }
 
@@ -176,8 +211,11 @@ pub fn Board.compute_pawn_hash(b: Board) -> u64 {
 /// Whether the side to move has a legal en passant capture. Only then does the en passant
 /// square count in the hash. FIDE's repetition rule compares the moves available, so a square
 /// nobody can use, or only a pinned pawn could, must not make two positions differ.
-pub fn Board.ep_capturable(b: Board) -> bool {
-    if b.ep_square.is_none() { return false }
+@inline
+pub fn Board.ep_capturable(b: Board) -> bool { !b.ep_square.is_none() && b.ep_has_taker() }
+
+@inline(never)
+priv fn Board.ep_has_taker(b: Board) -> bool {
     let us = b.side
     // Our pawns that attack the square stand where an enemy pawn on it would attack.
     let from = attacks.pawn(us.flip(), b.ep_square) & b.pieces_of(us, PieceType.Pawn)
@@ -318,6 +356,9 @@ priv fn save(mut b: Board, captured: Piece) {
         ep_square: b.ep_square
         halfmove_clock: b.halfmove_clock
         hash: b.hash
+        mg: b.mg
+        eg: b.eg
+        phase: b.phase
     }
     b.history_len += 1
 }
@@ -333,12 +374,15 @@ pub fn Board.make_move(mut b: Board, m: Move) requires !m.is_none() {
     toggle_state(mut b)
 
     if m.is_capture() { let _ = take(mut b, victim) }
-    let moved = take(mut b, from)
-    put(mut b, if m.is_promotion() { Piece.new(us, m.promotion_kind()) } else { moved }, to)
+    let moved = if m.is_promotion() {
+        put(mut b, Piece.new(us, m.promotion_kind()), to)
+        take(mut b, from)
+    } else {
+        shift(mut b, from, to)
+    }
     if m.is_castle() {
         let (rook_from, rook_to) = castling_rook(to)
-        let rook = take(mut b, rook_from)
-        put(mut b, rook, rook_to)
+        let _ = shift(mut b, rook_from, rook_to)
     }
 
     b.castling = b.castling.without(RIGHTS_LOST[from.index()].with(RIGHTS_LOST[to.index()]))
@@ -368,13 +412,16 @@ pub fn Board.unmake_move(mut b: Board, m: Move) requires !m.is_none() && b.histo
 
     if m.is_castle() {
         let (rook_from, rook_to) = castling_rook(to)
-        let rook = take(mut b, rook_to)
-        put(mut b, rook, rook_from)
+        let _ = shift_back(mut b, rook_to, rook_from)
     }
-    let moved = take(mut b, to)
-    put(mut b, if m.is_promotion() { Piece.new(us, PieceType.Pawn) } else { moved }, from)
+    if m.is_promotion() {
+        let _ = take_back(mut b, to)
+        put_back(mut b, Piece.new(us, PieceType.Pawn), from)
+    } else {
+        let _ = shift_back(mut b, to, from)
+    }
     let captured = b.history[b.history_len - 1].captured
-    if m.is_capture() { put(mut b, captured, if m.is_en_passant() { ep_victim(m) } else { to }) }
+    if m.is_capture() { put_back(mut b, captured, if m.is_en_passant() { ep_victim(m) } else { to }) }
     restore(mut b)
 }
 
@@ -386,6 +433,9 @@ priv fn restore(mut b: Board) {
     b.ep_square = undo.ep_square
     b.halfmove_clock = undo.halfmove_clock
     b.hash = undo.hash
+    b.mg = undo.mg
+    b.eg = undo.eg
+    b.phase = undo.phase
 }
 
 /// Passes the turn. The side to move must not be in check. The halfmove clock restarts at 0,
