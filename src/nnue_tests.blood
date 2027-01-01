@@ -1,10 +1,11 @@
 namespace nnue
 
-/// What bullet would save: weights 0, 1, -2, 3, -4 and so on, then its padding.
+/// What bullet would save: weights 0, 1, -2, 3, -4 and so on up to 101, again and again, then its
+/// padding.
 priv fn raw_net(width: u64) -> std.bytes.Bytes {
     let out = std.bytes.Bytes.new()
     for i in 0..weight_bytes(width) / 2 {
-        let n = (i % 32_768).to_u16()
+        let n = (i % 102).to_u16()
         out.push_u16_le(if i % 2 == 0 { n.wrapping_neg() } else { n })
     }
     while out.len() % 64 != 0 { out.push_byte("bullet".byte((out.len() - weight_bytes(width)) % 6)) }
@@ -36,7 +37,7 @@ test "a packed net has the same weights" {
         let net = Net.parse(pack(raw_net(width).view_of())?.view_of())?
         assert net.width == width && net.weights.len() == 771 * width + 1
         assert net.weights[0] == 0 && net.weights[1] == 1 && net.weights[2] == -2
-        assert net.weights[771 * width] == -((771 * width) % 32_768).to_i32().to_i16()
+        assert net.weights[771 * width] == -((771 * width) % 102).to_i32().to_i16()
     }
     assert weight_bytes(128) == 2 * 98_689
 }
@@ -146,4 +147,107 @@ test "missing, huge and wrong files are refused with a reason" {
         assert problem_with("huge") == "it is too large to be a net"
         assert problem_with("raw").contains("pack-net") && problem_with("empty") == "it is too short"
     }
+}
+
+/// A net made from numbers, as `write` gives them for each weight.
+priv fn build(width: u64, write: (u64) -> i16) -> Net {
+    let weights: Vec<i16> = Vec.with_capacity(771 * width + 1)
+    for i in 0..771 * width + 1 { weights.push(write(i)) }
+    Net { width, weights }
+}
+
+/// The made-up net of `scripts/net_check.py`, which says what its sums are.
+priv fn test_net() -> Net {
+    let weights: Vec<i16> = Vec.with_capacity(98_689)
+    let x: u64 = 1
+    for i in 0..98_689u64 {
+        let limit: u64 = if i < 768 * 128 { 60 } else if i < 769 * 128 { 200 } else if i < 771 * 128 { 127 } else { 16_000 }
+        x = (x * 1_103_515_245 + 12_345) % 2_147_483_648
+        weights.push((((x >> 8) % (2 * limit + 1)).to_i32() - limit.to_i32()).to_i16())
+    }
+    Net { width: 128, weights }
+}
+
+test "plain and SIMD code score 1,000 positions as bullet does" {
+    let net = test_net()
+    let rows = reference()
+    assert rows.len() == 1000
+    for (text, want) in rows {
+        let b = board.Board.from_fen("$text - - 0 1")?
+        assert net.evaluate(b) == want && net.evaluate_plain(b) == want
+    }
+    // The second half is the first with colors swapped.
+    for i in 0..500 { assert rows[i].1 == rows[i + 500].1 }
+}
+
+test "the side to move and the color of a piece matter" {
+    let net = test_net()
+    let scores: Vec<i32> = []
+    for fen in ["4k3/8/8/8/8/8/4P3/4K3 w - - 0 1", "4k3/8/8/8/8/8/4P3/4K3 b - - 0 1", "4k3/8/8/8/8/8/4p3/4K3 w - - 0 1",
+        "4k3/8/8/8/8/4P3/8/4K3 w - - 0 1", "4k3/8/8/8/8/8/3P4/4K3 w - - 0 1"] {
+        let n = net.evaluate(board.Board.from_fen(fen)?)
+        assert !scores.contains(n)
+        scores.push(n)
+    }
+}
+
+test "the largest weights do not overflow at any width" {
+    // Both have 32 pieces, the first with every pawn promoted.
+    let boards = [board.Board.from_fen("NNNNNNNN/NN6/K1BBRRQ1/8/8/1q1rrbb1/7k/nnnnnnnn w - - 0 1")?, board.Board.startpos()]
+    for width in [16u64, 128, 256, 1024] {
+        for sign in [1i16, -1] {
+            let net = build(width, { i =>
+                if i < 769 * width { MAX_FEATURE } else if i < 771 * width { sign * MAX_OUTPUT } else { sign * MAX_OUTPUT_BIAS }
+            })
+            // Every input is at its limit of 255: 2 * width * 255 * 255 * 127 / 255, and so on.
+            let inner = 2 * width.to_i64() * 255 * 127 + 32_313
+            let want = sign.to_i32() * (inner * 400 / 16_320).to_i32()
+            for b in boards { assert net.evaluate(b) == want && net.evaluate_plain(b) == want }
+
+            // The most negative sums count as zero, so only the output bias is left.
+            let low = build(width, { i =>
+                if i < 769 * width { -MAX_FEATURE } else if i < 771 * width { MAX_OUTPUT } else { sign * MAX_OUTPUT_BIAS }
+            })
+            for b in boards {
+                assert low.evaluate(b) == sign.to_i32() * (32_313 * 400 / 16_320)
+                assert low.evaluate_plain(b) == low.evaluate(b)
+            }
+        }
+    }
+}
+
+test "both divisions round towards zero" {
+    let net = build(16, { i => if i == 771 * 16 { -3i16 } else { 0i16 } })
+    // -3 * 400 / 16,320 is above -1. The sum -509 gives -1 from the first division, and -4 in all.
+    assert scale(net, 0) == 0 && scale(net, -509) == 0
+    // -37 - 3 gives -0.98, and -38 - 3 gives -1.004.
+    assert scale(net, -37 * 255) == 0 && scale(net, -38 * 255) == -1 && scale(net, -38 * 255 + 1) == 0
+    // The bias comes after the first division. Adding it before would give 40, and then 0.
+    let other = build(16, { i => if i == 771 * 16 { 41i16 } else { 0i16 } })
+    assert scale(other, -1) == 1
+}
+
+test "weights beyond what training can give are refused" {
+    for (at, value) in [
+        (0u64, 506i16), (768 * 16 - 1, -506), (768 * 16, 506), (769 * 16 - 1, -506), (769 * 16, 128),
+        (771 * 16 - 1, -128), (771 * 16, 32_314), (771 * 16, -32_768),
+    ] {
+        let raw = raw_net(16)
+        raw.put_u16_le(2 * at, if value < 0 { (value.to_i32() + 65_536).to_u16() } else { value.to_u16() })
+        assert pack_error(raw.view_of()) == .Some(NetError.TooLarge { index: at })
+        // One less is fine.
+        let less = value.to_i32() + (if value < 0 { 1 } else { -1 })
+        if value != -32_768 {
+            raw.put_u16_le(2 * at, (if less < 0 { less + 65_536 } else { less }).to_u16())
+            assert pack_error(raw.view_of()).is_none()
+        }
+    }
+}
+
+@budget(max_heap_allocs: 0, max_buffer_copies: 0)
+priv fn evaluate_without_heap(net: Net, b: board.Board) -> i32 { net.evaluate(b) }
+
+test "scoring with a net never touches the heap" {
+    let net = test_net()
+    assert evaluate_without_heap(net, board.Board.startpos()) == net.evaluate_plain(board.Board.startpos())
 }

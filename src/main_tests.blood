@@ -264,3 +264,17 @@ test "a game longer than a u16 can count does not stop the engine" {
         assert reply.contains("Fen: rnbqkbnr/1ppppppp/p7/8/8/P7/1PPPPPPP/RNBQKBNR w KQkq - 9999 9999\n")
     }
 }
+
+test "eval shows the net's score only while a net is loaded" {
+    provide { FakeGui } {
+        // Width 16. Only the output bias is not zero: 16,320 * 77 / 400 = 3,141.6, so 3,142 gives 77.
+        let size: u64 = 2 * (771 * 16 + 1)
+        let raw = Vec.filled(size, 0u8)
+        raw[size - 2] = 70
+        raw[size - 1] = 12
+        while raw.len() % 64 != 0 { raw.push("bullet".byte((raw.len() - size) % 6)) }
+        std.sys.Fs.write("a.net", nnue.pack(raw)?.view_of().to_vec())?
+        let reply = reply_to("eval\nsetoption name EvalFile value a.net\neval\nsetoption name EvalFile value <empty>\neval\n")?
+        assert reply.split("\nNet: ").len() == 2 && reply.contains("\nNet: 77\n")
+    }
+}
