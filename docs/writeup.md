@@ -85,6 +85,7 @@ flowchart LR
 | `src/ordering.blood` | Which moves to try first: MVV-LVA with capture history, killers, countermoves, history, losing captures | Scores bounded by construction, so no overflow |
 | `src/checks.blood` | Which quiet moves give check, told without making them | Tested against making every move |
 | `src/search.blood` | Iterative deepening, principal variation search with pruning and reductions, quiescence search | `needs { std.sys.Clock, Control }`, so tests can fake time and `stop` |
+| `src/hidden.blood` | The `hidden` command: short mates and zugzwangs that pruning can hide, and the nodes to find each | Same count on every run and machine |
 | `src/bench.blood` | The `bench` command: 24 fixed positions and the node count that `bench.txt` records | Same count on every run and machine |
 | `src/san.blood` | Moves in algebraic notation (`Nxf7+`), written strictly and read forgivingly | Not on a hot path; no UCI command uses it |
 | `src/epd.blood` | EPD test positions: `bm`, `am`, `id`, `ce`, and `c0` point lists | Parses text; reading the file is up to the caller |
@@ -148,6 +149,7 @@ flowchart LR
 | Hidden heap allocations slowing down search | `@budget(max_heap_allocs: 0)` wrapper test around `perft` and `search` |
 | Brittle UCI parsing / clock timeout bugs | Effect-mocked unit tests using `provide { ... }` for fake `Stdio` and deterministic `Clock` |
 | Mates announced that are not there | `src/mate_tests.blood`: 40 positions whose mate distances a separate brute-force solver confirms. No announced mate may be shorter, and each reported line must end in mate |
+| Short mates and zugzwangs that pruning hides | `src/hidden_tests.blood`: 18 positions, each with a limit of nodes within which it must be solved (section 4.12) |
 | Scores outside the window clamped to it, `-INF` leaking out, or stored as the wrong kind | `src/search_tests.blood`: with pruning off, results for narrow windows are compared with the full-window value, and each table entry with the result it came from |
 | Performance regressions | `blood bench --save baseline` → `blood bench --compare baseline` + `blood profile --asm` |
 
@@ -297,6 +299,30 @@ It needs an idle machine and prints two numbers:
 - **Handicap:** the nodes per move with which full-strength Stockfish scores 50% against our fixed 100,000. This is the progress measure: the closer to ours, the better. It does not depend on the machine, and it does not notice speed.
 
 Run it after each large change and log both in section 7.2. The lost games are saved as `position` commands that any UCI engine can load.
+
+### 4.12 Mates That Pruning Can Hide
+
+```powershell
+bloodchess.exe hidden
+```
+
+Searches the 18 positions in `src/hidden.blood` and prints the nodes each needs. It takes about a second, the numbers are the same on every run of a build, and it exits with 1 if a position is not solved within its limit. `blood test` checks the same, so the gate and CI do too.
+
+- **What counts as solved:** the shortest mate, for the side that has it. Two positions are judged more loosely. In `8/8/3B4/KN4R1/4k1B1/1P6/8/8 w` a mate in 7 will do instead of 6. In `8/8/p1p5/1p5p/1P5p/8/PPP2K1p/4R1rk w` it is enough to find `e1f1` and not think it loses: it mates in 10, but the search still calls it a draw after 10 million nodes. With any one of razoring, late move and futility pruning, reverse futility pruning or null moves turned off, it finds that mate.
+- **The limits** are ten times the nodes needed on 2026-12-31, rounded, and at least 20,000. A change that only reorders moves shifts the numbers: for two earlier builds (`51f84ca`, `66d9f67`), each was between 0.5 and 1.5 times today's. A fault in the pruning costs far more, or hides the mate for good.
+- **The solutions are proven** by trying every move, without the search. A slow test does so up to mate in 4, and checks that the key is the only one and that the zugzwangs are real. The mates in 6 and 10 were proven once with a separate solver, which is too slow for a test. That every move but `e1f1` loses is only what a deep search without forward pruning says.
+- **If one is missed,** first find out which pruning hides it, by turning the methods off one at a time. Raise a limit only if the change wins its match and the mate is still found, and say so in the pull request.
+
+Each of these faults, made on purpose, is caught:
+
+| Fault | Positions missed |
+|---|---|
+| Late move pruning drops checks too | 6 |
+| Passing is allowed with only king and pawns, and never confirmed | 5 |
+| Razoring does not look for quiet checks | 3 |
+| Root moves do not keep half their depth | 3 |
+| Pruning of moves that lose material drops checks too | 1 |
+| Quiescence search does not notice check | 1 |
 
 ---
 

@@ -48,6 +48,7 @@ Club-level UCI chess engine written from scratch in **Blood** (`v0.0.27`).
 - Test a net with `python scripts/match.py ENGINE.exe --new-net NEW.net --old-net OLD.net --nodes 10000 --tc 8+0.08`, and follow and log it as `docs/training.md` says ("Accepting a net").
 
 - `bloodchess bench` must print the node count in `bench.txt`; the gate and CI check it. A refactor or speedup keeps the number. A change to the search or evaluation moves it: put the new number in `bench.txt` in the same commit. After merging `main` into such a branch, run `bench` again instead of picking a side.
+- `bloodchess hidden` prints the nodes needed to find each mate in `src/hidden.blood`, and a test fails if one exceeds its limit. Do not raise a limit to get a pruning change through: see section 4.12 of `docs/writeup.md`.
 
 ## Blood Version
 Stay on `v0.0.27`, even if `blood update --check` offers a newer one. Upgrade only when asked, in a pull request of its own, and follow section 5.2 of `docs/writeup.md`. On Windows, installing another version changes it for every worktree and session. `bench.txt` must not change.
