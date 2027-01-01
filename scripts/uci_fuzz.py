@@ -166,6 +166,16 @@ class Judge:
         moves = [x.split(":")[0] for x in self.engine.until("Nodes: ") if ": " in x and not x.startswith(("Key", "Nodes"))]
         return fen, moves
 
+    def bad_line(self, fen, lines):
+        """The first of these lines of moves that is not legal from `fen`, or None. Forgets the position."""
+        start = b"position fen " + fen.encode()
+        for line in lines:
+            self.engine.send(start + b" moves " + line.encode() + b"\n")
+        self.engine.send(start + b"\nisready\n")
+        if any(x.startswith("info string") for x in self.engine.until("readyok")):
+            return next((x for x in lines if len(lines) == 1 or self.bad_line(fen, [x])), None)
+        return None
+
 
 def occupied(fen):
     squares = set()
@@ -266,9 +276,17 @@ class Scenario:
     def settle(self, timeout=None):
         """Checks every answer still owed, then that the engine is ready and in the right position."""
         for line, fen, legal in self.owed:
-            best = self.engine.until("bestmove", timeout)[-1].split()
+            got = self.engine.until("bestmove", timeout)
+            shown = {x.split(" pv ")[1]: None for x in got if x.startswith("info depth") and " pv " in x}
+            bad = self.judge.bad_line(fen, list(shown)) if shown else None
+            if bad:
+                raise Failure(f"showed an illegal line after {line!r} in {fen}: {bad}")
+            best = got[-1].split()
             if len(best) != 2 or best[1] not in (legal or ["0000"]):
                 raise Failure(f"answered {line!r} with {' '.join(best)!r} in {fen}")
+        if self.owed:
+            # The judge was used for other positions. Bad commands must leave it in this one.
+            self.judge.position(b"position fen " + self.fen.encode())
         self.owed.clear()
         self.send(b"d", b"isready")
         got = self.engine.until("readyok", timeout)

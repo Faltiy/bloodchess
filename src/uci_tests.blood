@@ -190,6 +190,20 @@ test "setoption" {
     }
 }
 
+test "info lines mark scores that are only bounds" {
+    let p = search.Progress { depth: 7, seldepth: 9, score: -31, nodes: 500, time_ms: 2, hashfull: 3 }
+    for (value, bound, want) in [
+        (-31i32, tt.Bound.Exact, "cp -31"),
+        (-31, tt.Bound.Lower, "cp -31 lowerbound"),
+        (40, tt.Bound.Upper, "cp 40 upperbound"),
+        (score.mated_at(4), tt.Bound.Upper, "mate -2 upperbound"),
+    ] {
+        p.score = value
+        p.bound = bound
+        assert info_line(p, [MOVE_NONE]) == "info depth 7 seldepth 9 score $want nodes 500 nps 250000 hashfull 3 time 2 pv 0000\n"
+    }
+}
+
 test "each stop ends one search, even if several searches and stops are waiting" {
     provide { std.sys.Stdio.Capture } {
         let link = Link.new()

@@ -98,7 +98,8 @@ class Engine:
         score = None
         for line in got:
             words = line.split()
-            if "score" in words:
+            # A bound is not the score, only what is known before the depth is searched again.
+            if "score" in words and "lowerbound" not in words and "upperbound" not in words:
                 i = words.index("score")
                 score = (words[i + 1], int(words[i + 2]))
         return got[-1].split()[1], score

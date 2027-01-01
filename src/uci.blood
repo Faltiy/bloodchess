@@ -292,10 +292,15 @@ priv fn Session.go(mut s: Session, words: Vec<str>, link: Link) needs { std.sys.
     link.send("bestmove ${best.to_uci()}\n")
 }
 
-/// The `info` line for a finished depth.
+/// The `info` line for a finished depth, or for one that must be searched again.
 pub fn info_line(p: search.Progress, line: [Move]) -> str {
     let nps = p.nodes.saturating_mul(1000) / std.num.max(p.time_ms, 1)
     let out = "info depth ${p.depth} seldepth ${p.seldepth} score ${score.to_uci(p.score)}"
+    match p.bound {
+        .Lower => out.push(" lowerbound")
+        .Upper => out.push(" upperbound")
+        .Exact | .None => {}
+    }
     out.push(" nodes ${p.nodes} nps $nps hashfull ${p.hashfull} time ${p.time_ms} pv")
     for m in line { out.push(" ${m.to_uci()}") }
     out.push("\n")
