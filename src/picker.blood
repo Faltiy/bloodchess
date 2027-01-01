@@ -39,11 +39,18 @@ pub struct Picker {
     priv threats: board.KingThreats
     /// Leaves out quiet moves that give no check. See `skip_quiets`.
     priv only_checks: bool
+    /// Quiet moves put in the list, each once, and those left out by `skip_quiets`. Only counted if
+    /// `stats.ENABLED`, and set back to 0 by the search.
+    pub quiets_made: u64
+    pub quiets_skipped: u64
 }
 
 /// `killers` and `counter` must be quiet or `MOVE_NONE`. They and `hint` may be impossible here.
 pub fn Picker.new(b: board.Board, hint: Move, killers: [Move; 2], counter: Move) -> Picker {
-    Picker { stage: .Hint, hint, killers, counter, threats: b.king_threats(b.side), only_checks: false }
+    Picker {
+        stage: .Hint, hint, killers, counter, threats: b.king_threats(b.side), only_checks: false
+        quiets_made: 0, quiets_skipped: 0
+    }
 }
 
 /// The next move, which is then number `i` of `moves`, or `MOVE_NONE` if there are no more. Start
@@ -53,7 +60,7 @@ pub fn Picker.next(mut p: Picker, b: board.Board, o: ordering.Ordering, mut move
         match p.stage {
             .Hint => {
                 p.stage = if p.threats.checkers == 0 { .Tactical } else { .Evasions }
-                if p.is_possible(b, p.hint) { return put(mut moves, mut scores, i, p.hint, ordering.HINT) }
+                if p.is_possible(b, p.hint) { return p.put(mut moves, mut scores, i, p.hint, ordering.HINT) }
             }
             .Tactical => {
                 movegen.legal_tactical(b, p.threats, mut moves)
@@ -70,20 +77,20 @@ pub fn Picker.next(mut p: Picker, b: board.Board, o: ordering.Ordering, mut move
             .FirstKiller => {
                 p.stage = .SecondKiller
                 let m = p.killers[0]
-                if m != p.hint && p.is_wanted(b, m) { return put(mut moves, mut scores, i, m, ordering.KILLER + 1) }
+                if m != p.hint && p.is_wanted(b, m) { return p.put(mut moves, mut scores, i, m, ordering.KILLER + 1) }
             }
             .SecondKiller => {
                 p.stage = .Counter
                 let m = p.killers[1]
                 if m != p.hint && m != p.killers[0] && p.is_wanted(b, m) {
-                    return put(mut moves, mut scores, i, m, ordering.KILLER)
+                    return p.put(mut moves, mut scores, i, m, ordering.KILLER)
                 }
             }
             .Counter => {
                 p.stage = .Rest
                 let m = p.counter
                 if m != p.hint && m != p.killers[0] && m != p.killers[1] && p.is_wanted(b, m) {
-                    return put(mut moves, mut scores, i, m, ordering.COUNTER)
+                    return p.put(mut moves, mut scores, i, m, ordering.COUNTER)
                 }
             }
             .Rest => {
@@ -117,13 +124,14 @@ pub fn Picker.skip_quiets(mut p: Picker, b: board.Board, mut moves: MoveList, mu
         scores.swap(kept, j)
         kept += 1
     }
+    if stats.ENABLED { p.quiets_skipped += moves.len() - kept }
     moves.truncate(kept)
     stays
 }
 
 /// Rates the moves just generated, from number `from` on, and drops those that are not to be handed
 /// out or already were.
-priv fn Picker.take_in(p: Picker, b: board.Board, o: ordering.Ordering, mut moves: MoveList, mut scores: MoveScores, from: u64) {
+priv fn Picker.take_in(mut p: Picker, b: board.Board, o: ordering.Ordering, mut moves: MoveList, mut scores: MoveScores, from: u64) {
     let first = p.killers[0]
     let second = p.killers[1]
     // In check, the killers and the countermove get no stage of their own.
@@ -133,7 +141,11 @@ priv fn Picker.take_in(p: Picker, b: board.Board, o: ordering.Ordering, mut move
     for j in from..moves.len() {
         let m = moves.at(j)
         if m == p.hint || had_killers && (m == first || m == second || m == p.counter) { continue }
-        if m.is_quiet() && c is .Some(c) && !c.given_by(b, m) { continue }
+        if stats.ENABLED && m.is_quiet() { p.quiets_made += 1 }
+        if m.is_quiet() && c is .Some(c) && !c.given_by(b, m) {
+            if stats.ENABLED { p.quiets_skipped += 1 }
+            continue
+        }
         moves.swap(kept, j)
         scores.set(kept, o.rate(b, m, first, second, MOVE_NONE, p.counter))
         kept += 1
@@ -151,7 +163,8 @@ priv fn Picker.is_wanted(p: Picker, b: board.Board, m: Move) -> bool {
 }
 
 /// Makes `m`, which is not in the list yet, number `i`. What was there has to wait.
-priv fn put(mut moves: MoveList, mut scores: MoveScores, i: u64, m: Move, rating: i32) -> Move {
+priv fn Picker.put(mut p: Picker, mut moves: MoveList, mut scores: MoveScores, i: u64, m: Move, rating: i32) -> Move {
+    if stats.ENABLED && m.is_quiet() { p.quiets_made += 1 }
     let last = moves.len()
     moves.push(m)
     scores.set(last, rating)

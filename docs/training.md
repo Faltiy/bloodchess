@@ -53,6 +53,8 @@ Depth alone proves little: several changes that searched deeper lost games. Meas
 | Data file | viriformat | bullet reads it directly, at 4 bytes per move |
 | Held back | 5% of games | Splitting by position would leak near-copies |
 
+The exact format, the proof that nothing overflows and larger designs are in [nnue.md](nnue.md).
+
 A Blood prototype of the SIMD output layer (`std.simd.i16x16`) matched plain code on 2,000 random inputs and on the worst case. Its speed has not been measured.
 
 ## Training a net
@@ -130,9 +132,9 @@ setoption name EvalFile value C:\nets\net1.net
 
 The engine answers with an `info string`. If the file is missing, cut off, damaged or made for other settings, it says why and uses the classical evaluation, even if a good net was loaded before. `<empty>` removes the net.
 
-Files with weights larger than training can produce are refused too: 505 in the first layer and 127 in the second. With these limits no sum can overflow, at any width up to 1,024.
+Files with weights larger than training can produce are refused too: 505 in the first layer, 127 in the second and 32,314 for the last bias. With these limits no sum can overflow, at any width up to 1,024.
 
-**A loaded net plays.** The search judges every position with it instead of the classical evaluation, and `eval` also shows its score, as `Net: ` and centipawns for the side to move. Loading or removing a net clears the hash table, because the two kinds of score do not mix. `bench` and `datagen` still use the classical evaluation.
+**A loaded net plays.** The search judges every position with it instead of the classical evaluation, and `eval` also shows its score, as `Net: ` and centipawns for the side to move. Loading or removing a net clears the hash table, because the two kinds of score do not mix. `bench` still uses the classical evaluation, and so does `datagen` without `--net` (see [Playing with a net](#playing-with-a-net)).
 
 ## Following moves
 
@@ -178,12 +180,35 @@ Speed for one middlegame position at width 128, from `blood bench` on the dev PC
 
 - **Stopping and continuing:** stop it at any time. The same command goes on after the last complete game, and the finished file is the same as from a run without a break. `--games` counts the whole file.
 - **Several processes:** use the script below. All seeds and numbers of games must be written down for the manifest (#101).
-- **A rebuilt engine** with a different search or evaluation cannot continue an old file, and says so. Start a new one.
+- **A rebuilt engine** with a different search or evaluation cannot continue an old file, and says so. Start a new one. The same goes for another net.
 - **Openings:** 8 to 12 random moves. An opening is dropped if the first search scores it beyond 300 centipawns.
 - **End of a game:** by the rules, or early when the result is clear. That means a score of at least 1,500 for the same side 6 moves in a row, or, from move 40, scores within 10 of zero 12 moves in a row. Moves of both sides count.
 - **All positions are stored**, including noisy ones. The format needs every move, and the trainer's filter skips captures and checks.
 
 `--nodes` changes the 5,000 nodes per move.
+
+### Playing with a net
+
+```powershell
+.\bloodchess.exe datagen games.vf --seed 1 --games 10000 --net net1.net
+```
+
+The file comes from `pack-net`, as for `EvalFile`. The first line of the output gives its SHA-256 for the manifest (#101), or says that the classical evaluation plays. If the net is missing or damaged, `datagen` says why, plays no games and exits with 2. It never uses the classical evaluation instead.
+
+**The numbers below are from a made-up net**, the one of `scripts/net_check.py`. Its weights are random, so it plays badly and its scores mean nothing. They show that the tools work, not what a trained net does. Measure them again with the first real net.
+
+Measured on 2026-12-31 on the dev PC under Linux (WSL), 5,000 nodes per move:
+
+| | Classical evaluation | Made-up net, width 128 |
+|---|---|---|
+| Positions per second of CPU time, one process | 435 (377 to 457) | 388 (338 to 399) |
+| Games ended early | 103 of 150 (69%) | 140 of 150 (93%) |
+| of these, as won | 81 | 137 |
+| of these, as drawn | 22 | 3 |
+
+- **Speed:** median and range of 4 alternating runs with seed 1, 15 games without and 25 with the net. Other programs were using the whole CPU, so this is CPU time, not the time on the clock as in the table further down. The two play different games, so this is not the cost of the net alone.
+- **Games ended early:** seeds 11 to 13, 50 games each. `datagen` now prints both counts with its progress, for the games of that run.
+- **The limits still have to be checked for a real net (#170):** 1,500 for a won game, 10 for a drawn one and 300 for an opening are in centipawns of the classical evaluation. A net has its own scale. If its share of games ended early is far from the classical one, look at these limits before making a large dataset.
 
 ### Several processes at once
 
@@ -195,6 +220,7 @@ This runs five engines below normal priority, so the PC stays usable. They write
 
 - **Stopping and continuing:** press Ctrl+C at any time. The same command goes on, as above. More games or more processes may be asked for later; with fewer processes, the other files are left as they are.
 - **The engine is copied into the folder** on the first run, and later runs use that copy. So rebuilding the engine does not stop a dataset from being continued. A new engine needs a new folder.
+- **With a net:** add `-Net C:\nets\net1.net`. The net is copied into the folder too, as `datagen.net`, and that copy plays. Later runs use it even without `-Net`. Another net needs a new folder, and the script says so.
 - **If only the script is killed**, for example in Task Manager, the engines go on. The script then refuses to start again on their files until they are done or ended.
 
 Speed on the dev PC, measured on 2026-12-31 with the engine at `5208434`, 5,000 nodes per move and 100 games per process. One run each, with no other matches running:
