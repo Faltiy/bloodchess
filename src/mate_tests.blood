@@ -209,3 +209,44 @@ test "announced mates are real, with more time" {
 test "the known mate distances are right" {
     for (fen, truth) in MATE_CASES { std.test.assert_eq(fen, is_true(fen, truth)?, true) }
 }
+
+/// The moves that mate in `moves` or fewer, with a space after each.
+priv fn keys(mut b: board.Board, moves: u64) -> str {
+    let out = ""
+    let list = MoveList.new()
+    movegen.legal(b, mut list)
+    for i in 0..list.len() {
+        b.make_move(list.at(i))
+        if mated_within(mut b, moves - 1) { out.push("${list.at(i).to_uci()} ") }
+        b.unmake_move(list.at(i))
+    }
+    out
+}
+
+/// Trying every move takes too long beyond this.
+priv const MAX_PROVEN: u64 = 4
+
+@tag("slow")
+test "the mates that pruning may hide are right" {
+    let proven: u64 = 0
+    for p in hidden.POSITIONS {
+        let moves = std.num.max(p.mate, -p.mate).to_u64()
+        if moves > MAX_PROVEN { continue }
+        proven += 1
+        std.test.assert_eq(p.fen, is_true(p.fen, if p.mate > 0 { .Mates(moves) } else { .Mated(moves) })?, true)
+        let b = board.Board.from_fen(p.fen)?
+        let left = moves
+        if p.mate > 0 {
+            std.test.assert_eq(p.fen, keys(mut b, moves), "${p.key} ")
+            b.make_move(movegen.parse_uci(b, p.key)?)
+            left -= 1
+        }
+        // If the side about to be mated could pass, would the mate still come in time?
+        if p.zugzwang {
+            b.make_null_move()
+            std.test.assert_eq(p.fen, mates_within(mut b, left), false)
+        }
+    }
+    // All but the mates in 6 and 10.
+    assert proven == hidden.POSITIONS.len() - 2
+}

@@ -84,6 +84,26 @@ test "when a mate settles the search" {
     assert !is_settled(on, three, 127)
 }
 
+test "no search for mates longer than one already found" {
+    provide { std.sys.Clock.Fixed, Control.Quiet } {
+        let b = board.Board.from_fen("7k/8/5K2/8/8/8/8/Q7 w - - 0 1")?
+        let s = Searcher.new(1)
+        s.limits = Limits {}
+        // At ply 4 the best possible is mate on ply 5, and the worst is to be mated already.
+        let soonest = -score.mated_at(5)
+        let now = score.mated_at(4)
+        for (alpha, beta, value) in [(soonest, soonest + 1, soonest), (now - 1, now, now)] {
+            let before = s.nodes
+            assert negamax(mut s, mut b, 6, 4, alpha, beta, Node.Cut, false) == value
+            assert s.nodes == before + 1
+        }
+        // One step inside these limits the position has to be searched.
+        let before = s.nodes
+        negamax(mut s, mut b, 6, 4, soonest - 1, soonest, Node.Cut, false)
+        assert s.nodes > before + 1
+    }
+}
+
 test "winning and keeping a queen" {
     provide { std.sys.Clock.Fixed, Control.Quiet } {
         for depth in 1..=4 {
@@ -142,6 +162,55 @@ test "draws by the 50-move rule are forgotten once the clock is lower" {
                     std.test.assert_eq("$placement after clock $clock, depth $depth", score.to_uci(found.score), "mate 2")
                 }
             }
+        }
+    }
+}
+
+test "near the 50-move rule, each clock has its own table entries" {
+    let keys: Vec<u64> = []
+    for clock in 0..100u64 {
+        let b = board.Board.from_fen("8/8/8/3k4/8/8/4R3/4K3 w - - $clock 120")?
+        let key = table_key(b)
+        if clock < NEAR_FIFTY.to_u64() { assert key == b.hash } else {
+            assert key != b.hash && !keys.contains(key)
+            keys.push(key)
+        }
+    }
+}
+
+test "a stored draw by the 50-move rule does not leak to lower clocks" {
+    provide { std.sys.Clock.Fixed, Control.Quiet } {
+        for clocked in [false, true] {
+            let b = board.Board.from_fen("8/8/8/3k4/8/8/4R3/4K3 w - - 79 120")?
+            let s = Searcher.new(1)
+            s.limits = Limits {}
+            s.trust_order = false
+            // Every move leads to clock 80, where the table says that it draws.
+            let list = MoveList.new()
+            movegen.legal(b, mut list)
+            for i in 0..list.len() {
+                b.make_move(list.at(i))
+                s.table.store(table_key(b), MOVE_NONE, score.DRAW, 50, tt.Bound.Exact, 2, clocked)
+                b.unmake_move(list.at(i))
+            }
+            assert negamax(mut s, mut b, 4, 1, 50, 51, Node.Pv, false) == score.DRAW
+            let kept = s.table.probe(b.hash)
+            assert kept is .Some(e) && e.score_at(1) == if clocked { score.INF } else { score.DRAW }
+        }
+    }
+}
+
+@tag("slow")
+test "a high 50-move clock does not make endings much slower" {
+    provide { std.sys.Clock.Fixed, Control.Quiet } {
+        for placement in ["8/8/8/3k4/8/8/4R3/4K3", "4k3/8/8/8/8/2N5/1B6/4K3"] {
+            let nodes: Vec<u64> = []
+            for clock in [0u64, 75, 80, 90] {
+                let b = board.Board.from_fen("$placement w - - $clock 120")?
+                let s = Searcher.new(16)
+                nodes.push(s.run(mut b, Limits { depth: 12 }).nodes)
+            }
+            for n in nodes { assert n <= nodes[0] * 10 }
         }
     }
 }
@@ -965,6 +1034,31 @@ test "positions full of hanging pieces still finish depth 1" {
             "rn3b1r/3k1pp1/p2p1q1n/1pp1p2p/1PPP1PP1/7B/PB2P1bP/RNQK2NR w - - 5 12",
             "r2qk2r/pbp1p3/4Nn1p/1N1p2p1/PP2PpQ1/3n3P/R1PP1PP1/2BK1B1R b kq - 3 14",
         ] { assert solve(fen, 1)?.nodes < 2_500 }
+    }
+}
+
+test "uneven material is searched without a false draw, a false mate or an overflow" {
+    provide { std.sys.Clock.Fixed, Control.Quiet } {
+        let black = "rnbqkbnr/pppppppp/8/8/8/8"
+        for (fen, least, most) in [
+            // White starts without a knight, and without the queen.
+            ("$black/PPPPPPPP/R1BQKBNR w KQkq - 0 1", -600i32, -100i32),
+            ("$black/PPPPPPPP/RNB1KBNR w KQkq - 0 1", -1400, -700),
+            // A bishop and two pawns against a rook: little material, but no draw.
+            ("4kb2/pppp1ppp/8/8/8/8/PP3PPP/4K2R b - - 0 1", -400, -1),
+            // A queen against three minor pieces.
+            ("3qk3/pp3ppp/8/8/8/8/PP3PPP/1NB1KB2 w - - 0 1", -400, 600),
+        ] {
+            let found = solve(fen, 5)?
+            assert !found.best.is_none() && found.score != score.DRAW
+            std.test.assert_eq("$fen: ${found.score}", found.score >= least && found.score <= most, true)
+        }
+        // Nine queens each: the phase is at 72, three times its maximum.
+        let b = board.Board.from_fen("7k/8/q7/qqqqqqqq/QQQQQQQQ/Q7/8/7K w - - 0 1")?
+        let s = Searcher.new(1)
+        let found = s.run(mut b, Limits { nodes: 20_000 })
+        assert !found.best.is_none() && found.score > 0
+        assert b.to_fen() == "7k/8/q7/qqqqqqqq/QQQQQQQQ/Q7/8/7K w - - 0 1"
     }
 }
 
