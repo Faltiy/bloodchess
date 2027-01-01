@@ -455,19 +455,14 @@ needs { std.sys.Clock, Control } {
         }
     }
 
-    s.moves[ply].clear()
-    movegen.legal(b, mut s.moves[ply])
-    if s.moves[ply].is_empty() { return if checked { score.mated_at(ply) } else { score.DRAW } }
-    s.rate_moves(b, ply, hint)
-
+    let picker = start_picking(mut s, b, ply, hint)
     let best = -score.INF
     let best_move = MOVE_NONE
     let low = alpha
     let clock_draws = s.clock_draws
-    for i in 0..s.moves[ply].len() {
-        // `drop_quiets` may have made the list shorter.
-        if i >= s.moves[ply].len() { break }
-        let m = s.next_move(b, ply, i)
+    for i in 0..MAX_MOVES {
+        let m = pick(mut s, b, ply, i, mut picker)
+        if m.is_none() { break }
         // Near the leaves, quiet moves are not worth a look if the position is far too bad for
         // them to help, or if many better-looking moves have failed. Checks stay: without them
         // even a mate in two can be missed. The first move is always searched, so skipping
@@ -538,6 +533,7 @@ needs { std.sys.Clock, Control } {
             }
         }
     }
+    if s.moves[ply].is_empty() { return if checked { score.mated_at(ply) } else { score.DRAW } }
     let bound = if best >= beta { tt.Bound.Lower } else if best > alpha { tt.Bound.Exact } else { tt.Bound.Upper }
     // With `searchmoves` the root's result is not the position's true value.
     if !at_root || s.only.is_empty() {
@@ -556,7 +552,7 @@ needs { std.sys.Clock, Control } {
 priv fn has_quiet_check(mut s: Searcher, b: board.Board, ply: u64) -> bool {
     let c = checks.Checks.of(b)
     s.moves[ply].clear()
-    movegen.legal(b, mut s.moves[ply])
+    movegen.legal_rest(b, b.king_threats(b.side), mut s.moves[ply])
     for i in 0..s.moves[ply].len() {
         let m = s.moves[ply].at(i)
         if m.is_quiet() && c.given_by(b, m) { return true }
@@ -728,7 +724,7 @@ needs { std.sys.Clock, Control } {
         if best > low { low = best }
         movegen.captures(b, mut s.moves[ply])
     }
-    s.rate_moves(b, ply, MOVE_NONE)
+    s.rate_moves(b, ply, 0)
     let static_eval = best
 
     // Worked out once a capture is worth playing, which often none is.
@@ -786,10 +782,67 @@ priv fn Searcher.extend_line(mut s: Searcher, ply: u64, m: Move) {
     s.stack.frames[stack.slot(ply)].line_len = n + 1
 }
 
-/// Gives every move of this ply a score to be tried by, `hint` first if it is among them.
-priv fn Searcher.rate_moves(mut s: Searcher, b: board.Board, ply: u64, hint: Move) {
+/// Gives the moves of this ply from position `from` on a score to be tried by.
+priv fn Searcher.rate_moves(mut s: Searcher, b: board.Board, ply: u64, from: u64) {
     let counter = s.ordering.counter(b, s.last_move(ply))
-    s.ordering.rate_all(b, s.moves[ply], s.stack.before(ply, 0).killers, hint, counter, mut s.scores[ply])
+    s.ordering.rate_all(b, s.moves[ply], from, s.stack.before(ply, 0).killers, counter, mut s.scores[ply])
+}
+
+/// What `pick` generates next.
+@derive(Copy, Eq)
+priv enum Stage { Hint, Tactical, Rest, Done }
+
+/// How far the moves of one position have been generated. A cutoff often comes from the hint or a
+/// capture, and then the work of listing and rating the others is saved.
+@derive(Copy)
+priv struct Picker {
+    /// Legal here, or `MOVE_NONE`.
+    hint: Move
+    threats: board.KingThreats
+    stage: Stage
+}
+
+/// Call before the first `pick` of a position. `hint` may be illegal, if it comes from the table.
+priv fn start_picking(mut s: Searcher, b: board.Board, ply: u64, hint: Move) -> Picker {
+    s.moves[ply].clear()
+    let threats = b.king_threats(b.side)
+    if movegen.is_pseudo_legal(b, hint) && movegen.is_legal(b, threats, hint) {
+        Picker { hint, threats, stage: Stage.Hint }
+    } else {
+        Picker { hint: MOVE_NONE, threats, stage: Stage.Tactical }
+    }
+}
+
+/// The move to try after `i` others, or `MOVE_NONE` if there is none left. It is then at position `i`
+/// of this ply's list. Each legal move comes once.
+priv fn pick(mut s: Searcher, b: board.Board, ply: u64, i: u64, mut p: Picker) -> Move {
+    loop {
+        if i < s.moves[ply].len() {
+            let m = s.next_move(b, ply, i)
+            // Captures that lose material wait for the quiet moves.
+            if p.stage == Stage.Done || ordering.is_tactical(s.scores[ply].at(i)) { return m }
+        }
+        let from = s.moves[ply].len()
+        match p.stage {
+            .Hint => {
+                s.moves[ply].push(p.hint)
+                s.scores[ply].set(0, ordering.HINT)
+                p.stage = Stage.Tactical
+                return p.hint
+            }
+            .Tactical => {
+                movegen.legal_tactical(b, p.threats, mut s.moves[ply])
+                p.stage = Stage.Rest
+            }
+            .Rest => {
+                movegen.legal_rest(b, p.threats, mut s.moves[ply])
+                p.stage = Stage.Done
+            }
+            .Done => { return MOVE_NONE }
+        }
+        if !p.hint.is_none() { s.moves[ply].remove(p.hint, from) }
+        s.rate_moves(b, ply, from)
+    }
 }
 
 /// The move that led to this ply, or `MOVE_NONE` at the root.

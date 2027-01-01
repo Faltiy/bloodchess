@@ -3,11 +3,11 @@
 
 namespace ordering
 
-priv fn rating_of(o: Ordering, b: board.Board, m: Move, killers: [Move; 2], hint: Move, counter: Move) -> i32 {
+priv fn rating_of(o: Ordering, b: board.Board, m: Move, killers: [Move; 2], counter: Move) -> i32 {
     let moves = MoveList.new()
     moves.push(m)
     let out = MoveScores.new()
-    o.rate_all(b, moves, killers, hint, counter, mut out)
+    o.rate_all(b, moves, 0, killers, counter, mut out)
     out.at(0)
 }
 
@@ -32,27 +32,25 @@ test "moves are tried group by group" {
     ])?
     // One bad result for the last quiet move.
     adjust(mut o.history, history_slot(Color.White, order.at(10)), -10)
-    let hint = order.at(0)
     let counter = o.counter(b, last)
     let before = std.i32.MAX
     for i in 0..order.len() {
-        let rating = rating_of(o, b, order.at(i), killers, hint, counter)
+        let rating = if i == 0 { HINT } else { rating_of(o, b, order.at(i), killers, counter) }
         assert rating < before || (i == 12 && rating == before)
+        assert is_tactical(rating) == (i < 6)
         before = rating
     }
     // Without killers it is a move like any other.
-    assert rating_of(o, b, l.at(2), [MOVE_NONE; 2], hint, counter) < COUNTER
+    assert rating_of(o, b, l.at(2), [MOVE_NONE; 2], counter) < COUNTER
 }
 
 test "a losing capture goes after quiet moves and before underpromotions" {
-    let b = board.Board.startpos()
-    let o = Ordering.new()
     let worst = TACTICAL + ROOM - EXCHANGE * PieceType.King.index().to_i32() - MAX_HISTORY
     let best = TACTICAL + ROOM + EXCHANGE * 32 * PieceType.Queen.index().to_i32() + MAX_HISTORY
     // A king taking a pawn rates lowest of all captures.
     assert is_unproven(best) && is_unproven(worst) && !is_unproven(HINT) && !is_unproven(KILLER + 1) && !is_unproven(demoted(best))
     assert demoted(best) < -MAX_HISTORY && demoted(worst) > UNDERPROMOTION
-    assert rating_of(o, b, MOVE_NONE, [MOVE_NONE; 2], MOVE_NONE, MOVE_NONE) == HINT
+    assert best < HINT
 }
 
 test "history rewards the cutoff and punishes the quiet moves before it" {
@@ -100,7 +98,7 @@ test "a new search halves history, a new game drops everything" {
     assert o.captures[capture_slot(c, taken.at(0))] == 0
 }
 
-priv fn rate_plain(o: Ordering, b: board.Board, m: Move) -> i32 { rating_of(o, b, m, [MOVE_NONE; 2], MOVE_NONE, MOVE_NONE) }
+priv fn rate_plain(o: Ordering, b: board.Board, m: Move) -> i32 { rating_of(o, b, m, [MOVE_NONE; 2], MOVE_NONE) }
 
 test "captures learn from cutoffs, and a bad record can outweigh a better attacker" {
     // The pawn and the queen can both take the rook.

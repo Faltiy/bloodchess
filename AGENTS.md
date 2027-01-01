@@ -53,7 +53,7 @@ Club-level UCI chess engine written from scratch in **Blood** (`v0.0.27`).
 Stay on `v0.0.27`, even if `blood update --check` offers a newer one. Upgrade only when asked, in a pull request of its own, and follow section 5.2 of `docs/writeup.md`. On Windows, installing another version changes it for every worktree and session. `bench.txt` must not change.
 
 ## Style
-- `blood-lint.json` turns off `unwired_export`, because a few tested functions wait for later issues: the pawn hash, `movegen.is_legal` (#74). Turn it on now and then to look for dead code.
+- `blood-lint.json` turns off `unwired_export`, because a tested function waits for a later issue: the pawn hash. Turn it on now and then to look for dead code.
 - Prefer plain magic bitboards over `pdep`/`pext`.
 - Make lookup tables computed constants (`priv const T: [u64; 64] = build()`), not startup state. Past 50 million steps, put `@budget(max_steps: ..)` on the builder.
 

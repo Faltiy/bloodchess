@@ -9,7 +9,8 @@
 
 namespace ordering
 
-priv const HINT: i32 = 1 << 30
+/// For the hinted move, which is known before the others are listed and rated.
+pub const HINT: i32 = 1 << 30
 priv const TACTICAL: i32 = 1 << 24
 priv const KILLER: i32 = 1 << 20
 priv const COUNTER: i32 = 1 << 19
@@ -83,17 +84,16 @@ pub fn Ordering.counter(o: Ordering, b: board.Board, last: Move) -> Move {
     match counter_slot(b, last) { .Some(i) => o.counters[i], .None => MOVE_NONE }
 }
 
-/// Rates every move of a position: the higher, the earlier it should be tried. `killers` comes
-/// from `stack.Frame`, and `counter` from `Ordering.counter`.
-pub fn Ordering.rate_all(o: Ordering, b: board.Board, moves: MoveList, killers: [Move; 2], hint: Move, counter: Move, mut out: MoveScores) {
+/// Rates the moves of a list from position `from` on: the higher, the earlier they should be tried.
+/// `killers` comes from `stack.Frame`, and `counter` from `Ordering.counter`.
+pub fn Ordering.rate_all(o: Ordering, b: board.Board, moves: MoveList, from: u64, killers: [Move; 2], counter: Move, mut out: MoveScores) {
     let first = killers[0]
     let second = killers[1]
-    for i in 0..moves.len() { out.set(i, o.rate(b, moves.at(i), first, second, hint, counter)) }
+    for i in from..moves.len() { out.set(i, o.rate(b, moves.at(i), first, second, counter)) }
 }
 
 @inline
-priv fn Ordering.rate(o: Ordering, b: board.Board, m: Move, first: Move, second: Move, hint: Move, counter: Move) -> i32 {
-    if m == hint { return HINT }
+priv fn Ordering.rate(o: Ordering, b: board.Board, m: Move, first: Move, second: Move, counter: Move) -> i32 {
     if m.is_promotion() && m.promotion_kind() != PieceType.Queen { return UNDERPROMOTION }
     if !m.is_quiet() {
         // The most valuable victim first, taken by the least valuable attacker, unless that has
@@ -115,6 +115,9 @@ priv fn Ordering.rate(o: Ordering, b: board.Board, m: Move, first: Move, second:
 /// Whether `rating` puts a move among the captures and queen promotions that may turn out to
 /// lose material. The hinted move is not one: it earned its place.
 pub fn is_unproven(rating: i32) -> bool { rating >= TACTICAL && rating < HINT }
+
+/// Whether `rating` comes before those of all quiet moves, killers included.
+pub fn is_tactical(rating: i32) -> bool { rating >= TACTICAL }
 
 /// Whether `rating` is that of a killer or countermove.
 pub fn is_refutation(rating: i32) -> bool { rating >= COUNTER && rating < TACTICAL }

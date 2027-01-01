@@ -291,6 +291,17 @@ pub fn MoveList.clear(mut l: MoveList) { l.count = 0 }
 /// Keeps only the first `n` moves.
 pub fn MoveList.truncate(mut l: MoveList, n: u64) requires n <= l.count { l.count = n }
 
+/// Takes `m` out if it is at position `from` or later. The last move fills its place.
+pub fn MoveList.remove(mut l: MoveList, m: Move, from: u64) {
+    for i in from..l.count {
+        if l.moves[i] == m {
+            l.count -= 1
+            l.moves[i] = l.moves[l.count]
+            return
+        }
+    }
+}
+
 /// Ordering scores for a `MoveList`, matched by index. Kept apart so that callers which do not
 /// sort, such as perft, do not pay for them.
 pub struct MoveScores { priv scores: [i32; 256] }

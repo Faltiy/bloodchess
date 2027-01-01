@@ -4,13 +4,14 @@
 // Move generation. `pseudo_legal` lists moves that follow the rules except that they may leave
 // the king in check. `legal` generates only moves that do not, without playing any: it knows
 // from the start which squares answer a check and which pieces are pinned. Both list the moves
-// they share in the same order. Lists are fixed-size, so nothing here touches the heap.
+// they share in the same order. The search asks for the legal moves in two parts, because after a
+// good capture it never needs the rest. Lists are fixed-size, so nothing here touches the heap.
 
 namespace movegen
 
 /// All moves, including ones that leave the mover's king in check.
 pub fn pseudo_legal(b: board.Board, mut out: MoveList) {
-    generate(b, false, ANYWHERE, mut out)
+    generate(b, Part.All, ANYWHERE, mut out)
     let us = b.side
     let king = b.king_square(us)
     let enemy = b.color_mask(us.flip())
@@ -21,7 +22,7 @@ pub fn pseudo_legal(b: board.Board, mut out: MoveList) {
 /// The moves quiescence search looks at: captures, en passant, and promotions to a queen with
 /// or without a capture. Promotions to lesser pieces are left out. May leave the king in check.
 pub fn captures(b: board.Board, mut out: MoveList) {
-    generate(b, true, ANYWHERE, mut out)
+    generate(b, Part.Tactical, ANYWHERE, mut out)
     let king = b.king_square(b.side)
     let enemy = b.color_mask(b.side.flip())
     add(king, attacks.king(king) & enemy, enemy, mut out)
@@ -34,15 +35,35 @@ pub fn legal(b: board.Board, mut out: MoveList) {
     let threats = b.king_threats(us)
     // Only the king can answer two checks at once.
     if std.u64.clear_lowest(threats.checkers) == 0 {
-        generate(b, false, Restriction.new(king, threats), mut out)
+        generate(b, Part.All, Restriction.new(king, threats), mut out)
     }
-    add(king, king_steps(b), b.color_mask(us.flip()), mut out)
+    add(king, king_steps(b, std.u64.MAX), b.color_mask(us.flip()), mut out)
+    if threats.checkers == 0 { castling_moves(b, mut out) }
+}
+
+/// The legal captures and promotions to a queen. `threats` are those to the side to move.
+pub fn legal_tactical(b: board.Board, threats: board.KingThreats, mut out: MoveList) {
+    let king = b.king_square(b.side)
+    let enemy = b.color_mask(b.side.flip())
+    if std.u64.clear_lowest(threats.checkers) == 0 {
+        generate(b, Part.Tactical, Restriction.new(king, threats), mut out)
+    }
+    add(king, king_steps(b, enemy), enemy, mut out)
+}
+
+/// The legal moves that `legal_tactical` leaves out: quiet ones and promotions to lesser pieces.
+pub fn legal_rest(b: board.Board, threats: board.KingThreats, mut out: MoveList) {
+    let king = b.king_square(b.side)
+    if std.u64.clear_lowest(threats.checkers) == 0 {
+        generate(b, Part.Rest, Restriction.new(king, threats), mut out)
+    }
+    add(king, king_steps(b, ~b.occupied), 0, mut out)
     if threats.checkers == 0 { castling_moves(b, mut out) }
 }
 
 /// Quicker than listing the `legal` moves when the king can step somewhere.
 pub fn has_legal_move(b: board.Board) -> bool {
-    if king_steps(b) != 0 { return true }
+    if king_steps(b, std.u64.MAX) != 0 { return true }
     let all = MoveList.new()
     legal(b, mut all)
     !all.is_empty()
@@ -99,6 +120,56 @@ pub fn is_legal(b: board.Board, threats: board.KingThreats, m: Move) -> bool {
     bitboard.has(Restriction.new(king, threats).allowed(m.from()), m.to())
 }
 
+/// Whether `m` is among the `pseudo_legal` moves, without listing them. `m` may be any move at all,
+/// such as one the transposition table kept for another position with the same hash.
+pub fn is_pseudo_legal(b: board.Board, m: Move) -> bool {
+    if m.is_none() { return false }
+    let us = b.side
+    let from = m.from()
+    let to = m.to()
+    if !bitboard.has(b.color_mask(us), from) || bitboard.has(b.color_mask(us), to) { return false }
+    let kind = b.piece_at(from).kind()
+    if m.is_castle() {
+        return kind == PieceType.King && m == castling_move(us, m.flags() == FLAG_KING_CASTLE)
+            && may_castle(b, m.flags() == FLAG_KING_CASTLE)
+    }
+    if m.is_en_passant() {
+        return kind == PieceType.Pawn && to == b.ep_square && bitboard.has(attacks.pawn(us, from), to)
+    }
+    if m.is_capture() != bitboard.has(b.occupied, to) { return false }
+    if kind == PieceType.Pawn {
+        let white = us == Color.White
+        let last = if white { bitboard.RANK_8 } else { bitboard.RANK_1 }
+        if m.is_promotion() != bitboard.has(last, to) { return false }
+        if m.is_capture() {
+            return (m.is_promotion() || m.flags() == FLAG_CAPTURE) && bitboard.has(attacks.pawn(us, from), to)
+        }
+        let one = forward(bitboard.of(from), white) & ~b.occupied
+        if !m.is_double_push() { return bitboard.has(one, to) }
+        let after_first = if white { bitboard.RANK_3 } else { bitboard.RANK_6 }
+        return bitboard.has(forward(one & after_first, white), to)
+    }
+    if m.flags() != FLAG_QUIET && m.flags() != FLAG_CAPTURE { return false }
+    let reach = match kind {
+        .Knight => attacks.knight(from)
+        .Bishop => attacks.bishop(from, b.occupied)
+        .Rook => attacks.rook(from, b.occupied)
+        .Queen => attacks.queen(from, b.occupied)
+        _ => attacks.king(from)
+    }
+    bitboard.has(reach, to)
+}
+
+/// Which moves to generate.
+@derive(Copy, Eq)
+priv enum Part {
+    All
+    /// Captures and promotions to a queen.
+    Tactical
+    /// All others.
+    Rest
+}
+
 /// Where pieces other than the king may go.
 @derive(Copy)
 priv struct Restriction {
@@ -131,10 +202,10 @@ priv fn is_safe_for_king(b: board.Board, king: Square, to: Square) -> bool {
     b.attackers_to(to, b.occupied ^ bitboard.of(king)) & b.color_mask(b.side.flip()) == 0
 }
 
-/// The squares the king may step to.
-priv fn king_steps(b: board.Board) -> u64 {
+/// The squares among `targets` that the king may step to.
+priv fn king_steps(b: board.Board, targets: u64) -> u64 {
     let king = b.king_square(b.side)
-    let steps = attacks.king(king) & ~b.color_mask(b.side)
+    let steps = attacks.king(king) & ~b.color_mask(b.side) & targets
     let left = steps
     while left != 0 {
         let to = bitboard.pop_lsb(mut left)
@@ -144,12 +215,16 @@ priv fn king_steps(b: board.Board) -> u64 {
 }
 
 /// The moves of all pieces but the king.
-priv fn generate(b: board.Board, captures_only: bool, r: Restriction, mut out: MoveList) {
+priv fn generate(b: board.Board, part: Part, r: Restriction, mut out: MoveList) {
     let us = b.side
     let enemy = b.color_mask(us.flip())
-    pawn_moves(b, captures_only, r, mut out)
+    pawn_moves(b, part, r, mut out)
 
-    let targets = if captures_only { enemy } else { ~b.color_mask(us) }
+    let targets = match part {
+        .All => ~b.color_mask(us)
+        .Tactical => enemy
+        .Rest => ~b.occupied
+    }
     let knights = b.pieces_of(us, PieceType.Knight)
     while knights != 0 {
         let from = bitboard.pop_lsb(mut knights)
@@ -177,7 +252,7 @@ priv fn add(from: Square, targets: u64, enemy: u64, mut out: MoveList) {
     }
 }
 
-priv fn pawn_moves(b: board.Board, captures_only: bool, r: Restriction, mut out: MoveList) {
+priv fn pawn_moves(b: board.Board, part: Part, r: Restriction, mut out: MoveList) {
     let us = b.side
     let white = us == Color.White
     let empty = ~b.occupied
@@ -187,13 +262,18 @@ priv fn pawn_moves(b: board.Board, captures_only: bool, r: Restriction, mut out:
 
     let pawns = b.pieces_of(us, PieceType.Pawn)
     // Leave out the pawns that can do nothing. If only captures count, that is most of them.
+    // Promotions belong to both parts.
     let prey = if b.ep_square.is_none() { enemy } else { enemy | bitboard.of(b.ep_square) }
     let takers = if white {
         bitboard.south_east(prey) | bitboard.south_west(prey)
     } else {
         bitboard.north_east(prey) | bitboard.north_west(prey)
     }
-    pawns &= takers | (if captures_only { before_last } else { forward(empty, !white) })
+    pawns &= match part {
+        .All => takers | forward(empty, !white)
+        .Tactical => takers | before_last
+        .Rest => forward(empty, !white) | takers & before_last
+    }
     while pawns != 0 {
         let from = bitboard.pop_lsb(mut pawns)
         let pawn = bitboard.of(from)
@@ -202,16 +282,18 @@ priv fn pawn_moves(b: board.Board, captures_only: bool, r: Restriction, mut out:
         let one = forward(pawn, white) & empty
 
         if pawn & before_last != 0 {
-            promotions(from, takes, true, captures_only, mut out)
-            promotions(from, one & allowed, false, captures_only, mut out)
+            promotions(from, takes, true, part, mut out)
+            promotions(from, one & allowed, false, part, mut out)
             continue
         }
-        add(from, takes, enemy, mut out)
-        if !b.ep_square.is_none() && bitboard.has(attacks.pawn(us, from), b.ep_square)
-            && (r.king.is_none() || b.ep_is_safe(from)) {
-            out.push(Move.new(from, b.ep_square, FLAG_EN_PASSANT))
+        if part != Part.Rest {
+            add(from, takes, enemy, mut out)
+            if !b.ep_square.is_none() && bitboard.has(attacks.pawn(us, from), b.ep_square)
+                && (r.king.is_none() || b.ep_is_safe(from)) {
+                out.push(Move.new(from, b.ep_square, FLAG_EN_PASSANT))
+            }
         }
-        if captures_only || one == 0 { continue }
+        if part == Part.Tactical || one == 0 { continue }
         if one & allowed != 0 { out.push(Move.new(from, bitboard.lsb(one), FLAG_QUIET)) }
         // A pawn that reaches its third rank in one step began on its second.
         let two = forward(one & after_first, white) & empty & allowed
@@ -223,44 +305,52 @@ priv fn forward(bb: u64, white: bool) -> u64 {
     if white { bitboard.north(bb) } else { bitboard.south(bb) }
 }
 
-priv fn promotions(from: Square, targets: u64, capture: bool, queen_only: bool, mut out: MoveList) {
+priv fn promotions(from: Square, targets: u64, capture: bool, part: Part, mut out: MoveList) {
     let left = targets
     while left != 0 {
         let to = bitboard.pop_lsb(mut left)
-        out.push(Move.promotion(from, to, PieceType.Queen, capture))
-        if queen_only { continue }
+        if part != Part.Rest { out.push(Move.promotion(from, to, PieceType.Queen, capture)) }
+        if part == Part.Tactical { continue }
         out.push(Move.promotion(from, to, PieceType.Knight, capture))
         out.push(Move.promotion(from, to, PieceType.Rook, capture))
         out.push(Move.promotion(from, to, PieceType.Bishop, capture))
     }
 }
 
-/// The king may not castle out of check, across an attacked square or onto one, so these moves
-/// are always legal. On the queenside the rook also passes the b-file, which must be empty but
-/// may be attacked.
+/// Always legal, because of what `may_castle` asks for.
 priv fn castling_moves(b: board.Board, mut out: MoveList) {
-    let us = b.side
-    let them = us.flip()
-    let white = us == Color.White
+    if may_castle(b, true) { out.push(castling_move(b.side, true)) }
+    if may_castle(b, false) { out.push(castling_move(b.side, false)) }
+}
+
+priv fn castling_move(us: Color, kingside: bool) -> Move {
+    let rank: u64 = if us == Color.White { 0 } else { 7 }
+    let king = Square.new(4, rank)
+    if kingside { Move.new(king, Square.new(6, rank), FLAG_KING_CASTLE) } else {
+        Move.new(king, Square.new(2, rank), FLAG_QUEEN_CASTLE)
+    }
+}
+
+/// The king may not castle out of check, across an attacked square or onto one. On the queenside
+/// the rook also passes the b-file, which must be empty but may be attacked.
+priv fn may_castle(b: board.Board, kingside: bool) -> bool {
+    let them = b.side.flip()
+    let white = b.side == Color.White
     let rank: u64 = if white { 0 } else { 7 }
     let king = Square.new(4, rank)
-    let kingside = if white { WHITE_KINGSIDE } else { BLACK_KINGSIDE }
-    let queenside = if white { WHITE_QUEENSIDE } else { BLACK_QUEENSIDE }
-
-    if b.castling.has(kingside)
-        && attacks.between(king, Square.new(7, rank)) & b.occupied == 0
-        && !b.is_attacked(king, them)
-        && !b.is_attacked(Square.new(5, rank), them)
-        && !b.is_attacked(Square.new(6, rank), them) {
-        out.push(Move.new(king, Square.new(6, rank), FLAG_KING_CASTLE))
+    let right = if kingside {
+        if white { WHITE_KINGSIDE } else { BLACK_KINGSIDE }
+    } else {
+        if white { WHITE_QUEENSIDE } else { BLACK_QUEENSIDE }
     }
-    if b.castling.has(queenside)
-        && attacks.between(king, Square.new(0, rank)) & b.occupied == 0
+    let rook: u64 = if kingside { 7 } else { 0 }
+    let passed: u64 = if kingside { 5 } else { 3 }
+    let end: u64 = if kingside { 6 } else { 2 }
+    b.castling.has(right)
+        && attacks.between(king, Square.new(rook, rank)) & b.occupied == 0
         && !b.is_attacked(king, them)
-        && !b.is_attacked(Square.new(3, rank), them)
-        && !b.is_attacked(Square.new(2, rank), them) {
-        out.push(Move.new(king, Square.new(2, rank), FLAG_QUEEN_CASTLE))
-    }
+        && !b.is_attacked(Square.new(passed, rank), them)
+        && !b.is_attacked(Square.new(end, rank), them)
 }
 
 /// Counts the positions exactly `depth` legal moves away. Every last move is really played,
