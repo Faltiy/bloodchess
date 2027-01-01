@@ -15,7 +15,7 @@ namespace build_release
 /// The one place for the flags of a release. Keep them like those of the gate and CI.
 priv const FLAGS: [str; 4] = ["--opt", "3", "--lto", "full"]
 /// Another compiler makes another file.
-priv const BLOOD: str = "blood 0.0.27 "
+priv const BLOOD: str = "blood 0.0.28 "
 priv const OUT: str = "target/release"
 /// What `perft 6` counts from the starting position, from the Chess Programming Wiki.
 priv const PERFT_6: str = "119060324"

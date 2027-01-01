@@ -1136,6 +1136,24 @@ test "a net leaves the mating of a bare king to the classical evaluation" {
     }
 }
 
+test "blocked positions count less with a net too" {
+    provide { std.sys.Clock.Fixed, Control.Quiet } {
+        let net = nnue.test_net()
+        let s = Searcher.new(1)
+        s.use_net(.Some(nnue.test_net()))
+        for (fen, share) in [
+            ("4k3/8/1p1p1p1p/pPpPpPpP/P1P1P1P1/8/8/R3K3 w - - 0 1", params.DEFAULT.eval.blocked_share),
+            ("4k3/8/1p1p1p1p/1PpPpPpP/2P1P1P1/8/8/R3K3 w - - 0 1", 1),
+        ] {
+            let b = board.Board.from_fen(fen)?
+            let want = net.evaluate(b) / share
+            assert s.net_score(b) == .Some(want)
+            s.tracker.start(b)
+            for _ in 0..2 { assert net_evaluate(mut s, b, 0) == eval.adjust(want) }
+        }
+    }
+}
+
 test "searching with a net never touches the heap" {
     provide { std.sys.Clock.Fixed, Control.Quiet } {
         let s = Searcher.new(1)

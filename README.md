@@ -1,6 +1,6 @@
 # bloodchess
 
-A club-level UCI chess engine built from scratch in [Blood](https://github.com/anomalyco/blood) (`v0.0.27`).
+A club-level UCI chess engine built from scratch in [Blood](https://github.com/anomalyco/blood) (`v0.0.28`).
 
 > **Status:** Playable over UCI, and now being made stronger (Milestone 3). The search has a transposition table, null move pruning, futility pruning, late move pruning and late move reductions. The evaluation is classical. The engine can also run a neural net, but none is included yet.
 >
@@ -85,7 +85,7 @@ Then open `target/board.html`. It needs LLVM's `wasm-ld` to build. See [section 
 
 ## Development
 
-Requires Blood `v0.0.27` (Windows `x86_64-pc-windows-msvc` requires Clang 16+, `lld-link`, Visual Studio C++ Build Tools, and a Windows 10/11 SDK):
+Requires Blood `v0.0.28` (Windows `x86_64-pc-windows-msvc` requires Clang 16+, `lld-link`, Visual Studio C++ Build Tools, and a Windows 10/11 SDK):
 
 ```powershell
 blood test
@@ -108,7 +108,7 @@ blood run scripts/build_fast.blood -- bloodchess.exe "C:\Program Files\LLVM\bin\
 
 ### Release Build
 
-Needs Git, Clang and Blood `v0.0.27`: unpack its archive from the [release page](https://github.com/anomalyco/blood/releases/tag/v0.0.27) and put the folder with the `blood` program on the `PATH`. Windows also needs the tools listed above. Then, in a terminal:
+Needs Git, Clang and Blood `v0.0.28`: unpack its archive from the [release page](https://github.com/anomalyco/blood/releases/tag/v0.0.28) and put the folder with the `blood` program on the `PATH`. Windows also needs the tools listed above. Then, in a terminal:
 
 ```
 git clone https://github.com/Faltiy/bloodchess
