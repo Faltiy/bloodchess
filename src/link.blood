@@ -83,7 +83,7 @@ pub fn Link.next(l: Link) -> Option<str> {
     .Some(line)
 }
 
-/// Call before each search. Forgets a `stop` or `ponderhit` meant for the last one.
+/// Call before each search, `perft` and `bench`. Forgets a `stop` or `ponderhit` meant for the last one.
 priv fn begin_search(l: Link, infinite: bool, pondering: bool) {
     l.traffic.with { mut t =>
         t.infinite = infinite
@@ -146,14 +146,21 @@ priv fn wait_for_permission(l: Link) needs { std.sys.Stdio } {
 
 /// Lets a search hear the GUI and report to it. With `pieces`, the material on the board, it also
 /// shows the odds. Nodes, and the limit `nodes`, count what the helpers in `crew` do too.
-priv layer Listening(link: Link, pieces: Option<i32>, crew: search.Crew, nodes: u64): search.Control needs { std.sys.Stdio } {
+priv layer Listening(link: Link, pieces: Option<i32>, crew: search.Crew, nodes: u64, setup: board.CastlingSetup): search.Control needs { std.sys.Stdio } {
     fn stop_requested() -> bool { should_stop(link) || crew.is_past(nodes) }
     fn pondering() -> bool { link.traffic.with { mut t => t.pondering } }
     fn report(p: search.Progress, line: [Move]) {
         let all = p
         all.nodes += crew.nodes()
-        link.send(info_line(all, line, pieces))
+        link.send(info_line(all, line, pieces, setup))
     }
+}
+
+/// Lets a search hear the GUI without reporting to it, for `bench`.
+priv layer Stoppable(link: Link): search.Control needs { std.sys.Stdio } {
+    fn stop_requested() -> bool { should_stop(link) }
+    fn pondering() -> bool { false }
+    fn report(_p: search.Progress, _line: [Move]) { () }
 }
 
 /// Puts lines from stdin into the queue until `quit`, the end of input or an error. Windows

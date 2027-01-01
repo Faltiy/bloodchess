@@ -52,6 +52,7 @@ pub fn banner() -> str {
     out.push("option name MultiPV type spin default 1 min 1 max $MAX_LINES\n")
     out.push("option name UCI_ShowWDL type check default false\n")
     out.push("option name ContemptElo type spin default 0 min ${-wdl.MAX_ELO} max ${wdl.MAX_ELO}\n")
+    out.push("option name UCI_Chess960 type check default false\n")
     out.push("option name EvalFile type string default $NO_FILE\n")
     out.push("option name BookFile type string default $NO_FILE\n")
     out.push("option name SyzygyPath type string default $NO_FILE\n")
@@ -73,6 +74,8 @@ priv const NO_FILE: str = "<empty>"
 /// The engine's side of a conversation: the current position and everything set by commands.
 pub struct Session {
     priv board: board.Board
+    /// Why the last `position` was refused. Until a good one arrives, `go` has nothing to search.
+    priv refused: Option<str>
     priv searcher: search.Searcher
     /// One for each thread above the first.
     priv helpers: Vec<search.Searcher>
@@ -83,6 +86,8 @@ pub struct Session {
     priv show_odds: bool
     /// How much stronger than the opponent we are, from `ContemptElo`.
     priv lead_elo: i32
+    /// From `UCI_Chess960`. Counts from the next `position` or `ucinewgame`.
+    priv chess960: bool
     /// The opening book from `BookFile`.
     priv book: Option<polyglot.Book>
 }
@@ -90,12 +95,14 @@ pub struct Session {
 pub fn Session.new() -> Session {
     Session {
         board: board.Board.startpos()
+        refused: .None
         searcher: search.Searcher.new(tt.DEFAULT_MB)
         helpers: []
         overhead_ms: DEFAULT_OVERHEAD
         lines: 1
         show_odds: false
         lead_elo: 0
+        chess960: false
         book: .None
     }
 }
@@ -125,12 +132,13 @@ needs { std.sys.Stdio, std.sys.Clock, std.sys.Fs } {
         "uci" if words.len() == 1 => link.send(banner())
         "isready" => link.send("readyok\n")
         "ucinewgame" => {
-            s.board = board.Board.startpos()
+            s.board = s.startpos()
+            s.refused = .None
             s.searcher.clear()
             for i in 0..s.helpers.len() { s.helpers[i].clear() }
         }
         "position" => {
-            if s.set_position(words) is .Some(problem) { link.send("info string $problem\n") }
+            for note in s.set_position(words) { link.send("info string $note\n") }
         }
         "setoption" => {
             if file_option(line, words, "evalfile") is .Some(path) {
@@ -144,11 +152,11 @@ needs { std.sys.Stdio, std.sys.Clock, std.sys.Fs } {
             }
         }
         "go" => {
-            if is_perft(words) { s.perft(words[2], link) } else { s.go(words, link) }
+            if is_perft(words) { run_perft(mut s, words[2], link) } else { s.go(words, link) }
         }
-        "perft" if words.len() == 2 => s.perft(words[1], link)
+        "perft" if words.len() == 2 => run_perft(mut s, words[1], link)
         "bench" => {
-            if bench_reply(words) is .Some(text) { link.send(text) }
+            if stoppable_bench(words, link) is .Some(text) { link.send(text) }
         }
         "d" => {
             link.send(describe(s.board))
@@ -168,10 +176,18 @@ priv fn split_words(line: str) -> Vec<str> {
     line.replace("\t", " ").split(" ").filter { w => !w.is_empty() }
 }
 
-/// `position startpos|fen <fen> [moves ...]`. Returns what was wrong, if anything. A bad FEN
-/// leaves the old position; a bad move stops at the position before it.
-priv fn Session.set_position(mut s: Session, words: Vec<str>) -> Option<str> {
-    if words.len() < 2 { return .None }
+priv fn Session.startpos(s: Session) -> board.Board {
+    let b = board.Board.startpos()
+    if s.chess960 { b.write_chess960() }
+    b
+}
+
+/// `position startpos|fen <fen> [moves ...]`. Returns what was wrong, if anything. A FEN
+/// that cannot be read leaves the old position on the board, but `go` then refuses to search it. A bad
+/// move stops at the position before it.
+priv fn Session.set_position(mut s: Session, words: Vec<str>) -> Vec<str> {
+    let notes: Vec<str> = []
+    if words.len() < 2 { return notes }
     let moves_at = words.len()
     for i in 1..words.len() {
         if words[i] == "moves" {
@@ -180,26 +196,35 @@ priv fn Session.set_position(mut s: Session, words: Vec<str>) -> Option<str> {
         }
     }
     match words[1] {
-        "startpos" => { s.board = board.Board.startpos() }
+        "startpos" => { s.board = s.startpos() }
         "fen" => {
             let fen = std.text.join(words.slice(2, moves_at), " ")
-            match try board.Board.from_fen(fen) {
+            match try board.Board.from_fen_mended(fen, s.chess960, mut notes) {
                 .Ok(b) => { s.board = b }
-                .Err(e) => { return .Some("position ignored, bad FEN: $e") }
+                .Err(e) => {
+                    let why = "position ignored, bad FEN: $e"
+                    s.refused = .Some(why.clone())
+                    return [why]
+                }
             }
+            if !notes.is_empty() { notes = ["mended the FEN: ${std.text.join(notes, ", ")}"] }
         }
-        _ => { return .None }
+        _ => { return notes }
     }
+    s.refused = .None
     for i in moves_at + 1..words.len() {
         match try movegen.parse_uci(s.board, words[i]) {
             .Ok(m) => {
                 s.board.make_move(m)
                 s.board.compact_history()
             }
-            .Err(e) => { return .Some("stopped before move ${words[i]}: $e") }
+            .Err(e) => {
+                notes.push("stopped before move ${words[i]}: $e")
+                return notes
+            }
         }
     }
-    .None
+    notes
 }
 
 /// `setoption name <words> [value <words>]`. Names ignore case and extra spaces. Numbers
@@ -235,13 +260,8 @@ priv fn set_option(mut s: Session, words: Vec<str>) {
                 s.searcher.table.clear()
             }
         }
-        "uci_showwdl" => {
-            match std.text.ascii_lower_str(value) {
-                "true" => { s.show_odds = true }
-                "false" => { s.show_odds = false }
-                _ => {}
-            }
-        }
+        "uci_showwdl" => { if truth(value) is .Some(on) { s.show_odds = on } }
+        "uci_chess960" => { if truth(value) is .Some(on) { s.chess960 = on } }
         _ => {
             // Changing a number forgets what was learned, so it also clears the hash table.
             if params.ENABLED && number(value) is .Some(n) && params.changed(s.searcher.tune(), name, n) is .Some(p) {
@@ -358,6 +378,14 @@ priv fn Session.ask_tables(mut s: Session, mut go: Go, link: Link) needs { std.s
 priv fn push_word(mut text: str, word: str) {
     if !text.is_empty() { text.push(" ") }
     text.push(word)
+}
+
+priv fn truth(text: str) -> Option<bool> {
+    match std.text.ascii_lower_str(text) {
+        "true" => .Some(true)
+        "false" => .Some(false)
+        _ => .None
+    }
 }
 
 /// A whole number. Negative ones count as 0, since GUIs send them for an overrun clock, and
@@ -502,9 +530,18 @@ priv fn hundredths(x: u64, part: i32) -> u64 {
     (x / 100).saturating_mul(part.to_u64()).saturating_add(x % 100 * part.to_u64() / 100)
 }
 
-/// Reads a `go` and gets ready to search. `None` if the book has answered already.
+/// Reads a `go` and gets ready to search. `None` if it is answered already, from the book or because
+/// the last position was refused.
 priv fn Session.prepare(mut s: Session, words: Vec<str>, link: Link) -> Option<Go> needs { std.sys.Stdio, std.sys.Clock, std.sys.Fs } {
     let go = parse_go(s.searcher.tune(), words, s.board.side, s.overhead_ms)
+    if s.refused is .Some(why) {
+        // An answer for the old position would look like a move in the new one.
+        begin_search(link, go.infinite, go.limits.ponder)
+        link.send("info string no search, $why\n")
+        wait_for_permission(link)
+        link.send("${no_move()}\n")
+        return .None
+    }
     go.limits.lines = s.lines
     // Only for playing: an analysis wants the plain truth.
     if !go.infinite && go.limits.mate == 0 { go.limits.draw = wdl.draw_value(s.lead_elo, wdl.material(s.board)) }
@@ -516,7 +553,8 @@ priv fn Session.prepare(mut s: Session, words: Vec<str>, link: Link) -> Option<G
         }
     }
     if s.book_move(go) is .Some(m) {
-        link.send("info string book move ${m.to_uci()}\nbestmove ${m.to_uci()}\n")
+        let text = s.board.setup.to_uci(m)
+        link.send("info string book move $text\nbestmove $text\n")
         return .None
     }
     if s.may_move(go) { s.ask_tables(mut go, link) }
@@ -529,9 +567,9 @@ priv fn Session.may_move(s: Session, go: Go) -> bool { go.searchmoves.is_empty()
 
 priv fn no_move() -> str { "bestmove ${MOVE_NONE.to_uci()}" }
 
-priv fn answer_of(found: search.Found) -> str {
-    let answer = "bestmove ${found.best.to_uci()}"
-    if !found.ponder.is_none() { answer.push(" ponder ${found.ponder.to_uci()}") }
+priv fn answer_of(found: search.Found, setup: board.CastlingSetup) -> str {
+    let answer = "bestmove ${setup.to_uci(found.best)}"
+    if !found.ponder.is_none() { answer.push(" ponder ${setup.to_uci(found.ponder)}") }
     answer
 }
 
@@ -548,15 +586,17 @@ priv fn Session.odds_for(s: Session) -> Option<i32> { if s.show_odds { .Some(wdl
 priv fn Session.think(mut s: Session, limits: search.Limits, link: Link, crew: search.Crew) -> str
 needs { std.sys.Stdio, std.sys.Clock } {
     let pieces = s.odds_for()
-    provide { Listening(link, pieces, crew, limits.nodes) } { answer_of(s.searcher.run(mut s.board, limits)) }
+    let setup = s.board.setup
+    provide { Listening(link, pieces, crew, limits.nodes, setup) } { answer_of(s.searcher.run(mut s.board, limits), setup) }
 }
 
 /// The same with the helpers.
 priv fn Session.think_together(mut s: Session, limits: search.Limits, link: Link, crew: search.Crew) -> str
 needs { std.sys.Stdio, std.sys.Clock, std.tasks.Tasks } {
     let pieces = s.odds_for()
-    provide { Listening(link, pieces, crew, limits.nodes) } {
-        answer_of(s.searcher.run_with(mut s.helpers, crew, mut s.board, limits))
+    let setup = s.board.setup
+    provide { Listening(link, pieces, crew, limits.nodes, setup) } {
+        answer_of(s.searcher.run_with(mut s.helpers, crew, mut s.board, limits), setup)
     }
 }
 
@@ -575,8 +615,8 @@ priv fn Session.book_move(s: Session, go: Go) -> Option<Move> needs { std.sys.Cl
 }
 
 /// The `info` line for a finished depth, or for one that must be searched again. With `pieces`, the
-/// material on the board, the odds follow the score.
-pub fn info_line(p: search.Progress, line: [Move], pieces: Option<i32>) -> str {
+/// material on the board, the odds follow the score. `setup` is that of the game.
+pub fn info_line(p: search.Progress, line: [Move], pieces: Option<i32>, setup: board.CastlingSetup) -> str {
     let nps = p.nodes.saturating_mul(1000) / std.num.max(p.time_ms, 1)
     let out = "info depth ${p.depth} seldepth ${p.seldepth}"
     if p.rank > 0 { out.push(" multipv ${p.rank}") }
@@ -589,27 +629,80 @@ pub fn info_line(p: search.Progress, line: [Move], pieces: Option<i32>) -> str {
     }
     let hits = if p.table_hits > 0 { " tbhits ${p.table_hits}" } else { "" }
     out.push(" nodes ${p.nodes} nps $nps hashfull ${p.hashfull}$hits time ${p.time_ms} pv")
-    for m in line { out.push(" ${m.to_uci()}") }
+    for m in line { out.push(" ${setup.to_uci(m)}") }
     out.push("\n")
     out
 }
 
-/// Counts positions for debugging. Does not listen for `stop`.
 /// `go perft N` counts moves and is no search.
 priv fn is_perft(words: Vec<str>) -> bool { words.len() == 3 && words[1] == "perft" }
 
-priv fn Session.perft(mut s: Session, depth: str, link: Link) needs { std.sys.Stdio, std.sys.Clock } {
+/// How deep `perft` counts without listening: a few milliseconds of work at most, as a rule.
+priv const DEAF_DEPTH: u64 = 3
+
+/// `movegen.perft`, but `None` as soon as it is told to stop.
+priv fn count(mut b: board.Board, depth: u64, link: Link) -> Option<u64> needs { std.sys.Stdio } {
+    if should_stop(link) { return .None }
+    if depth <= DEAF_DEPTH { return .Some(movegen.perft(mut b, depth)) }
+    let moves = MoveList.new()
+    movegen.legal(b, mut moves)
+    let nodes: u64 = 0
+    for i in 0..moves.len() {
+        let m = moves.at(i)
+        b.make_move(m)
+        let below = count(mut b, depth - 1, link)
+        b.unmake_move(m)
+        let .Some(n) = below else { return .None }
+        nodes += n
+    }
+    .Some(nodes)
+}
+
+/// `perft` split by first move, one `e2e4: 20` per line and then the total. Comparing it with
+/// another engine's output shows which move a wrong count comes from. `None` if it was stopped.
+priv fn perft_divide(mut b: board.Board, depth: u64, link: Link) -> Option<str>
+needs { std.sys.Stdio } requires depth > 0 {
+    let moves = MoveList.new()
+    movegen.legal(b, mut moves)
+    let out = ""
+    let total: u64 = 0
+    for i in 0..moves.len() {
+        let m = moves.at(i)
+        b.make_move(m)
+        let below = count(mut b, depth - 1, link)
+        b.unmake_move(m)
+        let .Some(nodes) = below else { return .None }
+        out.push("${b.setup.to_uci(m)}: $nodes\n")
+        total += nodes
+    }
+    out.push("\nNodes: $total\n")
+    .Some(out)
+}
+
+/// Counts positions for debugging.
+priv fn run_perft(mut s: Session, depth: str, link: Link) needs { std.sys.Stdio, std.sys.Clock } {
     let .Some(n) = number(depth) else { return }
     if n == 0 || n > 20 { return }
     let start = std.sys.Clock.now()
-    link.send(movegen.perft_divide(mut s.board, n))
+    begin_search(link, false, false)
+    let .Some(text) = perft_divide(mut s.board, n, link) else {
+        link.send("info string perft was stopped, so the count is incomplete\n")
+        return
+    }
+    link.send(text)
     let ms = std.sys.Clock.now().saturating_sub(start) / 1_000_000
     link.send("Time: $ms ms\n")
 }
 
+/// `bench_reply` that listens to the GUI.
+priv fn stoppable_bench(words: Vec<str>, link: Link) -> Option<str> needs { std.sys.Stdio, std.sys.Clock } {
+    begin_search(link, false, false)
+    provide { Stoppable(link) } { bench_reply(words) }
+}
+
 /// Carries out `bench [depth]`, or returns `None` if the depth is not a number from 1 up. Leaves
-/// the game alone and does not listen for `stop`, since a partial count means nothing.
-pub fn bench_reply(words: Vec<str>) -> Option<str> needs { std.sys.Clock } {
+/// the game alone. A stopped one gives no numbers, since a partial count means nothing.
+pub fn bench_reply(words: Vec<str>) -> Option<str> needs { std.sys.Clock, search.Control } {
     let depth = bench.DEFAULT_DEPTH
     if words.len() > 2 { return .None }
     if words.len() == 2 {
@@ -618,7 +711,8 @@ pub fn bench_reply(words: Vec<str>) -> Option<str> needs { std.sys.Clock } {
         depth = n
     }
     match try bench.run(depth) {
-        .Ok(totals) => .Some(totals.to_text())
+        .Ok(.Some(totals)) => .Some(totals.to_text())
+        .Ok(.None) => .Some("info string bench was stopped, so there is no count\n")
         .Err(e) => .Some("info string bench has a bad position: $e\n")
     }
 }

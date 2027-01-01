@@ -129,7 +129,7 @@ pub fn Book.pick(k: Book, b: board.Board, random: u64) -> Option<Move> {
         let weight = std.bytes.load_u16_be(k.data.view_of(), i * ENTRY_BYTES + 10).to_u64()
         i += 1
         if weight == 0 { continue }
-        if find_move(moves, raw) is .Some(m) {
+        if find_move(b.setup, moves, raw) is .Some(m) {
             choices.push(Choice { played: m, weight })
             total += weight
         }
@@ -143,11 +143,12 @@ pub fn Book.pick(k: Book, b: board.Board, random: u64) -> Option<Move> {
 }
 
 /// The legal move that a book writes as `raw`.
-priv fn find_move(moves: MoveList, raw: u16) -> Option<Move> {
+priv fn find_move(setup: board.CastlingSetup, moves: MoveList, raw: u16) -> Option<Move> {
     for i in 0..moves.len() {
         let m = moves.at(i)
-        // Castling goes from the king to its own rook. Some books have the king's target instead.
-        if raw == raw_move(m, m.to()) || m.is_castle() && raw == raw_move(m, rook_corner(m)) { return .Some(m) }
+        // Castling goes from the king to its own rook. Some books have the king's target instead. In
+        // Chess960 that may also be a step of the king, which is listed first.
+        if raw == raw_move(m, m.to()) || m.is_castle() && raw == raw_move(m, setup.rook_squares(m).0) { return .Some(m) }
     }
     .None
 }
@@ -157,9 +158,4 @@ priv fn find_move(moves: MoveList, raw: u16) -> Option<Move> {
 priv fn raw_move(m: Move, to: Square) -> u16 {
     let promotion = if m.is_promotion() { m.promotion_kind().index() } else { 0 }
     (to.index() | m.from().index() << 6 | promotion << 12).to_u16()
-}
-
-/// Where the rook of a castling move starts.
-priv fn rook_corner(m: Move) -> Square {
-    Square.new(if m.flags() == FLAG_KING_CASTLE { 7 } else { 0 }, m.to().rank())
 }

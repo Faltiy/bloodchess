@@ -28,7 +28,7 @@ pub enum FenError {
     TooManyPieces
     BadSide
     BadCastling
-    /// A castling right whose king or rook is not on its home square.
+    /// A castling right whose king or rook is not where it must start.
     CastlingImpossible
     BadEnPassant
     /// An en passant square that no double push can have just skipped.
@@ -45,8 +45,26 @@ pub enum FenError {
 pub const MAX_FEN_CLOCK: u16 = 9999
 
 /// Reads a position. The two clocks may be left out, as in EPD and many test suites, and then
-/// are 0 and 1.
-pub fn Board.from_fen(fen: str) -> Board fails { FenError } {
+/// are 0 and 1. Castling must start from the usual squares.
+pub fn Board.from_fen(fen: str) -> Board fails { FenError } { read_strictly(fen, false)? }
+
+/// The same for Chess960, where castling may start elsewhere. See `read_castling_960`. The board then
+/// also writes moves and FENs the Chess960 way.
+pub fn Board.from_fen_960(fen: str) -> Board fails { FenError } { read_strictly(fen, true)? }
+
+/// Reads a position from a GUI. Where the board is clear and only a detail is impossible, it is
+/// mended, and `mended` says how: castling rights without their king or rook and an impossible en
+/// passant square are dropped, and move number 0 becomes 1.
+pub fn Board.from_fen_mended(fen: str, chess960: bool, mut mended: Vec<str>) -> Board fails { FenError } {
+    read_fen(fen, chess960, true, mut mended)?
+}
+
+priv fn read_strictly(fen: str, chess960: bool) -> Board fails { FenError } {
+    let mended: Vec<str> = []
+    read_fen(fen, chess960, false, mut mended)?
+}
+
+priv fn read_fen(fen: str, chess960: bool, may_mend: bool, mut mended: Vec<str>) -> Board fails { FenError } {
     let fields = fen.trim().split(" ").filter { f => !f.is_empty() }
     if fields.len() < 4 { fail .MissingField }
     if fields.len() > 6 { fail .ExtraField }
@@ -62,13 +80,23 @@ pub fn Board.from_fen(fen: str) -> Board fails { FenError } {
         _ => { fail .BadSide }
     }
 
-    b.castling = parse_castling(fields[2])?
+    let all_rights = if chess960 {
+        read_castling_960(mut b, fields[2], may_mend)?
+    } else {
+        b.castling = parse_castling(fields[2])?
+        !may_mend || !drop_impossible_castling(mut b)
+    }
+    if !all_rights { mended.push("dropped impossible castling rights") }
     if !castling_possible(b) { fail .CastlingImpossible }
 
     if fields[3] != "-" {
         let .Some(ep) = Square.from_str(fields[3]) else { fail .BadEnPassant }
         b.ep_square = ep
-        if !ep_possible(b) { fail .EnPassantImpossible }
+        if !ep_possible(b) {
+            if !may_mend { fail .EnPassantImpossible }
+            b.ep_square = NO_SQUARE
+            mended.push("dropped the impossible en passant square")
+        }
     }
 
     if fields.len() > 4 {
@@ -77,7 +105,11 @@ pub fn Board.from_fen(fen: str) -> Board fails { FenError } {
     }
     if fields.len() > 5 {
         let .Some(n) = parse_clock(fields[5]) else { fail .BadFullmove }
-        if n == 0 { fail .BadFullmove }
+        if n == 0 {
+            if !may_mend { fail .BadFullmove }
+            n = 1
+            mended.push("took move number 0 as 1")
+        }
         b.fullmove = n
     }
 
@@ -166,6 +198,7 @@ priv fn parse_clock(s: str) -> Option<u16> {
 
 /// All six fields. The en passant square is written after every double push, whether or not a
 /// pawn can take, so a FEN read by `from_fen` comes back unchanged.
+/// A Chess960 board names the files of the rooks, so there `KQkq` comes back as letters such as `HAha`.
 pub fn Board.to_fen(b: Board) -> str {
     let out = ""
     for row in 0..8 {
@@ -184,11 +217,6 @@ pub fn Board.to_fen(b: Board) -> str {
         if gap > 0 { out.push("$gap") }
     }
     out.push(if b.side == Color.White { " w " } else { " b " })
-    if b.castling == NO_CASTLING { out.push("-") }
-    if b.castling.has(WHITE_KINGSIDE) { out.push("K") }
-    if b.castling.has(WHITE_QUEENSIDE) { out.push("Q") }
-    if b.castling.has(BLACK_KINGSIDE) { out.push("k") }
-    if b.castling.has(BLACK_QUEENSIDE) { out.push("q") }
-    out.push(" ${b.ep_square.to_str()} ${b.halfmove_clock} ${b.fullmove}")
+    out.push("${castling_text(b)} ${b.ep_square.to_str()} ${b.halfmove_clock} ${b.fullmove}")
     out
 }

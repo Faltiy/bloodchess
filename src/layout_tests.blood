@@ -8,7 +8,7 @@ namespace layout
 priv fn is<T>(size: u64, align: u64) -> bool { std.mem.size_of<T>() == size && std.mem.align_of<T>() == align }
 
 test "the sizes in the memory layout table" {
-    assert is<board.Board>(57_592, 8)
+    assert is<board.Board>(57_728, 8)
     assert is<UndoInfo>(56, 8)
     assert is<Move>(2, 2)
     assert is<MoveList>(520, 8)

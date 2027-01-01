@@ -41,6 +41,8 @@ pub struct Board {
     priv phase: i32
     /// What bears on the king of the side to move. See `Board.king_threats`.
     priv threats: KingThreats
+    /// Where castling starts in this game.
+    priv setup: CastlingSetup
     /// One entry per move made since the starting position, oldest first.
     priv history: [UndoInfo; 1024]
     priv history_len: u64
@@ -74,6 +76,7 @@ pub fn Board.empty() -> Board {
         eg: 0
         phase: 0
         threats: NO_THREATS
+        setup: STANDARD
         history: [none; 1024]
         history_len: 0
     }
@@ -340,31 +343,6 @@ pub fn Board.find_threats(b: Board, color: Color) -> KingThreats {
 
 // Making and undoing moves
 
-/// The castling rights lost when a piece leaves or lands on each square. Landing matters:
-/// capturing a rook at home removes its owner's right.
-priv fn rights_lost_table() -> [CastlingRights; 64] {
-    let t: [CastlingRights; 64] = [NO_CASTLING; 64]
-    t[0] = WHITE_QUEENSIDE
-    t[4] = WHITE_KINGSIDE.with(WHITE_QUEENSIDE)
-    t[7] = WHITE_KINGSIDE
-    t[56] = BLACK_QUEENSIDE
-    t[60] = BLACK_KINGSIDE.with(BLACK_QUEENSIDE)
-    t[63] = BLACK_KINGSIDE
-    t
-}
-
-priv const RIGHTS_LOST: [CastlingRights; 64] = rights_lost_table()
-
-/// Where the rook starts and ends for a castling king move that ends on `king_to`.
-pub fn castling_rook(king_to: Square) -> (Square, Square) {
-    let rank = king_to.rank()
-    if king_to.file() == 6 {
-        (Square.new(7, rank), Square.new(5, rank))
-    } else {
-        (Square.new(0, rank), Square.new(3, rank))
-    }
-}
-
 /// The square of the pawn an en passant capture removes: beside `from`, not on `to`.
 pub fn ep_victim(m: Move) -> Square { Square.new(m.to().file(), m.from().rank()) }
 
@@ -404,15 +382,19 @@ pub fn Board.make_move(mut b: Board, m: Move) requires !m.is_none() {
     let moved = if m.is_promotion() {
         put(mut b, Piece.new(us, m.promotion_kind()), to)
         take(mut b, from)
+    } else if m.is_castle() {
+        // In Chess960 each may land where the other stood, so both leave before either arrives.
+        let (rook_from, rook_to) = b.setup.rook_squares(m)
+        let king = take(mut b, from)
+        let rook = take(mut b, rook_from)
+        put(mut b, king, to)
+        put(mut b, rook, rook_to)
+        king
     } else {
         shift(mut b, from, to)
     }
-    if m.is_castle() {
-        let (rook_from, rook_to) = castling_rook(to)
-        let _ = shift(mut b, rook_from, rook_to)
-    }
 
-    b.castling = b.castling.without(RIGHTS_LOST[from.index()].with(RIGHTS_LOST[to.index()]))
+    b.castling = b.castling.without(b.setup.lost[from.index()].with(b.setup.lost[to.index()]))
     b.ep_square = if m.is_double_push() {
         Square.new(from.file(), (from.rank() + to.rank()) / 2)
     } else {
@@ -438,13 +420,15 @@ pub fn Board.unmake_move(mut b: Board, m: Move) requires !m.is_none() && b.histo
     b.side = us
     if us == Color.Black { b.fullmove -= 1 }
 
-    if m.is_castle() {
-        let (rook_from, rook_to) = castling_rook(to)
-        let _ = shift_back(mut b, rook_to, rook_from)
-    }
     if m.is_promotion() {
         let _ = take_back(mut b, to)
         put_back(mut b, Piece.new(us, PieceType.Pawn), from)
+    } else if m.is_castle() {
+        let (rook_from, rook_to) = b.setup.rook_squares(m)
+        let king = take_back(mut b, to)
+        let rook = take_back(mut b, rook_to)
+        put_back(mut b, king, from)
+        put_back(mut b, rook, rook_from)
     } else {
         let _ = shift_back(mut b, to, from)
     }
@@ -532,20 +516,23 @@ pub fn Board.broken_invariant(b: Board) -> Option<str> {
 
 /// Whether every castling right still has its king and rook on their home squares.
 priv fn castling_possible(b: Board) -> bool {
-    for color in [Color.White, Color.Black] {
-        let rank: u64 = if color == Color.White { 0 } else { 7 }
-        let kingside = if color == Color.White { WHITE_KINGSIDE } else { BLACK_KINGSIDE }
-        let queenside = if color == Color.White { WHITE_QUEENSIDE } else { BLACK_QUEENSIDE }
-        let king_home = b.piece_at(Square.new(4, rank)) == Piece.new(color, PieceType.King)
-        let rook = Piece.new(color, PieceType.Rook)
-        if b.castling.has(kingside) && !(king_home && b.piece_at(Square.new(7, rank)) == rook) {
-            return false
-        }
-        if b.castling.has(queenside) && !(king_home && b.piece_at(Square.new(0, rank)) == rook) {
-            return false
+    for us in [Color.White, Color.Black] {
+        for kingside in [true, false] {
+            if b.castling.has(castling_right(us, kingside)) && !at_home(b, us, kingside) { return false }
         }
     }
     true
+}
+
+/// Takes away the castling rights that `castling_possible` objects to. Returns whether there were any.
+priv fn drop_impossible_castling(mut b: Board) -> bool {
+    let before = b.castling
+    for us in [Color.White, Color.Black] {
+        for kingside in [true, false] {
+            if !at_home(b, us, kingside) { b.castling = b.castling.without(castling_right(us, kingside)) }
+        }
+    }
+    b.castling != before
 }
 
 /// Whether the en passant square is `NO_SQUARE` or one the last move can have skipped: the

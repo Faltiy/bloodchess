@@ -79,6 +79,30 @@ test "checks in random games" (seed: u64, mut t: std.Tape) {
     }
 }
 
+test "checks in random Chess960 games" (seed: u64, mut t: std.Tape) {
+    let b = board.Board.from_fen_960(board.shuffled_fen(t.pick(960), t.pick(960)))?
+    for _ in 0..80 {
+        count_and_compare(mut b)
+        let list = MoveList.new()
+        movegen.legal(b, mut list)
+        if list.is_empty() { break }
+        b.make_move(list.at(t.pick(list.len())))
+    }
+}
+
+test "checks by Chess960 castling" {
+    for (fen, count) in [
+        // The rook lands on f1 or d1, next to or in place of the king.
+        ("5k2/8/8/8/8/8/8/6KR w H - 0 1", 2u64),
+        ("3k4/8/8/8/8/8/8/1RK5 w B - 0 1", 2),
+        // Along the rank, where three steps of the king also uncover the rook.
+        ("8/8/8/8/8/8/8/1RK4k w B - 0 1", 4),
+    ] {
+        let b = board.Board.from_fen_960(fen)?
+        std.test.assert_eq(fen, count_and_compare(mut b), count)
+    }
+}
+
 /// Compares every move of every position up to `depth` plies away with what making it shows.
 /// Returns how many check.
 priv fn compare_tree(mut b: board.Board, depth: u64) -> u64 needs { std.test.Asserts } {

@@ -326,7 +326,7 @@ test "info lines mark scores that are only bounds" {
     ] {
         p.score = value
         p.bound = bound
-        assert info_line(p, [MOVE_NONE], .None) == "info depth 7 seldepth 9 score $want nodes 500 nps 250000 hashfull 3 time 2 pv 0000\n"
+        assert info_line(p, [MOVE_NONE], .None, board.Board.startpos().setup) == "info depth 7 seldepth 9 score $want nodes 500 nps 250000 hashfull 3 time 2 pv 0000\n"
     }
 }
 
@@ -345,6 +345,46 @@ test "each stop ends one search, even if several searches and stops are waiting"
         Link.close(move link)
         assert first && next == .Some("go infinite")
         assert second && last == .Some("position startpos")
+    }
+}
+
+test "divide lists each first move and the total, also where it listens" {
+    provide { std.sys.Stdio.Capture } {
+        let link = Link.new()
+        let b = board.Board.startpos()
+        let short = perft_divide(mut b, 2, link) ?? ""
+        let long = perft_divide(mut b, 5, link) ?? ""
+        Link.close(move link)
+        assert short.contains("e2e4: 20\n") && short.ends_with("\nNodes: 400\n")
+        assert short.lines().len() == 22
+        assert long.contains("e2e4: 405385\n") && long.ends_with("\nNodes: 4865609\n")
+        assert b.to_fen() == board.Board.startpos().to_fen()
+    }
+}
+
+test "perft and bench give no numbers after a stop, answer isready and keep other commands" {
+    provide { std.sys.Stdio.Capture, std.sys.Clock.Fixed } {
+        for (command, want) in [
+            ("go perft 9", "readyok\ninfo string perft was stopped, so the count is incomplete\n")
+            ("bench 40", "readyok\ninfo string bench was stopped, so there is no count\n")
+        ] {
+            let link = Link.new()
+            let queue = link.inbox.sink()
+            for line in ["isready", "d", "stop"] { let _ = queue.send(line.clone()) }
+            let before = (std.sys.Stdio.Capture.stdout_text() ?? "").len()
+            if command == "bench 40" {
+                link.send(stoppable_bench(["bench", "40"], link) ?? "")
+            } else {
+                let s = Session.new()
+                run_perft(mut s, "9", link)
+            }
+            let said = std.sys.Stdio.Capture.stdout_text() ?? ""
+            let next = link.next()
+            std.sync.Sink.release(move queue)
+            Link.close(move link)
+            assert said[before..said.len()] == want
+            assert next == .Some("d")
+        }
     }
 }
 

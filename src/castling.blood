@@ -1,0 +1,193 @@
+// Copyright (C) 2026 Faltiy
+// SPDX-License-Identifier: GPL-3.0-only
+
+// Where castling starts, which Chess960 draws by lot, and how its moves are written.
+//
+// It always ends on the same squares: the king on the g- or c-file and the rook beside it. So a
+// castling `Move` holds the king's two squares and a flag for the side, as in normal chess. In
+// Chess960 both squares can be the same, or the second can be where the rook still stands.
+
+namespace board
+
+/// Each side's kings and rooks that may castle, and what follows from where they start. It stays
+/// the same for a whole game. Arrays of four are indexed by `slot`.
+@derive(Copy)
+pub struct CastlingSetup {
+    priv rooks: [Square; 4]
+    /// Indexed by `Color.index`.
+    priv kings: [Square; 2]
+    /// Squares that must be empty: those either piece crosses or lands on, without their own.
+    priv empty: [u64; 4]
+    /// Squares the enemy may not attack: those of the king, from its first to its last.
+    priv safe: [u64; 4]
+    /// The castling rights lost when a piece leaves or lands on each square. Landing matters:
+    /// capturing a rook at home removes its owner's right.
+    priv lost: [CastlingRights; 64]
+    /// Whether moves and FENs are written the Chess960 way.
+    priv chess960: bool
+}
+
+priv const RIGHTS: [CastlingRights; 4] = [WHITE_KINGSIDE, WHITE_QUEENSIDE, BLACK_KINGSIDE, BLACK_QUEENSIDE]
+
+priv fn slot(us: Color, kingside: bool) -> u64 { us.index() * 2 + (if kingside { 0 } else { 1 }) }
+
+pub fn castling_right(us: Color, kingside: bool) -> CastlingRights { RIGHTS[slot(us, kingside)] }
+
+/// Where castling puts the king.
+pub fn castled_king(us: Color, kingside: bool) -> Square {
+    Square.new(if kingside { 6 } else { 2 }, if us == Color.White { 0 } else { 7 })
+}
+
+/// A setup in which nobody can castle yet.
+priv fn no_setup(chess960: bool) -> CastlingSetup {
+    CastlingSetup {
+        rooks: [NO_SQUARE; 4]
+        kings: [NO_SQUARE; 2]
+        empty: [0; 4]
+        safe: [0; 4]
+        lost: [NO_CASTLING; 64]
+        chess960
+    }
+}
+
+/// Lets the king of `us` castle with the rook on `rook`. Both stand on their first rank.
+priv fn allow(mut c: CastlingSetup, us: Color, king: Square, rook: Square) {
+    let kingside = rook.file() > king.file()
+    let i = slot(us, kingside)
+    let king_to = castled_king(us, kingside)
+    let rook_to = Square.new(if kingside { 5 } else { 3 }, king.rank())
+    c.rooks[i] = rook
+    c.kings[us.index()] = king
+    c.safe[i] = bitboard.of(king) | attacks.between(king, king_to) | bitboard.of(king_to)
+    c.empty[i] = (c.safe[i] | attacks.between(rook, rook_to) | bitboard.of(rook_to))
+        & ~bitboard.of(king) & ~bitboard.of(rook)
+    c.lost[king.index()] = c.lost[king.index()].with(RIGHTS[i])
+    c.lost[rook.index()] = RIGHTS[i]
+}
+
+priv fn standard_setup() -> CastlingSetup {
+    let c = no_setup(false)
+    for us in [Color.White, Color.Black] {
+        let rank: u64 = if us == Color.White { 0 } else { 7 }
+        allow(mut c, us, Square.new(4, rank), Square.new(7, rank))
+        allow(mut c, us, Square.new(4, rank), Square.new(0, rank))
+    }
+    c
+}
+
+priv const STANDARD: CastlingSetup = standard_setup()
+
+/// Where the rook starts that castles on that side, or `NO_SQUARE`.
+pub fn CastlingSetup.rook_of(c: CastlingSetup, us: Color, kingside: bool) -> Square { c.rooks[slot(us, kingside)] }
+
+/// Where the rook starts and ends for the castling move `m`.
+pub fn CastlingSetup.rook_squares(c: CastlingSetup, m: Move) -> (Square, Square) requires m.is_castle() {
+    let kingside = m.flags() == FLAG_KING_CASTLE
+    let rank = m.to().rank()
+    let us = if rank == 0 { Color.White } else { Color.Black }
+    (c.rooks[slot(us, kingside)], Square.new(if kingside { 5 } else { 3 }, rank))
+}
+
+/// Where UCI says that `m` goes. In Chess960 a castling king takes its own rook, because its real
+/// target may be one step away and would then look like a normal move.
+pub fn CastlingSetup.target(c: CastlingSetup, m: Move) -> Square {
+    if c.chess960 && m.is_castle() { c.rook_squares(m).0 } else { m.to() }
+}
+
+/// UCI text for a move of this game.
+pub fn CastlingSetup.to_uci(c: CastlingSetup, m: Move) -> str {
+    if c.chess960 && m.is_castle() { "${m.from().to_str()}${c.target(m).to_str()}" } else { m.to_uci() }
+}
+
+/// Whether the king and the rook of a castling right are at home.
+priv fn at_home(b: Board, us: Color, kingside: bool) -> bool {
+    let king = b.setup.kings[us.index()]
+    let rook = b.setup.rooks[slot(us, kingside)]
+    !king.is_none() && !rook.is_none()
+        && b.piece_at(king) == Piece.new(us, PieceType.King)
+        && b.piece_at(rook) == Piece.new(us, PieceType.Rook)
+}
+
+/// Whether the side to move may castle now. That includes every rule, so castling is always legal.
+/// The squares that only the rook crosses must be empty but may be attacked.
+pub fn Board.can_castle(b: Board, kingside: bool) -> bool {
+    let us = b.side
+    if !b.castling.has(castling_right(us, kingside)) { return false }
+    let i = slot(us, kingside)
+    if b.setup.empty[i] & b.occupied != 0 { return false }
+    let path = b.setup.safe[i]
+    while path != 0 { if b.is_attacked(bitboard.pop_lsb(mut path), us.flip()) { return false } }
+    !b.setup.chess960 || b.castles_safely(kingside)
+}
+
+/// Whether the king would be safe once both pieces have moved. In Chess960 the rook may have
+/// stood between the king's new square and an enemy rook or queen on the same rank.
+priv fn Board.castles_safely(b: Board, kingside: bool) -> bool {
+    let us = b.side
+    let rook_to = Square.new(if kingside { 5 } else { 3 }, if us == Color.White { 0 } else { 7 })
+    let gone = bitboard.of(b.king_square(us)) | bitboard.of(b.setup.rooks[slot(us, kingside)])
+    let after = b.occupied & ~gone | bitboard.of(rook_to)
+    b.attackers_to(castled_king(us, kingside), after) & b.color_mask(us.flip()) == 0
+}
+
+/// From now on reads and writes castling the Chess960 way. Only for the usual start position;
+/// others come from `from_fen_960`.
+pub fn Board.write_chess960(mut b: Board) { b.setup.chess960 = true }
+
+/// The castling field of a Chess960 FEN. Takes the file of the rook (`HAha`, as Shredder writes
+/// it), and `KQkq` for the outermost rook on that side of the king (X-FEN). With `may_drop`, leaves
+/// out the rights without their king or rook. Returns whether it kept all of them.
+priv fn read_castling_960(mut b: Board, text: str, may_drop: bool) -> bool fails { FenError } {
+    let kept_all = true
+    b.setup = no_setup(true)
+    if text == "-" { return true }
+    for i in 0..text.len() {
+        let c = text.byte(i)
+        let us = if c >= 'a' { Color.Black } else { Color.White }
+        let rank: u64 = if us == Color.White { 0 } else { 7 }
+        let king = b.king_square(us)
+        let letter = if c >= 'a' { c - 'a' } else if c >= 'A' { c - 'A' } else { fail .BadCastling }
+        let rook = NO_SQUARE
+        if letter < 8 {
+            rook = Square.new(letter.to_u64(), rank)
+        } else if letter == 'k' - 'a' || letter == 'q' - 'a' {
+            let kingside = letter == 'k' - 'a'
+            for step in 0..8 {
+                let s = Square.new(if kingside { 7 - step } else { step }, rank)
+                if b.piece_at(s) == Piece.new(us, PieceType.Rook) {
+                    rook = s
+                    break
+                }
+            }
+            if !rook.is_none() && (rook.file() > king.file()) != kingside { rook = NO_SQUARE }
+        } else {
+            fail .BadCastling
+        }
+        if rook.is_none() || king.rank() != rank || b.piece_at(rook) != Piece.new(us, PieceType.Rook) {
+            if !may_drop { fail .CastlingImpossible }
+            kept_all = false
+            continue
+        }
+        let right = castling_right(us, rook.file() > king.file())
+        if b.castling.has(right) { fail .BadCastling }
+        b.castling = b.castling.with(right)
+        allow(mut b.setup, us, king, rook)
+    }
+    kept_all
+}
+
+/// The castling field of `to_fen`.
+priv fn castling_text(b: Board) -> str {
+    if b.castling == NO_CASTLING { return "-" }
+    let out = ""
+    for i in 0..4 {
+        if !b.castling.has(RIGHTS[i]) { continue }
+        let letter = if b.setup.chess960 {
+            b.setup.rooks[i].file().to_u8() + (if i < 2 { 'A' } else { 'a' })
+        } else {
+            "KQkq".byte(i)
+        }
+        out.push_byte(letter & 127)
+    }
+    out
+}

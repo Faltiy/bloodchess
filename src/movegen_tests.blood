@@ -409,17 +409,50 @@ test "deep perft: position 5" { check_perft(POS5, 4, [2_103_487, 89_941_194])? }
 @tag("slow")
 test "deep perft: position 6" { check_perft(POS6, 4, [3_894_594, 164_075_551])? }
 
-test "divide lists each first move and the total" {
-    let b = board.Board.startpos()
-    let text = perft_divide(mut b, 2)
-    assert text.contains("e2e4: 20\n") && text.ends_with("\nNodes: 400\n")
-    assert text.lines().len() == 22
-}
-
 @budget(max_heap_allocs: 0)
 priv fn perft_without_heap(mut b: board.Board) -> u64 { perft(mut b, 4) }
 
 test "perft never touches the heap" {
     let b = board.Board.startpos()
     assert perft_without_heap(mut b) == 197_281
+}
+
+/// Counts from https://www.chessprogramming.org/Chess960_Perft_Results, for depth 1 and up.
+priv const PERFT_960: [(str, [u64; 5]); 4] = [
+    ("bqnb1rkr/pp3ppp/3ppn2/2p5/5P2/P2P4/NPP1P1PP/BQ1BNRKR w HFhf - 2 9", [21, 528, 12_189, 326_672, 8_146_062]),
+    ("2nnrbkr/p1qppppp/8/1ppb4/6PP/3PP3/PPP2P2/BQNNRBKR w HEhe - 1 9", [21, 807, 18_002, 667_366, 16_253_601]),
+    ("b1q1rrkb/pppppppp/3nn3/8/P7/1PPP4/4PPPP/BQNNRKRB w GE - 1 9", [20, 479, 10_471, 273_318, 6_417_013]),
+    ("qbbnnrkr/2pp2pp/p7/1p2pp2/8/P3PP2/1PPP1KPP/QBBNNR1R w hf - 0 9", [22, 593, 13_440, 382_958, 9_183_776]),
+]
+
+priv fn check_perft_960(depths: u64) needs { std.test.Asserts } fails { board.FenError } {
+    for (fen, counts) in PERFT_960 {
+        let b = board.Board.from_fen_960(fen)?
+        for i in 0..depths { std.test.assert_eq("$fen depth ${i + 1}", perft(mut b, i + 1), counts[i]) }
+    }
+}
+
+test "Chess960 perft" { check_perft_960(3)? }
+
+@tag("slow")
+test "deep Chess960 perft" { check_perft_960(5)? }
+
+test "remembered moves on Chess960 boards" {
+    for fen in [
+        "4k3/8/8/8/8/8/8/5KR1 w G - 0 1", "4k3/8/8/8/8/8/8/6KR w H - 0 1", "4k3/8/8/8/8/8/8/1RK5 w B - 0 1",
+        "4k3/8/8/8/8/8/8/qRK5 w B - 0 1", "1r2k1r1/8/8/8/8/8/8/1R2K1R1 b GBgb - 0 1",
+    ] {
+        check_pseudo_legal(board.Board.from_fen_960(fen)?)
+    }
+}
+
+test "castling as text depends on the kind of game" {
+    let fen = "4k3/8/8/8/8/8/8/5KR1 w G - 0 1"
+    let b = board.Board.from_fen_960(fen)?
+    assert parse_uci(b, "f1g1")?.is_castle() && b.setup.to_uci(parse_uci(b, "f1e1")?) == "f1e1"
+    // Here the king may also step to g1, which must not be taken for castling.
+    let apart = board.Board.from_fen_960("4k3/8/8/8/8/8/8/5K1R w H - 0 1")?
+    assert parse_uci(apart, "f1g1")?.flags() == FLAG_QUIET && parse_uci(apart, "f1h1")?.is_castle()
+    let usual = board.Board.from_fen("4k3/8/8/8/8/8/8/4K2R w K - 0 1")?
+    assert parse_uci(usual, "e1g1")?.is_castle() && (try parse_uci(usual, "e1h1")).err() == Option.Some(MoveError.Illegal)
 }
