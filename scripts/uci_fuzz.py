@@ -51,6 +51,9 @@ BAD_OPTIONS = [
     b"setoption name Nonsense value 1", b"setoption name Clear Hash", b"setoption name clear   hash value 9",
     b"setoption name Move Overhead value -1", b"setoption name Move Overhead value 99999999999999999999999",
     b"setoption name Move Overhead value 0", b"setoption name \xff\xc3 value \xff",
+    b"setoption name EvalFile", b"setoption name EvalFile value", b"setoption name EvalFile value <empty>",
+    b"setoption name EvalFile value no such file.net", b"setoption name EvalFile value .",
+    b"setoption name EvalFile value \xff\x00", b"setoption name EvalFile value " + os.fsencode(os.path.abspath(__file__)),
 ]
 GARBAGE = [
     b"", b"   ", b"\t", b"hello", b"UCI", b"stop", b"stop", b"ponderhit", b"uci uci", b"go perft x",

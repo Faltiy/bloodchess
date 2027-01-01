@@ -1,0 +1,164 @@
+// Neural net files: reading, checking and making them. The evaluation does not use a net yet (BC-149).
+//
+// A net is `(768 -> width)x2 -> 1` with `i16` weights, in the order bullet's `simple` example saves
+// them: `width` weights for each of the 768 inputs, `width` biases, `2 * width` output weights and
+// the output bias. All numbers are little-endian.
+//
+// bullet's own file says nothing about itself, so a file made for another width or scale would load
+// and play badly without any error. Ours puts a header in front:
+//
+//   0  "BCNN"            8  QA        14  zero
+//   4  format version   10  QB        16  checksum of bytes 0 to 15 and the weights (u64)
+//   6  width            12  SCALE     24  the weights
+
+namespace nnue
+
+pub const INPUTS: u64 = 768
+pub const QA: u16 = 255
+pub const QB: u16 = 64
+pub const SCALE: u16 = 400
+
+priv const MAGIC: u32 = 0x4E4E_4342
+priv const VERSION: u16 = 1
+priv const HEADER_BYTES: u64 = 24
+/// One SIMD register of `i16`, so the kernels never have a remainder to handle.
+priv const WIDTH_STEP: u64 = 16
+priv const MAX_WIDTH: u64 = 1024
+/// bullet fills its file up to a multiple of this by repeating `PADDING`.
+priv const PADDED_TO: u64 = 64
+priv const PADDING: str = "bullet"
+
+pub struct Net {
+    pub width: u64
+    /// All weights, in file order.
+    pub weights: Vec<i16>
+}
+
+/// What is wrong with a file.
+@derive(Copy, Eq, Show)
+pub enum NetError {
+    TooShort
+    NotANet
+    WrongVersion { version: u16 }
+    BadWidth { width: u64 }
+    /// Trained with other values of QA, QB or SCALE.
+    WrongScales
+    WrongSize { want: u64, got: u64 }
+    BadChecksum
+    /// Not a size that bullet gives any width we support.
+    UnknownSize { got: u64 }
+    BadPadding
+}
+
+pub fn NetError.to_text(e: NetError) -> str {
+    match e {
+        .TooShort => "it is too short"
+        .NotANet => "it is not a bloodchess net; make one with pack-net"
+        .WrongVersion { version } => "it has format version $version, and this engine reads $VERSION"
+        .BadWidth { width } => "its width is $width, not a multiple of $WIDTH_STEP up to $MAX_WIDTH"
+        .WrongScales => "it was not made for QA $QA, QB $QB and SCALE $SCALE"
+        .WrongSize { want, got } => "it has $got bytes instead of $want"
+        .BadChecksum => "it is damaged: the checksum does not match"
+        .UnknownSize { got } => "$got bytes is not the size of a net of this shape"
+        .BadPadding => "it does not end the way bullet ends its files"
+    }
+}
+
+priv fn weight_bytes(width: u64) -> u64 { 2 * (INPUTS * width + width + 2 * width + 1) }
+
+priv fn is_width(width: u64) -> bool { width > 0 && width <= MAX_WIDTH && width % WIDTH_STEP == 0 }
+
+priv fn checksum(file: [u8]) -> u64 {
+    std.hash.xxh64(file[HEADER_BYTES..file.len], std.hash.xxh64(file[0..16], 0))
+}
+
+/// Reads and checks a whole file. Never traps, whatever the bytes are.
+pub fn Net.parse(file: [u8]) -> Net fails { NetError } {
+    if file.len < HEADER_BYTES { fail NetError.TooShort }
+    if std.bytes.load_u32_le(file, 0) != MAGIC { fail NetError.NotANet }
+    let version = std.bytes.load_u16_le(file, 4)
+    if version != VERSION { fail NetError.WrongVersion { version } }
+    let width = std.bytes.load_u16_le(file, 6).to_u64()
+    if !is_width(width) { fail NetError.BadWidth { width } }
+    let same = std.bytes.load_u16_le(file, 8) == QA && std.bytes.load_u16_le(file, 10) == QB
+        && std.bytes.load_u16_le(file, 12) == SCALE
+    if !same { fail NetError.WrongScales }
+    let want = HEADER_BYTES + weight_bytes(width)
+    if file.len != want { fail NetError.WrongSize { want, got: file.len } }
+    if std.bytes.load_u64_le(file, 16) != checksum(file) { fail NetError.BadChecksum }
+
+    let weights: Vec<i16> = Vec.with_capacity(weight_bytes(width) / 2)
+    let at = HEADER_BYTES
+    while at < file.len {
+        weights.push(std.bytes.load_i16_le(file, at))
+        at += 2
+    }
+    Net { width, weights }
+}
+
+/// Turns the `quantised.bin` that bullet saves into our format. The width follows from the size.
+pub fn pack(raw: [u8]) -> std.bytes.Bytes fails { NetError } {
+    let width = WIDTH_STEP
+    while width <= MAX_WIDTH && raw.len > padded(weight_bytes(width)) { width += WIDTH_STEP }
+    let size = weight_bytes(width)
+    if !is_width(width) || raw.len != padded(size) { fail NetError.UnknownSize { got: raw.len } }
+    for i in size..raw.len {
+        if raw[i] != PADDING.byte((i - size) % PADDING.len()) { fail NetError.BadPadding }
+    }
+    let out = std.bytes.Bytes.with_capacity(HEADER_BYTES + size)
+    out.push_u32_le(MAGIC)
+    for n in [VERSION, width.to_u16(), QA, QB, SCALE, 0u16] { out.push_u16_le(n) }
+    out.push_u64_le(0)
+    out.push_bytes(raw[0..size])
+    let sum = checksum(out.view_of())
+    out.put_u64_le(16, sum)
+    out
+}
+
+priv fn padded(bytes: u64) -> u64 { (bytes + PADDED_TO - 1) / PADDED_TO * PADDED_TO }
+
+/// Reads the net in `path`, or says why it cannot be used. Looks at the size first, so a huge file
+/// named by mistake is not read into memory.
+pub fn load(path: str) -> Result<Net, str> needs { std.sys.Fs } {
+    let data = std.bytes.Bytes.new()
+    try {
+        let about = std.sys.Fs.stat(path)?
+        if about.kind == std.sys.FileKind.Dir { return .Err("it is a folder") }
+        // A device such as /dev/zero says it is empty and then never ends.
+        if about.kind != std.sys.FileKind.File { return .Err("it is not a regular file") }
+        if about.len > HEADER_BYTES + weight_bytes(MAX_WIDTH) { return .Err("it is too large to be a net") }
+        std.sys.Fs.read_into(path, mut data)?
+    } catch {
+        std.sys.IoError { kind, .. } => { return .Err("it cannot be read ($kind)") }
+    }
+    match try Net.parse(data.view_of()) {
+        .Ok(net) => .Ok(net)
+        .Err(e) => .Err(e.to_text())
+    }
+}
+
+/// `pack-net QUANTISED.BIN OUT`. Returns 0 if `OUT` was written and 2 if not.
+pub fn command(args: [str]) -> u8 needs { std.sys.Stdio, std.sys.Fs } {
+    if args.len != 2 {
+        std.sys.Stdio.eprintln("usage: bloodchess pack-net QUANTISED.BIN OUT")
+        return 2
+    }
+    let raw = std.bytes.Bytes.new()
+    std.sys.Fs.read_into(args[0], mut raw) catch { std.sys.IoError { kind, .. } => {
+        std.sys.Stdio.eprintln("bloodchess: cannot read ${args[0]}: $kind")
+        return 2
+    } }
+    match try pack(raw.view_of()) {
+        .Ok(file) => {
+            std.sys.Fs.write(args[1], file.view_of().to_vec()) catch { std.sys.IoError { kind, .. } => {
+                std.sys.Stdio.eprintln("bloodchess: cannot write ${args[1]}: $kind")
+                return 2
+            } }
+            0
+        }
+        .Err(e) => {
+            std.sys.Stdio.eprintln("bloodchess: cannot use ${args[0]}: ${e.to_text()}")
+            2
+        }
+    }
+}

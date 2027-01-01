@@ -35,12 +35,42 @@ Steps 5 and 6 need only a small test file, so they can run alongside steps 1 to 
 |---|---|---|
 | Shape | `(768 -> 128)x2 -> 1`, SCReLU | bullet's own starting point. Bigger designs need more data |
 | Numbers | `i16`, QA 255, QB 64, SCALE 400 | bullet's `simple` example, and its products fit `i16` |
-| Size | 98,689 weights, about 193 KB | Close to a `const` array Blood is known to compile |
+| Size | 98,689 weights, about 193 KB | Compiled into the engine, see [Loading a net](#loading-a-net) |
 | Final sum | `i64` | `i32` can overflow after scaling, and Blood traps on that |
 | Data file | viriformat | bullet reads it directly, at 4 bytes per move |
 | Held back | 5% of games | Splitting by position would leak near-copies |
 
 A Blood prototype of the SIMD output layer (`std.simd.i16x16`) matched plain code on 2,000 random inputs and on the worst case. Its speed has not been measured.
+
+## Loading a net
+
+**Decision (BC-148):** the net we ship is a `const` array inside the engine, so a release stays one file that needs nothing beside it. The UCI option `EvalFile` loads another net from a file, to test two nets without rebuilding.
+
+Measured on 2026-12-31 on the dev PC at `2d687f8`, with made-up weights: one `blood build main` each, and the median of 41 runs of `uci` and `quit`. Other programs were using the whole CPU, so small differences in time mean nothing.
+
+| Net inside the engine | Build | Size of the exe | Start to exit |
+|---|---|---|---|
+| None | 7.4 s | 1,799,680 bytes | 17.2 ms |
+| Width 128 | 7.8 s | 1,997,312 bytes | 15.5 ms |
+| Width 256 | 8.5 s | 2,194,432 bytes | 15.8 ms |
+
+So a compiled-in net costs its own size, about a second of building at width 256, and no measurable startup time.
+
+**Net files.** bullet's `quantised.bin` does not say what it holds, so a net of another width or scale could load and just play badly. Turn it into our format first:
+
+```powershell
+.\bloodchess.exe pack-net quantised.bin net1.net
+```
+
+This works out the width from the size and adds a header with the format version, width, QA, QB, SCALE and a checksum (layout in `src/nnue.blood`). Widths are multiples of 16 up to 1,024. Then, over UCI:
+
+```
+setoption name EvalFile value C:\nets\net1.net
+```
+
+The engine answers with an `info string`. If the file is missing, cut off, damaged or made for other settings, it says why and uses the classical evaluation, even if a good net was loaded before. `<empty>` removes the net.
+
+**Until #166, a good net is only loaded and checked.** The engine still plays with the classical evaluation, and says so. The checks do not look at how large the weights are, so #166 must make sure that no net can overflow.
 
 ## Making a dataset
 

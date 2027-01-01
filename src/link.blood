@@ -160,7 +160,7 @@ priv fn read_lines(queue: std.sync.Sink<str>) -> Ending needs { std.sys.Stdio } 
 
 /// Answers commands until `quit`, end of input or a closed stdout. Silent until asked.
 pub fn serve() -> Ending
-needs { std.sys.Stdio, std.sys.Clock, std.sys.Process, std.tasks.Tasks } {
+needs { std.sys.Stdio, std.sys.Clock, std.sys.Process, std.sys.Fs, std.tasks.Tasks } {
     let link = Link.new()
     let queue = link.inbox.sink()
     let ending = scope {
