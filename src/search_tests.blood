@@ -555,6 +555,111 @@ test "narrow windows do not change the value of a position" {
     }
 }
 
+// Every result outside the window is a bound that says as much as the search knows, not just
+// "outside". The mates and the draw are here because their scores are adjusted on the way.
+priv const BOUND_FENS: [str; 8] = [
+    KIWIPETE,
+    "8/2p5/3p4/KP5r/1R3p1k/8/4P1P1/8 w - - 0 1",
+    "n1n5/PPPk4/8/8/8/8/4Kppp/5N1N b - - 0 1",
+    "6k1/5ppp/8/3q4/8/2N5/5PPP/3Q2K1 w - - 60 40",
+    // In check with few ways out, mated, and a mate to give.
+    "4k3/8/8/8/8/8/4q3/R3K3 w - - 0 1",
+    "R5k1/5ppp/8/8/8/8/8/4K3 b - - 0 1",
+    "6k1/5ppp/8/8/8/8/8/R3K3 w - - 0 1",
+    "7k/5K2/6Q1/8/8/8/8/8 b - - 0 1",
+]
+
+/// Windows below, around and above `value`, narrow and wide.
+priv fn windows_near(value: i32) -> [(i32, i32); 9] {
+    [
+        (value - 300, value - 299), (value - 300, value - 100), (value - 1, value), (value - 1, value + 1), (value, value + 1),
+        (value - 50, value + 50), (value, value + 200), (value + 100, value + 300), (value + 299, value + 300),
+    ]
+}
+
+/// Whether a search with this window may return `got`, given the true value.
+priv fn is_sound(got: i32, value: i32, alpha: i32, beta: i32) -> bool {
+    // Returning the edge of a window this far off would throw away what was found.
+    if value <= alpha - 100 && got == alpha || value >= beta + 100 && got == beta { return false }
+    if got <= alpha { value <= got } else if got >= beta { value >= got } else { value == got }
+}
+
+test "quiescence search returns sound bounds" {
+    provide { std.sys.Clock.Fixed, Control.Quiet } {
+        let s = Searcher.new(1)
+        for fen in BOUND_FENS {
+            let b = board.Board.from_fen(fen)?
+            let value = quiesce(mut s, mut b, 1, -score.INF, score.INF)
+            assert value >= -score.MATE && value <= score.MATE
+            for (alpha, beta) in windows_near(value) {
+                let got = quiesce(mut s, mut b, 1, alpha, beta)
+                std.test.assert_eq("$fen, $alpha to $beta: $got for $value", is_sound(got, value, alpha, beta), true)
+            }
+        }
+    }
+}
+
+test "quiescence search falls back on the static value when it skips every capture" {
+    provide { std.sys.Clock.Fixed, Control.Quiet } {
+        // The queen can only take a defended pawn.
+        let b = board.Board.from_fen("4k3/2p5/3p4/8/8/8/3Q4/4K3 w - - 0 1")?
+        let value = eval.evaluate(b)
+        for (alpha, beta) in [(-score.INF, score.INF), (value, value + 1), (value + 2_000, value + 2_001)] {
+            let got = quiesce(mut Searcher.new(1), mut b, 1, alpha, beta)
+            assert is_sound(got, value, alpha, beta) && got < value + 2_000
+        }
+    }
+}
+
+/// Searches a position one ply from the root, and checks that the table says the same.
+priv fn value_and_entry(mut s: Searcher, mut b: board.Board, depth: u64, alpha: i32, beta: i32) -> i32
+needs { std.sys.Clock, Control, std.test.Asserts } {
+    s.clear()
+    s.played[0] = Move.new(Square.new(0, 0), Square.new(0, 1), 0)
+    let got = negamax(mut s, mut b, depth, 1, alpha, beta, beta - alpha > 1)
+    let about = "${b.to_fen()}, depth $depth, $alpha to $beta: $got"
+    std.test.assert_eq(about, got >= -score.MATE && got <= score.MATE, true)
+    // Finished games are not stored.
+    if s.table.probe(b.hash) is .Some(e) {
+        let want = if got <= alpha { tt.Bound.Upper } else if got >= beta { tt.Bound.Lower } else { tt.Bound.Exact }
+        std.test.assert_eq(about, e.bound == want && e.score_at(1) == got, true)
+    }
+    got
+}
+
+test "the search returns sound bounds and stores them as what they are" {
+    provide { std.sys.Clock.Fixed, Control.Quiet } {
+        let s = Searcher.new(1)
+        // Without pruning, reductions or stored scores, the bounds hold exactly.
+        s.reuse_scores = false
+        s.trust_order = false
+        s.verifying = true
+        for fen in BOUND_FENS {
+            let b = board.Board.from_fen(fen)?
+            for depth in 1u64..=2 {
+                let value = value_and_entry(mut s, mut b, depth, -score.INF, score.INF)
+                for (alpha, beta) in windows_near(value) {
+                    let got = value_and_entry(mut s, mut b, depth, alpha, beta)
+                    std.test.assert_eq("$fen, depth $depth, $alpha to $beta: $got for $value", is_sound(got, value, alpha, beta), true)
+                }
+            }
+        }
+    }
+}
+
+// Pruning guesses, so its bounds may be wrong, but they must be real scores stored correctly.
+test "pruning every move still returns a real score" {
+    provide { std.sys.Clock.Fixed, Control.Quiet } {
+        let s = Searcher.new(1)
+        for fen in BOUND_FENS {
+            let b = board.Board.from_fen(fen)?
+            for depth in 1u64..=4 {
+                for alpha in [-3_000i32, -500, 0, 500, 3_000] { let _ = value_and_entry(mut s, mut b, depth, alpha, alpha + 1) }
+            }
+        }
+    }
+}
+
 test "time limits" {
     provide { std.sys.Clock.Test, Control.Quiet } {
         // Every look at the clock takes 1 ms. It is read at the start, every 1,024 nodes and
