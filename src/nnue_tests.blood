@@ -156,8 +156,13 @@ priv fn build(width: u64, write: (u64) -> i16) -> Net {
     Net { width, weights }
 }
 
+/// Gives every position the highest score a net of width 128 can.
+pub fn loudest_net() -> Net {
+    build(128, { i => if i < 769 * 128 { MAX_FEATURE } else if i < 771 * 128 { MAX_OUTPUT } else { MAX_OUTPUT_BIAS } })
+}
+
 /// The made-up net of `scripts/net_check.py`, which says what its sums are.
-priv fn test_net() -> Net {
+pub fn test_net() -> Net {
     let weights: Vec<i16> = Vec.with_capacity(98_689)
     let x: u64 = 1
     for i in 0..98_689u64 {

@@ -61,8 +61,6 @@ pub struct Session {
     priv board: board.Board
     priv searcher: search.Searcher
     priv overhead_ms: u64
-    /// The net from `EvalFile`. Only `eval` uses it until the search can keep it up to date (BC-150).
-    priv net: Option<nnue.Net>
     /// The opening book from `BookFile`.
     priv book: Option<polyglot.Book>
 }
@@ -72,7 +70,6 @@ pub fn Session.new() -> Session {
         board: board.Board.startpos()
         searcher: search.Searcher.new(tt.DEFAULT_MB)
         overhead_ms: DEFAULT_OVERHEAD
-        net: .None
         book: .None
     }
 }
@@ -112,7 +109,7 @@ needs { std.sys.Stdio, std.sys.Clock, std.sys.Fs } {
         "d" => link.send(describe(s.board))
         "eval" => {
             link.send(eval.trace(s.board).to_text())
-            if s.net is .Some(net) { link.send("Net: ${net.evaluate(s.board)}\n") }
+            if s.searcher.net_score(s.board) is .Some(n) { link.send("Net: $n\n") }
         }
         _ => {}
     }
@@ -195,13 +192,13 @@ priv fn file_option(line: str, words: Vec<str>, option: str) -> Option<str> {
 /// Loads the net in `path`, or drops the current one if there is no path. A bad file drops it too:
 /// going on with the old net would make a test of two nets compare the wrong ones.
 priv fn use_net(mut s: Session, path: str) -> str needs { std.sys.Fs } {
-    s.net = .None
+    s.searcher.use_net(.None)
     if path.is_empty() || path == NO_FILE { return "EvalFile: no net, using the classical evaluation" }
     match nnue.load(path) {
         .Ok(net) => {
             let width = net.width
-            s.net = .Some(net)
-            "EvalFile: $path is a good net of width $width, but only the eval command uses it so far. Playing with the classical evaluation"
+            s.searcher.use_net(.Some(net))
+            "EvalFile: using $path, a net of width $width"
         }
         .Err(why) => "EvalFile: cannot use $path: $why. Using the classical evaluation"
     }

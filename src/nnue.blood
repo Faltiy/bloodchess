@@ -1,5 +1,5 @@
-// Neural nets: reading, checking and making their files, and scoring positions with them. The
-// search does not use a net yet: that needs the updates from move to move (BC-150).
+// Neural nets: reading, checking and making their files, and scoring positions with them.
+// `tracker.blood` keeps a net's sums up to date during a search.
 //
 // A net is `(768 -> width)x2 -> 1` with `i16` weights, in the order bullet's `simple` example saves
 // them: `width` weights for each of the 768 inputs, `width` biases, `2 * width` output weights and
@@ -140,11 +140,6 @@ priv const BIASES_AT: u64 = 768
 priv const OUTPUTS_AT: u64 = 769
 priv const OUTPUT_BIAS_AT: u64 = 771
 
-/// The first layer's sums as one player sees the board. Only the first `width` are used.
-pub struct Accumulator { pub sums: [i16; 1024] }
-
-pub fn Accumulator.new() -> Accumulator { Accumulator { sums: [0; 1024] } }
-
 /// The input for a piece: own pieces before the other side's, then by kind and square. Black sees
 /// the board turned over, so that both players' first rank is the same.
 priv fn input_of(view: Color, p: Piece, s: Square) -> u64 requires !p.is_none() && !s.is_none() {
@@ -152,8 +147,9 @@ priv fn input_of(view: Color, p: Piece, s: Square) -> u64 requires !p.is_none() 
     side + 64 * p.kind().index() + (if view == Color.White { s } else { s.flip_rank() }).index()
 }
 
-/// Works the sums out from nothing.
-pub fn Net.refresh(net: Net, b: board.Board, view: Color, mut acc: Accumulator) {
+/// The first layer's sums as `view` sees the board, worked out from nothing. They go into the
+/// `width` numbers from `to` on.
+pub fn Net.refresh(net: Net, b: board.Board, view: Color, mut sums: [i16], to: u64) {
     let weights: [i16] = net.weights
     let columns: [u64; 32] = [0; 32]
     let count: u64 = 0
@@ -169,17 +165,17 @@ pub fn Net.refresh(net: Net, b: board.Board, view: Color, mut acc: Accumulator) 
         for i in 0..count {
             sum = std.simd.i16x16.wrapping_add(sum, std.simd.i16x16.load_slice(weights, columns[i] + at))
         }
-        std.simd.i16x16.store_slice(sum, mut acc.sums, at)
+        std.simd.i16x16.store_slice(sum, mut sums, to + at)
         at += WIDTH_STEP
     }
 }
 
-/// The second layer: the score in centipawns for the player `us` belongs to, who is to move.
-pub fn Net.output(net: Net, us: Accumulator, them: Accumulator) -> i32 {
+/// The second layer: the score in centipawns for the player to move, whose sums start at `us`.
+pub fn Net.output(net: Net, sums: [i16], us: u64, them: u64) -> i32 {
     let first = OUTPUTS_AT * net.width
     let lanes = std.simd.i32x8.wrapping_add(
-        activate(net, us, first),
-        activate(net, them, first + net.width),
+        activate(net, sums, us, first),
+        activate(net, sums, them, first + net.width),
     ).to_array()
     let sum: i64 = 0
     for i in 0..8 { sum += lanes[i].to_i64() }
@@ -189,14 +185,14 @@ pub fn Net.output(net: Net, us: Accumulator, them: Accumulator) -> i32 {
 /// `clamp(x, 0, QA)^2 * weight`, added up in 8 lanes. Multiplying by the weight first keeps the
 /// product in `i16`, and `madd` then does the second multiplication in `i32`.
 @inline
-priv fn activate(net: Net, acc: Accumulator, first: u64) -> simd<i32, 8> {
+priv fn activate(net: Net, sums: [i16], from: u64, first: u64) -> simd<i32, 8> {
     let weights: [i16] = net.weights
     let zero = std.simd.i16x16.splat(0)
     let most = std.simd.i16x16.splat(QA.to_i16())
     let total = std.simd.i32x8.splat(0)
     let at: u64 = 0
     while at < net.width {
-        let x = std.simd.i16x16.min(std.simd.i16x16.max(std.simd.i16x16.load_slice(acc.sums, at), zero), most)
+        let x = std.simd.i16x16.min(std.simd.i16x16.max(std.simd.i16x16.load_slice(sums, from + at), zero), most)
         let w = std.simd.i16x16.load_slice(weights, first + at)
         total = std.simd.i32x8.wrapping_add(total, std.simd.i16x16.madd(x * w, x))
         at += WIDTH_STEP
@@ -213,11 +209,10 @@ priv fn scale(net: Net, sum: i64) -> i32 {
 
 /// Centipawns from the side to move's point of view, worked out from nothing.
 pub fn Net.evaluate(net: Net, b: board.Board) -> i32 {
-    let us = Accumulator.new()
-    let them = Accumulator.new()
-    net.refresh(b, b.side, mut us)
-    net.refresh(b, b.side.flip(), mut them)
-    net.output(us, them)
+    let sums: [i16; 2048] = [0; 2048]
+    net.refresh(b, b.side, mut sums, 0)
+    net.refresh(b, b.side.flip(), mut sums, net.width)
+    net.output(sums, 0, net.width)
 }
 
 /// The same one number at a time, as bullet's example has it. Slow, and with overflow checks: the
