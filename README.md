@@ -19,6 +19,16 @@ See [`docs/writeup.md`](docs/writeup.md) for the full design document, architect
 - UCI protocol with effect-mocked unit tests (`needs { std.sys.Stdio, std.sys.Clock }`)
 - Iterative deepening, Alpha-Beta/PVS, Quiescence search, Transposition Table, move ordering, NMP, LMR, and tapered PeSTO-style evaluation
 
+## Opening Book
+
+The engine can play from a Polyglot opening book (`.bin`). None is included. Set the `BookFile` option in your chess program to the path of one, or send:
+
+```
+setoption name BookFile value C:\path\to\book.bin
+```
+
+Leave it unset when you test one version against another.
+
 ## Development
 
 Requires Blood `v0.0.27` (Windows `x86_64-pc-windows-msvc` requires Clang 16+, `lld-link`, Visual Studio C++ Build Tools, and a Windows 10/11 SDK):

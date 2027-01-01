@@ -1,0 +1,162 @@
+// Opening books in the Polyglot format: http://hgm.nubati.net/book_format.html.
+//
+// A book is a list of 16-byte entries, sorted by position key: the key (8 bytes), a move (2), its
+// weight (2) and 4 bytes that only learning programs use. All numbers are big-endian. The key is
+// a Zobrist hash, but with numbers of its own, so `Board.hash` cannot be used.
+
+namespace polyglot
+
+priv const ENTRY_BYTES: u64 = 16
+/// Far above any real book. The whole file is kept in memory.
+priv const MAX_BYTES: u64 = 1 << 30
+
+priv const CASTLING_AT: u64 = 768
+priv const EN_PASSANT_AT: u64 = 772
+priv const WHITE_TO_MOVE_AT: u64 = 780
+
+/// The key of a position in every Polyglot book.
+pub fn hash(b: board.Board) -> u64 {
+    let h: u64 = 0
+    let left = b.occupied
+    while left != 0 {
+        let s = bitboard.pop_lsb(mut left)
+        let p = b.piece_at(s)
+        // Black pawn, white pawn, black knight, and so on.
+        let kind = p.kind().index() * 2 + (if p.color() == Color.White { 1 } else { 0 })
+        h ^= KEYS[kind * 64 + s.index()]
+    }
+    let rights = [WHITE_KINGSIDE, WHITE_QUEENSIDE, BLACK_KINGSIDE, BLACK_QUEENSIDE]
+    for i in 0..4 { if b.castling.has(rights[i]) { h ^= KEYS[CASTLING_AT + i] } }
+    // Unlike in our own hash, a pawn that could capture counts even if it is pinned.
+    if !b.ep_square.is_none() {
+        let from = attacks.pawn(b.side.flip(), b.ep_square) & b.pieces_of(b.side, PieceType.Pawn)
+        if from != 0 { h ^= KEYS[EN_PASSANT_AT + b.ep_square.file()] }
+    }
+    if b.side == Color.White { h ^= KEYS[WHITE_TO_MOVE_AT] }
+    h
+}
+
+/// An open book. Holds at least one entry, and the entries are sorted.
+pub struct Book { priv data: std.bytes.Bytes }
+
+@derive(Copy, Eq, Show)
+pub enum BookError {
+    Empty
+    /// Not a whole number of entries.
+    BadLength { bytes: u64 }
+    /// Entry `at`, counting from 0, has a smaller key than the one before it.
+    Unsorted { at: u64 }
+}
+
+pub fn BookError.to_text(e: BookError) -> str {
+    match e {
+        .Empty => "it is empty"
+        .BadLength { bytes } => "its $bytes bytes are not a whole number of 16-byte entries"
+        .Unsorted { at } => "it is not a Polyglot book, or is damaged: entry $at is out of order"
+    }
+}
+
+/// Checks that `data` can be searched as a book.
+pub fn Book.parse(move data: std.bytes.Bytes) -> Book fails { BookError } {
+    if data.len() == 0 { fail .Empty }
+    if data.len() % ENTRY_BYTES != 0 { fail .BadLength { bytes: data.len() } }
+    let book = Book { data: move data }
+    let last: u64 = 0
+    for i in 0..book.len() {
+        let key = book.key(i)
+        if key < last { fail .Unsorted { at: i } }
+        last = key
+    }
+    book
+}
+
+/// Reads the book in `path`, or says why it cannot be used.
+pub fn load(path: str) -> Result<Book, str> needs { std.sys.Fs } {
+    let data = std.bytes.Bytes.new()
+    try {
+        let about = std.sys.Fs.stat(path)?
+        if about.kind == std.sys.FileKind.Dir { return .Err("it is a folder") }
+        // A device such as /dev/zero says it is empty and then never ends.
+        if about.kind != std.sys.FileKind.File { return .Err("it is not a regular file") }
+        if about.len > MAX_BYTES { return .Err("it is larger than 1 GB") }
+        std.sys.Fs.read_into(path, mut data)?
+    } catch {
+        std.sys.IoError { kind, .. } => { return .Err("it cannot be read ($kind)") }
+    }
+    match try Book.parse(move data) {
+        .Ok(book) => .Ok(book)
+        .Err(e) => .Err(e.to_text())
+    }
+}
+
+/// How many entries there are: one per move, not per position.
+pub fn Book.len(k: Book) -> u64 { k.data.len() / ENTRY_BYTES }
+
+priv fn Book.key(k: Book, i: u64) -> u64 { std.bytes.load_u64_be(k.data.view_of(), i * ENTRY_BYTES) }
+
+/// The first entry whose key is at least `key`, or `len` if there is none.
+priv fn first_at_least(k: Book, key: u64) -> u64 {
+    let low: u64 = 0
+    let high = k.len()
+    while low < high {
+        let middle = low + (high - low) / 2
+        if k.key(middle) < key { low = middle + 1 } else { high = middle }
+    }
+    low
+}
+
+@derive(Copy)
+priv struct Choice {
+    played: Move
+    weight: u64
+}
+
+/// A move for this position, or `None` if the book has none. `random` chooses: over all its
+/// values, each move comes up in proportion to its weight. Moves that are not legal here are
+/// passed over, since a damaged book, or another position with the same key, may have some.
+pub fn Book.pick(k: Book, b: board.Board, random: u64) -> Option<Move> {
+    let key = hash(b)
+    let moves = MoveList.new()
+    movegen.legal(b, mut moves)
+    let choices: Vec<Choice> = []
+    let total: u64 = 0
+    let i = first_at_least(k, key)
+    while i < k.len() && k.key(i) == key {
+        let raw = std.bytes.load_u16_be(k.data.view_of(), i * ENTRY_BYTES + 8)
+        let weight = std.bytes.load_u16_be(k.data.view_of(), i * ENTRY_BYTES + 10).to_u64()
+        i += 1
+        if weight == 0 { continue }
+        if find_move(moves, raw) is .Some(m) {
+            choices.push(Choice { played: m, weight })
+            total += weight
+        }
+    }
+    let left = std.u64.mul_hi(random, total)
+    for c in choices {
+        if left < c.weight { return .Some(c.played) }
+        left -= c.weight
+    }
+    .None
+}
+
+/// The legal move that a book writes as `raw`.
+priv fn find_move(moves: MoveList, raw: u16) -> Option<Move> {
+    for i in 0..moves.len() {
+        let m = moves.at(i)
+        // Castling goes from the king to its own rook. Some books have the king's target instead.
+        if raw == raw_move(m, m.to()) || m.is_castle() && raw == raw_move(m, rook_corner(m)) { return .Some(m) }
+    }
+    .None
+}
+
+/// `to` in bits 0 to 5, `from` in bits 6 to 11, and the promotion piece from 1 (knight) to
+/// 4 (queen) above them.
+priv fn raw_move(m: Move, to: Square) -> u16 {
+    let promotion = if m.is_promotion() { m.promotion_kind().index() } else { 0 }
+    (to.index() | m.from().index() << 6 | promotion << 12).to_u16()
+}
+
+/// Where the rook of a castling move starts.
+priv fn rook_corner(m: Move) -> Square {
+    Square.new(if m.flags() == FLAG_KING_CASTLE { 7 } else { 0 }, m.to().rank())
+}
