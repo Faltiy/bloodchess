@@ -102,6 +102,10 @@ pub struct TuneParams {
     /// move gets at most so many fifths of the clock.
     pub time_to_go_soft: i32 = 2
     pub time_to_go_most: i32 = 4
+    /// The soft limit changes with how much of the work went into the best move: `time_share_base` percent
+    /// of it if none, and `time_share_scale` less if all.
+    pub time_share_base: i32 = 180
+    pub time_share_scale: i32 = 120
 
     pub eval: EvalParams = EvalParams {}
 }
@@ -189,6 +193,8 @@ pub fn knobs() -> Vec<Knob> {
         Knob { name: "TimeMoves", min: 10, max: 60, step: 3, get: { p => p.time_moves }, with: { p, v => TuneParams { time_moves: v, ..p } } }
         Knob { name: "TimeSoft", min: 30, max: 200, step: 10, get: { p => p.time_soft }, with: { p, v => TuneParams { time_soft: v, ..p } } }
         Knob { name: "TimeHard", min: 100, max: 800, step: 30, get: { p => p.time_hard }, with: { p, v => TuneParams { time_hard: v, ..p } } }
+        Knob { name: "TimeShareBase", min: 100, max: 300, step: 15, get: { p => p.time_share_base }, with: { p, v => TuneParams { time_share_base: v, ..p } } }
+        Knob { name: "TimeShareScale", min: 0, max: 250, step: 15, get: { p => p.time_share_scale }, with: { p, v => TuneParams { time_share_scale: v, ..p } } }
     ]
 }
 
