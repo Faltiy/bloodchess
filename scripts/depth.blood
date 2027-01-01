@@ -1,0 +1,223 @@
+// Copyright (C) 2026 Faltiy
+// SPDX-License-Identifier: GPL-3.0-only
+
+// Measures how deep engine builds search with a fixed number of positions per move.
+//
+//     blood run --release scripts/depth.blood -- NEW.exe OLD.exe
+//     blood run --release scripts/depth.blood -- NEW.exe --nodes 20000 --positions 400 --seed 2
+//
+// Every build searches the same two sets of positions, always with an empty hash table:
+//
+//   random   8 to 40 random legal moves from the starting position, as in BC-144
+//   played   8 random moves, then 0 to 80 moves by the first build, as in training games
+//
+// The depth is the last one finished within the limit. Deeper is not always stronger: pruning that
+// misses good moves is deep too, so a change also has to win games (`scripts/match.py`). The
+// results do not depend on the speed of the machine. Exits with 1 if a build misses the goal on the
+// random positions: median depth 7, and depth 1 finished everywhere.
+// Self-contained, because a script cannot use the package.
+namespace depth
+
+priv const GOAL: u64 = 7
+priv const MAX_DEPTH: u64 = 127
+/// Long enough for any answer on a busy machine.
+priv const PATIENCE_NS: u64 = 60_000_000_000
+
+/// A running engine and the output not looked at yet.
+priv struct Engine {
+    child: std.sys.IoChild
+    unread: std.bytes.Bytes
+}
+
+priv fn start(path: str) -> Engine needs { std.sys.Process } fails { std.sys.IoError } {
+    let options = std.sys.SpawnOptions { stdin: .Pipe, stdout: .Capture, stderr: .Inherit, own_group: false, reset_sigpipe: false, detached: false }
+    Engine { child: std.sys.spawn_io(std.sys.command(path), options)?, unread: std.bytes.Bytes.new() }
+}
+
+/// Sends `text` and returns everything up to and including the first line that starts with `last`.
+priv fn ask(mut e: Engine, text: str, last: str) -> Vec<str> fails { std.sys.IoError, std.Malformed } {
+    e.child.write_all(std.bytes.of_str(text))?
+    let lines: Vec<str> = []
+    loop {
+        // The engine is silent after `last`, so whole lines are all there is to take.
+        let got = e.unread.to_str()?
+        if got.ends_with("\n") {
+            for line in got.lines() { lines.push(line.trim().clone()) }
+            e.unread.clear()
+            if lines.len() > 0 && lines[lines.len() - 1].starts_with(last) { return lines }
+        }
+        if e.child.read_stdout_within(mut e.unread, PATIENCE_NS)? == 0 {
+            fail std.sys.io(std.sys.IoKind.UnexpectedEof, "engine")
+        }
+    }
+}
+
+priv fn position(moves: [str]) -> str {
+    let out = "position startpos"
+    if moves.len() > 0 { out.push(" moves") }
+    for m in moves { out.push(" $m") }
+    out.push("\n")
+    out
+}
+
+priv fn legal_moves(mut e: Engine, moves: [str]) -> Vec<str> fails { std.sys.IoError, std.Malformed } {
+    let found: Vec<str> = []
+    for line in ask(mut e, "${position(moves)}perft 1\n", "Time")? {
+        if line.ends_with(": 1") && !line.starts_with("Nodes") { found.push(line.split(":")[0].clone()) }
+    }
+    found
+}
+
+/// `plies` random legal moves after which the game is not over.
+priv fn random_moves(mut e: Engine, mut rng: std.rand.Rng, plies: u64) -> Vec<str> fails { std.sys.IoError, std.Malformed } {
+    let moves: Vec<str> = []
+    while true {
+        let legal = legal_moves(mut e, moves)?
+        if legal.is_empty() {
+            moves.clear()
+            continue
+        }
+        if moves.len() == plies { break }
+        moves.push(legal[rng.below(legal.len())].clone())
+    }
+    moves
+}
+
+/// Random moves as in an opening, then a game by the engine. Starts again if the game ends first.
+priv fn played_moves(mut e: Engine, mut rng: std.rand.Rng) -> Vec<str> fails { std.sys.IoError, std.Malformed } {
+    loop {
+        let moves = random_moves(mut e, mut rng, 8)?
+        let _ = ask(mut e, "ucinewgame\nisready\n", "readyok")?
+        let left = rng.below(81)
+        let over = false
+        while left > 0 && !over {
+            let answer = ask(mut e, "${position(moves)}go nodes 1000\n", "bestmove")?
+            moves.push(answer[answer.len() - 1].split(" ")[1].clone())
+            over = legal_moves(mut e, moves)?.is_empty()
+            left -= 1
+        }
+        if !over { return moves }
+    }
+}
+
+priv fn depth_of(mut e: Engine, moves: [str], nodes: u64) -> u64 fails { std.sys.IoError, std.Malformed } {
+    let _ = ask(mut e, "ucinewgame\nisready\n", "readyok")?
+    let depth: u64 = 0
+    for line in ask(mut e, "${position(moves)}go nodes $nodes\n", "bestmove")? {
+        // A bound only says that the depth has to be searched again.
+        if !line.starts_with("info depth ") || line.contains("bound") { continue }
+        depth = (try std.num.parse_u64(line.split(" ")[2])).ok() ?? depth
+    }
+    depth
+}
+
+/// Prints one line about `counts`, where entry `d` is how many positions ended at depth `d`.
+/// Returns whether they meet the goal.
+priv fn summarize(name: str, counts: [u64], total: u64) -> bool needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let sum: u64 = 0
+    let below: u64 = 0
+    let lowest = MAX_DEPTH
+    // The two middle positions, which are the same one if the total is odd.
+    let middle: [u64; 2] = [0, 0]
+    let spread = ""
+    for d in 0..counts.len() {
+        if counts[d] == 0 { continue }
+        if d < lowest { lowest = d }
+        sum += d * counts[d]
+        for k in 0..2u64 {
+            let wanted = (total - 1 + k) / 2
+            if wanted >= below && wanted < below + counts[d] { middle[k] = d }
+        }
+        below += counts[d]
+        spread.push(" $d:${counts[d]}")
+    }
+    let twice = middle[0] + middle[1]
+    let half = if twice % 2 == 1 { ".5" } else { "" }
+    let hundredths = sum * 100 / total
+    let cents = if hundredths % 100 < 10 { "0${hundredths % 100}" } else { "${hundredths % 100}" }
+    std.sys.Stdio.write_out(std.bytes.of_str("$name: median ${twice / 2}$half, mean ${hundredths / 100}.$cents, lowest $lowest  ($spread )\n"))?
+    twice >= 2 * GOAL && lowest >= 1
+}
+
+priv struct Settings {
+    paths: Vec<str>
+    nodes: u64
+    positions: u64
+    seed: u64
+}
+
+/// `None` if the arguments make no sense.
+priv fn settings(args: [str]) -> Option<Settings> {
+    let o = Settings { paths: [], nodes: 5000, positions: 180, seed: 1 }
+    let i: u64 = 0
+    while i < args.len() {
+        if !args[i].starts_with("--") {
+            o.paths.push(args[i].clone())
+            i += 1
+            continue
+        }
+        if i + 1 == args.len() { return .None }
+        let n = (try std.num.parse_u64(args[i + 1])).ok() ?? 0
+        if n == 0 { return .None }
+        if args[i] == "--nodes" { o.nodes = n } else if args[i] == "--positions" { o.positions = n } else if args[i] == "--seed" { o.seed = n } else { return .None }
+        i += 2
+    }
+    if o.paths.is_empty() { .None } else { .Some(o) }
+}
+
+/// The two sets of positions, as moves from the start.
+priv fn choose(mut e: Engine, o: Settings, mut sets: [Vec<Vec<str>>; 2]) fails { std.sys.IoError, std.Malformed } {
+    for i in 0..o.positions {
+        let rng = std.rand.seeded(std.rand.splitmix_word(o.seed, 2 * i))
+        let plies = 8 + rng.below(33)
+        sets[0].push(random_moves(mut e, mut rng, plies)?)
+        let other = std.rand.seeded(std.rand.splitmix_word(o.seed, 2 * i + 1))
+        sets[1].push(played_moves(mut e, mut other)?)
+    }
+}
+
+/// Measures one build, which picks the positions if there are none yet. Returns whether it meets
+/// the goal.
+priv fn visit(mut e: Engine, path: str, o: Settings, mut sets: [Vec<Vec<str>>; 2]) -> bool
+needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
+    if sets[0].is_empty() { choose(mut e, o, mut sets)? }
+    let good = true
+    for k in 0..2u64 {
+        let counts: [u64; 128] = [0; 128]
+        for moves in sets[k] { counts[depth_of(mut e, moves, o.nodes)?] += 1 }
+        let met = summarize("$path ${if k == 0 { "random" } else { "played" }}", counts, o.positions)?
+        if k == 0 { good = met }
+    }
+    good
+}
+
+/// Returns whether all builds meet the goal.
+priv fn measure(o: Settings) -> bool needs { std.sys.Process, std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
+    let sets: [Vec<Vec<str>>; 2] = [[], []]
+    let good = true
+    for path in o.paths {
+        let e = start(path)?
+        let met: Option<bool> = try visit(mut e, path, o, mut sets)
+        // Whatever happened, no engine is left running.
+        let Engine { child, .. } = move e
+        std.sys.IoChild.abort(move child)
+        if !(met ?? fail std.sys.io(std.sys.IoKind.UnexpectedEof, path)) { good = false }
+    }
+    good
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        if settings(std.os.args()) is .Some(o) {
+            let good = measure(o) catch {
+                std.sys.IoError { .. } | std.Malformed { .. } => {
+                    std.sys.Stdio.eprintln("depth: an engine could not be started or stopped answering")
+                    return 2
+                }
+            }
+            return if good { 0 } else { 1 }
+        }
+        std.sys.Stdio.eprintln("usage: depth.blood ENGINE... [--nodes N] [--positions N] [--seed N]")
+        2
+    }
+}

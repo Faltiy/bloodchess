@@ -29,6 +29,8 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0  # the commit check needs the history
       - name: Install Blood
         run: |
           archive="$RUNNER_TEMP/blood.tar.gz"
@@ -41,6 +43,35 @@ jobs:
       - run: blood --version && clang --version
       - name: Blood only, license headers
         run: git ls-files | blood run scripts/check_repo.blood
+      - name: Test the commit check
+        run: |
+          # Makes a commit that is on no branch, and checks only that one.
+          check() {
+            id=$(GIT_AUTHOR_NAME="$1" GIT_AUTHOR_EMAIL="$2" GIT_COMMITTER_NAME="$3" GIT_COMMITTER_EMAIL="$4" \
+              git commit-tree 'HEAD^{tree}' -p HEAD -m 'Credit Claude Code in the README' -m "$5")
+            code=0
+            git log --no-notes --format=fuller -1 "$id" | blood run scripts/check_commits.blood || code=$?
+          }
+          person=(Ada ada@example.com)
+          claude=(Claude noreply@anthropic.com)
+          check "${person[@]}" "${person[@]}" 'Co-authored-by: Bob <bob@example.com>'
+          test $code = 0
+          check "${person[@]}" "${person[@]}" 'Author: Claude'  # only text, not the author
+          test $code = 0
+          check "${person[@]}" "${person[@]}" 'Co-Authored-By: Claude <noreply@anthropic.com>'
+          test $code = 1
+          check "${person[@]}" "${person[@]}" 'co-authored-by: AI <noreply@anthropic.com>'
+          test $code = 1
+          check "${claude[@]}" "${person[@]}" 'Fix a bug'
+          test $code = 1
+          check "${person[@]}" "${claude[@]}" 'Fix a bug'
+          test $code = 1
+      - name: No commits credited to Claude
+        if: github.event_name == 'pull_request'
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+        run: git log --no-notes --format=fuller "$BASE..$HEAD" | blood run scripts/check_commits.blood
       - run: blood check
       - run: blood lint
       - name: blood test
@@ -62,5 +93,14 @@ jobs:
         run: python3 scripts/shutdown_test.py ./bloodchess
       - name: UCI fuzz test
         run: python3 scripts/uci_fuzz.py ./bloodchess --scenarios 300 --timeout 5
+      - name: Match of a net against the classical evaluation
+        run: |
+          python3 -c "import sys; sys.path.insert(0, 'scripts'); import net_check; open('made-up.bin', 'wb').write(net_check.made_up_net())"
+          ./bloodchess pack-net made-up.bin made-up.net
+          match() { code=0; python3 scripts/match.py ./bloodchess --nodes 200 --games 4 --concurrency 2 "$@" || code=$?; }
+          match --new-net made-up.net --tc 0.5+0.01
+          test $code = 2  # four games decide nothing
+          match --new-net made-up.bin
+          test $code = 3  # not a net file, so there must be no match
       - name: PGN analysis test
         run: python3 scripts/analyze_pgn_test.py ./bloodchess

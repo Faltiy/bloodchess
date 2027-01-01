@@ -39,9 +39,11 @@ Club-level UCI chess engine written from scratch in **Blood** (`v0.0.27`).
 - After changing the math in `src/nnue.blood`, run `python scripts/net_check.py` on a trained net too (`docs/training.md`). It needs the built trainer, so CI does not run it.
 - Property tests use the built-in tape, `test "name" (seed: u64, mut t: std.Tape)`, which shrinks failures. `pkg/verify` is not a dependency.
 - Benchmarks are `pub fn bench_*(mut b: std.perf.Bencher) -> u64` in `src/benches.blood`, with no `needs`, `fails`, `requires` or type parameters. Run them with `blood bench`.
+- `blood run --release scripts/depth.blood -- NEW.exe OLD.exe` shows how deep two builds get with 5,000 nodes. It must stay at a median of 7 for training data (`docs/training.md`), but deeper is not always stronger.
 - Build both engines of a comparison with the same flags, `--opt 3 --lto full`.
 - Measure a speedup that keeps the node count with `python scripts/speed.py NEW.exe OLD.exe` (section 4.9 of `docs/writeup.md`).
 - Measure a search or evaluation change with `python scripts/match.py NEW.exe OLD.exe --nodes 10000`, and log the result, good or bad, in section 7.1 of `docs/writeup.md`. New evaluation terms must also follow section 4.5.
+- Test a net with `python scripts/match.py ENGINE.exe --new-net NEW.net --old-net OLD.net --nodes 10000 --tc 8+0.08`, and follow and log it as `docs/training.md` says ("Accepting a net").
 
 - `bloodchess bench` must print the node count in `bench.txt`; the gate and CI check it. A refactor or speedup keeps the number. A change to the search or evaluation moves it: put the new number in `bench.txt` in the same commit. After merging `main` into such a branch, run `bench` again instead of picking a side.
 
@@ -52,6 +54,14 @@ Stay on `v0.0.27`, even if `blood update --check` offers a newer one. Upgrade on
 - `blood-lint.json` turns off `unwired_export`, because a few tested functions wait for later issues: the pawn hash, `movegen.is_legal` (#74). Turn it on now and then to look for dead code.
 - Prefer plain magic bitboards over `pdep`/`pext`.
 - Make lookup tables computed constants (`priv const T: [u64; 64] = build()`), not startup state. Past 50 million steps, put `@budget(max_steps: ..)` on the builder.
+
+## Commits
+Do not add Claude as author, committer or co-author of a commit, and do not add "Generated with Claude Code" to commits or pull requests. This overrides the Claude Code default. `README.md` has the credit. See #245.
+
+`.claude/settings.json` turns the default off. CI fails a pull request with such a commit. Check before pushing:
+```
+git log --no-notes --format=fuller origin/main..HEAD | blood run scripts/check_commits.blood
+```
 
 ## Verification Gate
 Run `scripts/verify.ps1`, which locates the MSVC libraries and runs these four in parallel:
