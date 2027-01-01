@@ -87,6 +87,10 @@ jobs:
           got=$(./bloodchess bench | sed -n 's/^Nodes searched *: //p')
           echo "bench: $got nodes, bench.txt says $(cat bench.txt)"
           test "$got" = "$(cat bench.txt)"
+      - name: Release build
+        run: |
+          blood run scripts/build_release.blood
+          cd target/release && sha256sum -c SHA256SUMS.txt
       - name: Search statistics
         run: |
           if ./bloodchess bench | grep 'Search statistics'; then exit 1; fi  # only for the special build

@@ -36,6 +36,27 @@ Planned, among others:
 
 See the [open issues](https://github.com/Faltiy/bloodchess/issues) for the rest.
 
+## Play in a Chess Program
+
+`bloodchess` has no board of its own. Build it ([Release Build](#release-build)), then add it to a UCI program by its full path, `target/release/bloodchess-...`:
+
+- **[CuteChess](https://github.com/cutechess/cutechess)** (window): **Tools > Settings > Engines > Add**, choose the file under **Command**, set **Protocol** to `uci` and press **OK**. Then **Game > New**.
+- **CuteChess** (command line), two games against itself:
+
+  ```
+  cutechess-cli -engine name=a cmd=ENGINE -engine name=b cmd=ENGINE -each proto=uci tc=1+0.05 option.Hash=16 -games 2 -pgnout games.pgn
+  ```
+
+- **[FastChess](https://github.com/Disservin/fastchess)** (command line), the same:
+
+  ```
+  fastchess -engine name=a cmd=ENGINE -engine name=b cmd=ENGINE -each tc=1+0.05 option.Hash=16 -rounds 1 -repeat -pgnout file=games.pgn
+  ```
+
+- **[Arena](http://www.playwitharena.de)** (window): **Engines > Install New Engine**, choose the file, and `UCI` as its type.
+
+Tried on Windows with this build: both command lines, with CuteChess 1.5.1 and FastChess 1.8.3-alpha. **Not tried:** the steps for the two windows. Those for CuteChess follow the labels in its source, those for Arena are from memory.
+
 ## Opening Book
 
 The engine can play from a Polyglot opening book (`.bin`). None is included. Set the `BookFile` option in your chess program to the path of one, or send:
@@ -76,6 +97,18 @@ For the fastest engine, which takes about three times as long to build and needs
 ```powershell
 blood run scripts/build_fast.blood -- bloodchess.exe "C:\Program Files\LLVM\bin\llvm-profdata.exe"
 ```
+
+### Release Build
+
+Needs Git, Clang and Blood `v0.0.27`: unpack its archive from the [release page](https://github.com/anomalyco/blood/releases/tag/v0.0.27) and put the folder with the `blood` program on the `PATH`. Windows also needs the tools listed above. Then, in a terminal:
+
+```
+git clone https://github.com/Faltiy/bloodchess
+cd bloodchess
+blood run scripts/build_release.blood
+```
+
+This builds the engine, checks it (`uci`, `perft 6` and `bench`) and fills `target/release` with the program, its SHA-256 and the license files to share with it. The program needs a processor with AVX2, if it is an x86-64 one. It publishes nothing.
 
 If linking fails with `could not open 'msvcrt.lib'`, see [Windows setup notes](docs/writeup.md#51-windows-setup-notes).
 
