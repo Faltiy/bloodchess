@@ -301,6 +301,41 @@ It needs an idle machine and prints two numbers:
 
 Run it after each large change and log both in section 7.2. The lost games are saved as `position` commands that any UCI engine can load.
 
+### 4.12 Memory Layout, Prefetching and SIMD
+
+Sizes and alignments in bytes, from `std.mem.size_of` and `align_of` on x86-64 Linux. `src/layout_tests.blood` checks them.
+
+| Struct | Size | Align | Notes |
+| --- | ---: | ---: | --- |
+| `Board` | 32,992 | 8 | 32,768 of it is the undo history: 1,024 entries |
+| `UndoInfo` | 32 | 8 | What other engines call `StateInfo`; two per 64-byte line |
+| `Move` | 2 | 2 | |
+| `MoveList` | 520 | 8 | 256 moves and a length |
+| `MoveScores` | 1,024 | 4 | 256 scores |
+| `stack.Frame` | 24 | 8 | One ply |
+| `stack.SearchStack` | 3,264 | 8 | 136 frames, inside `Searcher` |
+| `tt.Entry` | 16 | 8 | No `TTCluster`: a position has one slot, and four slots fill a line |
+| `tt.Table` | 32 | 8 | The entries are on the heap |
+| `ordering.Ordering` | 72 | 8 | Heap tables: counters 1,536, history 32,768, captures 18,432 |
+| `search.Searcher` | 3,752 | 8 | One per search |
+
+- **Padding:** Blood orders fields itself, so sorting them by hand saves nothing: `{ u8, u64, u8 }` takes 16 bytes, not the 24 of C.
+- **Alignment:** `@align(64)` works, also for the elements of a `Vec`. We do not use it.
+- **Stack frames** of the release build (`blood profile main --static --release`): `negamax` 344 and 360 bytes (it is compiled twice), `quiesce` 184 and 216, `make_move` 88, `unmake_move` 56, `movegen.legal` 104. None is a danger at 128 plies. The largest, `dataset.command` with 166,984, is not part of the search.
+- **Prefetching:** Blood 0.0.27 has no documented way. The guides and `std` do not mention it, and an app may not declare an `@intrinsic`. Declaring LLVM's `llvm.prefetch.p0` as an `extern service` does compile to one `prefetcht0`. But that is undocumented, needs `@repr(C)` on the entry, and puts the service in the `needs` of every caller up to `main`.
+- **SIMD:** `std.simd` has what a net needs in 256 bits: `i16x16` with `madd`, `u8x32` with `usdot`, `compress`, `select` and `bitmask`. The default target, `x86-64-v3`, turns them into AVX2. Older processors need a build with `BLOOD_CPU=generic`.
+
+Three changes were tried against the same engine (commit `5c60359`), all with the same `bench`. Speed by CPU cost from `scripts/speed.py`, 41 pairs at depth 11, on a busy Ryzen 5 3500 under WSL:
+
+| Change | Speed | 95% |
+| --- | ---: | --- |
+| None: a copy of the same engine | 0.989x | 0.957 to 1.022 |
+| Prefetch the entry at the end of `Searcher.make` | 1.003x | 0.961 to 1.024 |
+| `@align(64)` on `Board`, `MoveList` and `MoveScores` | 1.019x | 0.971 to 1.068 |
+| 16-bit scores in `UndoInfo` | 1.000x | 0.975 to 1.015 |
+
+None shows a gain beyond the noise, so the layout stays as it is. An effect of 1 or 2% could hide in these ranges. `bench` uses a 16 MB table; a prefetch may matter more with a larger one, which was not tried.
+
 ---
 
 ## 5. Development Environment & Toolchain
