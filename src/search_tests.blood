@@ -1029,3 +1029,31 @@ test "razoring looks for quiet checks first" {
         }
     }
 }
+
+test "a move that gives check is known, captures, castling and promotions included" {
+    for fen in [
+        STARTPOS, KIWIPETE, "n1n5/PPPk4/8/8/8/8/4Kppp/5N1N b - - 0 1", "5k2/8/8/8/8/8/8/4K2R w K - 0 1",
+        "8/2p5/3p4/KP5r/1R3p1k/8/4P1P1/8 w - - 0 1", "4k3/8/8/2KPp2r/8/8/8/4R3 w - e6 0 1",
+    ] {
+        let b = board.Board.from_fen(fen)?
+        let list = MoveList.new()
+        movegen.legal(b, mut list)
+        for i in 0..list.len() {
+            let found = gives_check(mut b, list.at(i))
+            assert b.to_fen() == fen
+            b.make_move(list.at(i))
+            std.test.assert_eq("$fen ${list.at(i).to_uci()}", found, b.in_check(b.side))
+            b.unmake_move(list.at(i))
+        }
+    }
+}
+
+test "a deeper search lets a move lose more, and a capture more than a quiet move" {
+    let b = board.Board.from_fen(KIWIPETE)?
+    let quiet = movegen.parse_uci(b, "a2a3")?
+    let capture = movegen.parse_uci(b, "e5g6")?
+    for depth in 1u64..=MAX_SKIP_DEPTH {
+        assert 0 < max_loss(depth, quiet) && max_loss(depth, quiet) < max_loss(depth, capture)
+        assert max_loss(depth, quiet) < max_loss(depth + 1, quiet)
+    }
+}
