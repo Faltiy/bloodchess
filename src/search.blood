@@ -730,7 +730,7 @@ needs { std.sys.Clock, Control } {
         if at_root && !s.allows(m) { continue }
         // Near the leaves, a move that gives material away has no time to show what it is for.
         // Checks stay, for the same reason as above.
-        if may_drop && loses_too_much(s.params, mut b, m, depth, best) {
+        if may_drop && loses_too_much(s.params, b, m, depth, best) {
             if stats.ENABLED { s.stats.losing_moves += 1 }
             continue
         }
@@ -869,19 +869,10 @@ priv fn has_quiet_check(mut s: Searcher, b: board.Board, ply: u64) -> bool {
     false
 }
 
-priv fn gives_check(mut b: board.Board, m: Move) -> bool {
-    // Cheaper than playing the move, but only for quiet ones.
-    if m.is_quiet() { return checks.Checks.of(b).given_by(b, m) }
-    b.make_move(m)
-    let found = b.in_check(b.side)
-    b.unmake_move(m)
-    found
-}
-
 /// Whether `m` gives away more than `depth` can make up for. Never so for a check, or while `best`
 /// still says that the side to move is mated.
-priv fn loses_too_much(p: params.TuneParams, mut b: board.Board, m: Move, depth: u64, best: i32) -> bool {
-    best > -score.PROVEN_BOUND && !see.at_least(b, m, -max_loss(p, depth, m)) && !gives_check(mut b, m)
+priv fn loses_too_much(p: params.TuneParams, b: board.Board, m: Move, depth: u64, best: i32) -> bool {
+    best > -score.PROVEN_BOUND && !see.at_least(b, m, -max_loss(p, depth, m)) && !checks.Checks.of(b).given_by(b, m)
 }
 
 /// The centipawns that a move may lose without being skipped.
