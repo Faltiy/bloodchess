@@ -179,7 +179,7 @@ Speed for one middlegame position at width 128, from `blood bench` on the dev PC
 ```
 
 - **Stopping and continuing:** stop it at any time. The same command goes on after the last complete game, and the finished file is the same as from a run without a break. `--games` counts the whole file.
-- **Several processes:** use the script below. All seeds and numbers of games must be written down for the manifest (#101).
+- **Several processes:** use the script below. Each file gets its own manifest, with its seed and number of games.
 - **A rebuilt engine** with a different search or evaluation cannot continue an old file, and says so. Start a new one. The same goes for another net.
 - **Openings:** 8 to 12 random moves. An opening is dropped if the first search scores it beyond 300 centipawns.
 - **End of a game:** by the rules, or early when the result is clear. That means a score of at least 1,500 for the same side 6 moves in a row, or, from move 40, scores within 10 of zero 12 moves in a row. Moves of both sides count.
@@ -187,13 +187,35 @@ Speed for one middlegame position at width 128, from `blood bench` on the dev PC
 
 `--nodes` changes the 5,000 nodes per move.
 
+### The manifest
+
+`datagen` writes `games.vf.manifest.json` next to the games (#101). Keep the two files together. It has:
+
+- **The engine:** name, version and the commit it was built from. The engine cannot know its commit, so give it: `--commit (git rev-parse HEAD)`, or `-Commit` for the script. Build from a clean checkout of that commit first. Without it the manifest says `null`, and such data must not train a net that we publish. A later run of the same file keeps the commit.
+- **The settings:** seed, number of games, nodes per move, hash size, the rules for openings and for ending games early, and the evaluation, with the SHA-256 of the net if one played.
+- **The filter:** the kinds of position that the trainer must leave out. The file itself holds all positions.
+- **The result:** the SHA-256 of the file. `complete` is `false`, and the number of games and the SHA-256 are `null`, until the run has played all its games.
+
+### Where data and weights may come from
+
+- **Games:** only from `datagen`, so every score is from this engine's own search. No outside games, scores, opening books, tablebase scores or weights.
+- **Weights:** a net starts from random weights, or from one of our own nets. Nothing is copied or distilled from another engine's net.
+- **Records:** keep with every net the manifests of its data, the `check-data` reports, the trainer's commit, its settings and the SHA-256 of the net.
+
+**The bootstrap loop** (optional after the first net):
+
+1. The classical evaluation, which starts from the PeSTO tables (`THIRD_PARTY_NOTICES.md`), plays data set 1.
+2. Data set 1 trains net 1. It must pass "Accepting a net".
+3. Net 1 plays data set 2, with `--net`. The manifests name its SHA-256, so the chain can be followed back to step 1.
+4. Data set 2 trains net 2. It must beat net 1 in the same test. If it does not, keep net 1 and stop.
+
 ### Playing with a net
 
 ```powershell
 .\bloodchess.exe datagen games.vf --seed 1 --games 10000 --net net1.net
 ```
 
-The file comes from `pack-net`, as for `EvalFile`. The first line of the output gives its SHA-256 for the manifest (#101), or says that the classical evaluation plays. If the net is missing or damaged, `datagen` says why, plays no games and exits with 2. It never uses the classical evaluation instead.
+The file comes from `pack-net`, as for `EvalFile`. The first line of the output gives its SHA-256, which the manifest also has, or says that the classical evaluation plays. If the net is missing or damaged, `datagen` says why, plays no games and exits with 2. It never uses the classical evaluation instead.
 
 **The numbers below are from a made-up net**, the one of `scripts/net_check.py`. Its weights are random, so it plays badly and its scores mean nothing. They show that the tools work, not what a trained net does. Measure them again with the first real net.
 
@@ -239,7 +261,7 @@ These count all positions, before filtering, over the whole run including its st
 .\bloodchess.exe check-data games.vf
 ```
 
-This prints a report and saves it as `games.vf.report.txt`. Keep that file with the dataset. It includes the SHA-256 for the manifest (#101). The exit code is 0 if the file may be used, 1 if it may not, and 2 if it could not be checked.
+This prints a report and saves it as `games.vf.report.txt`. Keep that file with the dataset. Its SHA-256 must be the one in the manifest. The exit code is 0 if the file may be used, 1 if it may not, and 2 if it could not be checked.
 
 A file is rejected for:
 
@@ -266,7 +288,7 @@ Dev PC: Ryzen 5 5600X (6 cores), RTX 3060 12 GB, 32 GB RAM, about 960 GB free di
 .\bloodchess.exe tune games.vf
 ```
 
-This fits the weights in `src/eval.blood` to the results of training games, known as Texel tuning (BC-112). It only suggests: it writes `games.vf.weights.txt`, with every weight before and after, and changes nothing in the engine. New weights are a functional change and must win a match, see section 4.10 of `docs/writeup.md`. Files from `datagen` can be joined into one, since a file is just games one after another.
+This fits the evaluation weights (`src/params.blood`, and the piece-square tables in `src/eval.blood`) to the results of training games, known as Texel tuning (BC-112). It only suggests: it writes `games.vf.weights.txt`, with every weight before and after, and changes nothing in the engine. New weights are a functional change and must win a match, see section 4.10 of `docs/writeup.md`. Files from `datagen` can be joined into one, since a file is just games one after another.
 
 - **Positions** are those the trainer would keep, see [Checking a dataset](#checking-a-dataset).
 - **Split by game:** a fifth of the games are held back for validation and never fitted. The start position decides, so games from the same opening stay together, in any file and any order.
