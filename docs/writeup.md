@@ -338,6 +338,12 @@ blood run --release scripts/rating.blood -- bloodchess.exe --stockfish stockfish
 It needs an idle machine and prints two numbers:
 
 - **Rating:** from timed games against Stockfish held to its own `UCI_Elo` levels, and against any engine given with `--rated ELO:PATH`. All games are fitted together. Stockfish's developers set the levels on the CCRL scale, but with a clock of 120+1, and a weakened engine does not play like a naturally weaker one. So treat the rating as an estimate, and compare only numbers made with the same options and the same Stockfish.
+- **Engines with a known rating:** Ubuntu packages `fruit`, `toga2` and `glaurung`, which speak UCI and have CCRL ratings. Its `crafty` does not speak UCI. The script turns off their books and gives them one thread, so use ratings for one CPU. CCRL plays with a much longer clock, so this rating is an estimate too:
+
+  ```bash
+  blood run --release scripts/rating.blood -- ./bloodchess --levels 0 --rated 2695:/usr/games/fruit --rated 2846:/usr/games/toga2 --rated 2779:/usr/games/glaurung --stockfish /usr/games/stockfish --seed 211
+  ```
+
 - **Handicap:** the nodes per move with which full-strength Stockfish scores 50% against our fixed 100,000. This is the progress measure: the closer to ours, the better. It does not depend on the machine, and it does not notice speed.
 
 Run it after each large change and log both in section 7.2. The lost games are saved as `position` commands that any UCI engine can load.
@@ -912,6 +918,7 @@ One row per run of `scripts/rating.blood` (section 4.11). Margins are 95%, and d
 | Date | Commit | Opponents | Clock, machine | Rated games | Rating | Stockfish nodes for 50% against our 100,000 | Notes |
 |---|---|---|---|---|---|---|---|
 | 2027-01-01 | `2f27faf` | Stockfish 17.1, `UCI_Elo` 2200, 2400, 2600 and 2800 | 2+0.02, Xeon at 2.30 GHz, cloud machine, 3 games at once | 400 | 2647 ± 79 | 1,448 (1,206 to 1,738), 69 times fewer, 200 games | Seed 1. By level, + = −: 88 / 4 / 8, 77 / 4 / 19, 63 / 10 / 27 and 16 / 13 / 71. Alone they would mean 2582, 2630, 2731 and 2585. No losses on time. No other engines with CCRL ratings were played. |
+| 2027-01-01 | `d782ae4` | Fruit 2.1 (2695), Toga II 3.0 (2846) and Glaurung 2.2 (2779), from Ubuntu 24.04 | 2+0.02, Xeon at 2.10 GHz, otherwise idle cloud machine, 3 games at once | 300 | 2922 ± 108 | 1,883 (1,465 to 2,420), 53 times fewer, 200 games, Stockfish 16 | Seed 211. By opponent, + = −: 75 / 18 / 7, 61 / 15 / 24 and 51 / 11 / 38. Alone they would mean 2983, 2981 and 2824: they disagree, so the margin is wide. No losses on time. The ratings are from CCRL 40/15, one CPU, read through a web search because the site could not be opened: two searches agree on Fruit, only one showed the other two. Not comparable with the row above: other opponents, and another Stockfish for the handicap. |
 
 ### 7.3 Evaluation Error Log
 
