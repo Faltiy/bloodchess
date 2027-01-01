@@ -118,6 +118,7 @@ Commit `7dac46b` of `main`. The project is still changing, and this is not a rel
 | `src/picker.blood` | Hands out moves best first, in stages: hinted move, good captures, killers and countermove, the rest. Quiet moves are generated only if the earlier ones fail | Tested to hand out every legal move exactly once |
 | `src/params.blood` | Every number of the search, move ordering, clock and evaluation terms that can be tuned (section 4.19) | One `Copy` struct, constant in normal builds |
 | `src/spsa.blood` | The `spsa` command: tunes those numbers by playing games (section 4.21) | Pure steps, so the tests need no games |
+| `src/corrections.blood` | Correction history: corrects the static value by what searches found with the same pawns or the same pieces of one color | Entries bounded by construction, like those of `ordering` |
 | `src/stack.blood` | What the search remembers about each ply: move, killers, static value, check, counters | Empty frames on both sides, so looking back from the root needs no test and no bounds check |
 | `src/checks.blood` | Which quiet moves give check, told without making them | Tested against making every move |
 | `src/search.blood` | Iterative deepening, principal variation search with pruning and reductions, quiescence search | `needs { std.sys.Clock, Control }`, so tests can fake time and `stop` |
@@ -441,7 +442,7 @@ bloodchess.exe hidden
 Searches the 18 positions in `src/hidden.blood` and prints the nodes each needs. It takes about a second, the numbers are the same on every run of a build, and it exits with 1 if a position is not solved within its limit. `blood test` checks the same, so the gate and CI do too.
 
 - **What counts as solved:** the shortest mate, for the side that has it. Two positions are judged more loosely. In `8/8/3B4/KN4R1/4k1B1/1P6/8/8 w` a mate in 7 will do instead of 6. In `8/8/p1p5/1p5p/1P5p/8/PPP2K1p/4R1rk w` it is enough to find `e1f1` and not think it loses: it mates in 10, but the search still calls it a draw after 10 million nodes. With any one of razoring, late move and futility pruning, reverse futility pruning or null moves turned off, it finds that mate.
-- **The limits** are ten times the nodes needed on 2026-12-31, rounded, and at least 20,000. A change that only reorders moves shifts the numbers: for two earlier builds (`51f84ca`, `66d9f67`), each was between 0.5 and 1.5 times that day's. Mate distance pruning (#282) came later and left them the same or lower, so the limits were kept.
+- **The limits** are ten times the nodes needed on 2026-12-31, rounded, and at least 20,000. A change that only reorders moves shifts the numbers: for two earlier builds (`51f84ca`, `66d9f67`), each was between 0.5 and 1.5 times that day's. Mate distance pruning (#282) came later and left them the same or lower, so the limits were kept. One was raised since: from 29,000 to 50,000 for `7k/6p1/5pK1/5N2/3B4/8/6P1/8 w`, when correction history (BC-083) won its matches. The mate is found at the same depth as before, after about 32,000 nodes instead of 20,000, because corrected values let reverse futility pruning cut more.
 - **The solutions are proven** by trying every move, without the search. A slow test does so up to mate in 4, and checks that the key is the only one and that the zugzwangs are real. The mates in 6 and 10 were proven once with a separate solver, which is too slow for a test. That every move but `e1f1` loses is only what a deep search without forward pruning says.
 - **If one is missed,** first find out which pruning hides it, by turning the methods off one at a time. Raise a limit only if the change wins its match and the mate is still found, and say so in the pull request.
 
@@ -471,8 +472,8 @@ Sizes and alignments in bytes, from `std.mem.size_of` and `align_of` on x86-64 L
 | `stack.SearchStack` | 3,264 | 8 | 136 frames, inside `Searcher` |
 | A slot of `tt.Table` | 16 | 8 | Two `Atomic<u64>` (section 4.29). No `TTCluster`: a position has one slot, and four slots fill a line |
 | `tt.Table` | 32 | 8 | The slots are on the heap |
-| `ordering.Ordering` | 560 | 8 | 484 of it is a copy of `TuneParams`, which only a tuning build reads. Heap tables: counters 1,536, history 131,072, captures 18,432 |
-| `search.Searcher` | 5,184 | 8 | One per search, with two copies of `TuneParams` |
+| `ordering.Ordering` | 584 | 8 | 508 of it is a copy of `TuneParams`, which only a tuning build reads. Heap tables: counters 1,536, history 131,072, captures 18,432 |
+| `search.Searcher` | 5,280 | 8 | One per search, with two copies of `TuneParams`. Correction history is on the heap: 196,608 |
 
 - **Padding:** Blood orders fields itself, so sorting them by hand saves nothing: `{ u8, u64, u8 }` takes 16 bytes, not the 24 of C.
 - **Alignment:** `@align(64)` works, also for the elements of a `Vec`. We do not use it.
@@ -1128,6 +1129,9 @@ One row per tested change, rejected ones included. All matches use `scripts/matc
 | 2027-01-01 | Optimism: the evaluation leans towards the side with the better average score at the root, by at most 30 centipawns and by 15 at an average of 100. The bonus falls with the pieces left, to a quarter without any (BC-160) | The same build without it (`7a46538`) | 10,000 nodes each | 6,392 | 2321 / 1772 / 2299 | +1 ± 7 | Rejected at 10,000 nodes | Seed 193. Both versions, seeds and limits were chosen before the first game. Played with one tuning build and its options. Stopped once after 1,254 games and continued with `--save`, as one test. `bench` goes from 189,549 to 183,890, and all 18 hidden mates are still found. The CPU time per node was not measured. Other sizes, longer searches and a net were not tried. The code is in commit `f1bc031`. |
 | 2027-01-01 | The same, but the bonus does not depend on the pieces left (BC-160) | The same build without it (`7a46538`) | 10,000 nodes each | 1,218 | 416 / 333 / 469 | -15 ± 16 | Rejected at 10,000 nodes | Seed 1930. Such a bonus only changes how lines compare with draws and other scores that do not come from the evaluation. |
 | 2027-01-01 | More time for a move if little of the work so far went into the best one, and less if most of it did (BC-086) | The same build without it (`098cd70`) | 3+0.03 | 1,560 | 480 / 674 / 406 | +16 ± 12 | Accepted | Seed 86. The numbers, 180% of the plan less 120% times the share, were set before the first game, so that the average time stays the same: in test games it was 1.34 times the plan against 1.40 without. No game was lost on time. Cloud machine, Xeon at 2.10 GHz, 3 games at once for the first 30 and then 4, with other work on the fourth core during those 30 and short status checks later. CPU time per node did not measurably change (0.993x as fast, 0.977 to 1.014). Not tested with a longer clock. Played before merging Blood 0.0.28, BC-098 and BC-164. |
+| 2027-01-01 | Correction history, rewritten: the static value corrected by what earlier searches found with the same pawns and with the same pieces of each side, at most 128 centipawns (BC-083, retest for BC-172) | The same build without it (`fbc80cb`) | 100,000 nodes, 105,000 for the old build | 296 | 117 / 120 / 59 | +69 ± 30 | Accepted | Seed 83261, chosen before the first game. The match ended early, which overstates a gain, so the true one is probably smaller. 1.05 times the CPU time per node (1.01 to 1.10). `bench` goes from 210,088 to 205,233. An earlier version was rejected at 10,000 nodes (-15 ± 16), but both the code and the build it was played against have changed since, so this does not show that the longer search alone made the difference. Played before BC-125 and BC-074 were merged, and not tried with a net. Not on `main`: adding it is a change of its own. The code is on branch `bc-083-correction-history`. |
+| 2027-01-01 | The same, moved to a newer `main` with BC-125 and BC-074, without learning from endgame tables, and with its numbers in `TuneParams` (BC-083) | The same build without it (`7a46538`) | 100,000 nodes, 107,000 for the old build | 276 | 120 / 97 / 59 | +78 ± 32 | Accepted | Seed 83262, chosen before the first game. This match ended early too, so the true gain is probably smaller. 1.07 times the CPU time per node (median of 10 alternating runs from 0.99 to 1.14). `bench` goes from 189,549 to 186,385. One of the 18 mates of section 4.15 takes more nodes: the mate in 2 in `7k/6p1/5pK1/5N2/3B4/8/6P1/8 w` is found at the same depth, after 31,177 nodes instead of 20,886, because corrected values let reverse futility pruning cut more. Without that pruning it takes 108. Not tried with a net. |
+| 2027-01-01 | The same, merged with quiet history by attacked squares (BC-098) (BC-083) | The same build without it (`3246965`) | 40,000 nodes, 42,900 for the old build | 830 | 307 / 267 / 256 | +21 ± 18 | Accepted | Seed 83263, chosen before the first game, with `--elo0 -10 --elo1 0`, a test that nothing is lost. 1.07 times the CPU time per node (median of 10 alternating runs from 1.03 to 1.11). `bench` goes from 180,273 to 182,348. The gain is smaller than in the two matches above. Those had longer searches, were played without BC-098 and ended after fewer than 300 games, and nothing was tested to tell which of these matters. |
 
 #### Gains of the accepted changes
 
@@ -1137,9 +1141,9 @@ Each bar is one match from the table above: a change against the build without i
 %%{init: {"themeVariables": {"xyChart": {"plotColorPalette": "#4477aa"}}}}%%
 xychart-beta horizontal
     title "Elo of each change against the build without it (do not add up)"
-    x-axis ["1 Tapered tables", "2 Side to move", "3 Killers, history", "4 Mobility", "5 Losing captures", "6 Passed pawns", "7 PVS", "8 Isolated pawns", "9 Rook files", "10 Four prunings", "11 Check extensions", "12 Aspiration", "13 King distance", "14 Use of the clock", "15 More depth", "16 SEE, captures", "17 Table in QS", "18 Attacked squares", "19 Time by work"]
+    x-axis ["1 Tapered tables", "2 Side to move", "3 Killers, history", "4 Mobility", "5 Losing captures", "6 Passed pawns", "7 PVS", "8 Isolated pawns", "9 Rook files", "10 Four prunings", "11 Check extensions", "12 Aspiration", "13 King distance", "14 Use of the clock", "15 More depth", "16 SEE, captures", "17 Table in QS", "18 Attacked squares", "19 Time by work", "20 Corrections"]
     y-axis "Elo" 0 --> 320
-    bar [148, 40, 147, 35, 45, 19, 25, 15, 27, 315, 23, 39, 12, 30, 62, 57, 29, 43, 16]
+    bar [148, 40, 147, 35, 45, 19, 25, 15, 27, 315, 23, 39, 12, 30, 62, 57, 29, 43, 16, 21]
 ```
 
 | Bar | Change | Elo | Limit, new / old build |
@@ -1163,6 +1167,7 @@ xychart-beta horizontal
 | 17 | Quiescence search uses the transposition table (BC-125), tested for no loss | +29 ± 21 | 40,000 / 41,600 nodes |
 | 18 | Quiet history by whether the squares are attacked (BC-098); +2 ± 7 at 10,000 nodes | +43 ± 23 | 100,000 / 105,000 nodes |
 | 19 | More time where the best move took little of the work, less where it took most (BC-086) | +16 ± 12 | 3+0.03 |
+| 20 | Correction history (BC-083), tested for no loss; +78 ± 32 at 100,000 nodes, before bar 18 was merged | +21 ± 18 | 40,000 / 42,900 nodes |
 
 - **What it shows:** which changes won clearly, and by roughly how much, each in its own match.
 - **What it does not show:** a rating, or a total. Every match had another opponent and often another limit, and a match that stops early overstates the gain, so the bars do not add up. The same change can also differ by limit: late move reductions alone gained 57 at 10,000 nodes and 101 at 100,000.
