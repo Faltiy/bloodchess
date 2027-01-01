@@ -195,8 +195,11 @@ pub fn Board.compute_pawn_hash(b: Board) -> u64 {
 /// Whether the side to move has a legal en passant capture. Only then does the en passant
 /// square count in the hash. FIDE's repetition rule compares the moves available, so a square
 /// nobody can use, or only a pinned pawn could, must not make two positions differ.
-pub fn Board.ep_capturable(b: Board) -> bool {
-    if b.ep_square.is_none() { return false }
+@inline
+pub fn Board.ep_capturable(b: Board) -> bool { !b.ep_square.is_none() && b.ep_has_taker() }
+
+@inline(never)
+priv fn Board.ep_has_taker(b: Board) -> bool {
     let us = b.side
     // Our pawns that attack the square stand where an enemy pawn on it would attack.
     let from = attacks.pawn(us.flip(), b.ep_square) & b.pieces_of(us, PieceType.Pawn)
