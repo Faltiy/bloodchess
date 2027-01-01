@@ -1,0 +1,108 @@
+// Copyright (C) 2026 Faltiy
+// SPDX-License-Identifier: GPL-3.0-only
+
+// The `multipv` command: compares the two ways to find several best moves, one search of the root per
+// line (`deepen_all`) and one pass for all lines (`deepen_once`). Only for issue #89.
+
+namespace search
+
+/// Scores beyond this count as this much, so that one won position does not decide the average.
+priv const MOST: i32 = 1000
+
+/// Searches with a new table. Returns the nodes, the time and the lines' moves and scores.
+priv fn lines_of(b: board.Board, depth: u64, lines: u64, single_pass: bool) -> (u64, u64, Vec<(Move, i32)>)
+needs { std.sys.Clock } {
+    let c = b.clone()
+    let s = Searcher.new(16)
+    let start = std.sys.Clock.now()
+    let found = provide { Control.Quiet } { s.run(mut c, Limits { depth, lines, single_pass, stop_at_mate: false }) }
+    let time = std.sys.Clock.now() - start
+    (found.nodes, time, s.choices.map({ c => (c.line[0], c.score) }))
+}
+
+priv fn limited(value: i32) -> i32 { std.num.clamp(value, -MOST, MOST) }
+
+/// The score of every legal move from a search of that move alone, `depth` deep.
+priv fn judge_all(b: board.Board, depth: u64) -> Vec<(Move, i32)> needs { std.sys.Clock } {
+    let c = b.clone()
+    let legal = MoveList.new()
+    movegen.legal(c, mut legal)
+    let out: Vec<(Move, i32)> = []
+    let s = Searcher.new(16)
+    for i in 0..legal.len() {
+        s.only = [legal.at(i)]
+        let found = provide { Control.Quiet } { s.run(mut c, Limits { depth, stop_at_mate: false }) }
+        out.push((legal.at(i), limited(found.score)))
+    }
+    out
+}
+
+/// Two rows per position, for 3 and 5 lines: its number, the lines, and the nodes with one line. Then
+/// for each way: nodes, nanoseconds, how many of its moves are among the deep search's best, whether
+/// the first one is the best, the centipawns lost by all its moves together, the sum of the
+/// differences between its scores and the deep ones, and how many lines there are.
+priv fn compare(depth: u64, deep: u64, from: u64, every: u64) needs { std.sys.Stdio, std.sys.Clock } fails { board.FenError } {
+    let at = from
+    let quiet = scale_positions.POSITIONS.len
+    while at < quiet + bench.POSITIONS.len {
+        // The quiet ones alone, or with `from` at their end, those of `bench`.
+        if from < quiet && at >= quiet { break }
+        let b = board.Board.from_fen(if at < quiet { scale_positions.POSITIONS[at] } else { bench.POSITIONS[at - quiet] })?
+        let judged = if deep > 0 { judge_all(b, deep) } else { [] }
+        let (single, _, _) = lines_of(b, depth, 1, false)
+        let sorted = judged.map({ j => j.1 })
+        for i in 1..sorted.len() {
+            let k = i
+            while k > 0 && sorted[k - 1] < sorted[k] {
+                sorted.swap(k - 1, k)
+                k -= 1
+            }
+        }
+        for lines in [3u64, 5] {
+            let row = "$at $lines $single"
+            // Which way goes first takes turns, for the times.
+            let first = at / every % 2 == 1
+            let one = lines_of(b, depth, lines, first)
+            let two = lines_of(b, depth, lines, !first)
+            for (nodes, time, got) in if first { [two, one] } else { [one, two] } {
+                let hits: u64 = 0
+                let top: u64 = 0
+                let lost: i32 = 0
+                let off: i32 = 0
+                if deep > 0 {
+                    for i in 0..got.len() {
+                        let (m, value) = got[i]
+                        for (j, true_value) in judged {
+                            if j != m { continue }
+                            if true_value >= sorted[got.len() - 1] { hits += 1 }
+                            if i == 0 && true_value == sorted[0] { top = 1 }
+                            lost += sorted[i] - true_value
+                            off += (limited(value) - true_value).abs()
+                        }
+                    }
+                }
+                row.push(" $nodes $time $hits $top $lost $off ${got.len()}")
+            }
+            row.push("\n")
+            let _ = (try std.sys.Stdio.write_out(row)).is_err()
+        }
+        at += every
+    }
+}
+
+/// `multipv DEPTH DEEP FROM EVERY`. With `DEEP` 0, only nodes and times.
+pub fn multipv_command(args: [str]) -> u8 needs { std.sys.Stdio, std.sys.Clock } {
+    let n: Vec<u64> = []
+    for a in args { n.push((try std.num.parse_u64(a)).ok() ?? 0) }
+    if n.len() != 4 || n[0] == 0 || n[3] == 0 {
+        std.sys.Stdio.eprintln("usage: bloodchess multipv DEPTH DEEP FROM EVERY")
+        return 2
+    }
+    match try compare(n[0], n[1], n[2], n[3]) {
+        .Ok(_) => 0
+        .Err(e) => {
+            std.sys.Stdio.eprintln("bad position: $e")
+            1
+        }
+    }
+}

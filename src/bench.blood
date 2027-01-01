@@ -16,7 +16,7 @@ pub const DEFAULT_DEPTH: u64 = 9
 priv const HASH_MB: u64 = 16
 
 /// Changing, adding or reordering these changes the signature too.
-priv const POSITIONS: [str; 24] = [
+pub const POSITIONS: [str; 24] = [
     // Openings and middlegames, quiet and closed.
     "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1"
     "r1bqk1nr/pppp1ppp/2n5/2b1p3/2B1P3/5N2/PPPP1PPP/RNBQK2R w KQkq - 4 4"

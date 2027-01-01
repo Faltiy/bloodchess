@@ -1224,3 +1224,68 @@ test "several lines, stopped anywhere, give a legal move" {
         }
     }
 }
+
+test "one pass for several lines: distinct legal moves, best first, each with its own score" {
+    provide { std.sys.Clock.Fixed, Control.Quiet } {
+        for fen in [KIWIPETE, "8/2p5/3p4/KP5r/1R3p1k/8/4P1P1/8 w - - 0 1"] {
+            let b = board.Board.from_fen(fen)?
+            // Without guesses, the value of a move does not depend on the order of the search, so
+            // both ways must give the same scores.
+            let both: Vec<Vec<i32>> = []
+            for single_pass in [false, true] {
+                let s = Searcher.new(1)
+                s.trust_order = false
+                s.reuse_scores = false
+                let found = s.run(mut b, Limits { depth: 3, lines: 4, stop_at_mate: false, single_pass })
+                assert found.best == s.choices[0].line[0] && found.score == s.choices[0].score
+                both.push(s.choices.map({ c => c.score }))
+                for c in s.choices {
+                    let alone = Searcher.new(1)
+                    alone.trust_order = false
+                    alone.reuse_scores = false
+                    alone.only = [c.line[0]]
+                    assert alone.run(mut b, Limits { depth: 3, stop_at_mate: false }).score == c.score
+                }
+            }
+            assert both[0] == both[1] && b.to_fen() == fen
+        }
+    }
+}
+
+test "one pass for several lines: every line is legal, at any depth and number of lines" {
+    provide { std.sys.Clock.Fixed, Control.Quiet } {
+        for fen in [STARTPOS, KIWIPETE, "8/8/8/3k4/8/8/4R3/4K3 w - - 0 1", "6k1/5ppp/8/8/8/8/5PPP/3R2K1 w - - 0 1", "4k3/8/8/8/8/2N5/1B6/4K3 w - - 95 120"] {
+            for (lines, depth) in [(2u64, 7u64), (3, 6), (5, 6), (300, 4)] {
+                let b = board.Board.from_fen(fen)?
+                let legal = MoveList.new()
+                movegen.legal(b, mut legal)
+                let s = Searcher.new(1)
+                let _ = s.run(mut b, Limits { depth, lines, stop_at_mate: false, single_pass: true })
+                assert s.choices.len() == std.num.min(lines, legal.len()) && b.to_fen() == fen
+                for i in 0..s.choices.len() {
+                    for k in 0..i {
+                        assert s.choices[k].line[0] != s.choices[i].line[0] && s.choices[k].score >= s.choices[i].score
+                    }
+                    let c = board.Board.from_fen(fen)?
+                    for m in s.choices[i].line { c.make_move(movegen.parse_uci(c, m.to_uci())?) }
+                }
+            }
+        }
+    }
+}
+
+test "one pass for several lines, stopped anywhere, gives a legal move" {
+    provide { std.sys.Clock.Fixed, Control.Quiet } {
+        let b = board.Board.from_fen(KIWIPETE)?
+        let s = Searcher.new(1)
+        for lines in [3u64, 300] {
+            let nodes: u64 = 1
+            while nodes < 20_000 {
+                let found = s.run(mut b, Limits { nodes, lines, single_pass: true })
+                assert found.nodes == nodes && s.choices.len() == std.num.min(lines, 48)
+                assert movegen.parse_uci(b, found.best.to_uci())? == found.best && found.best == s.line[0]
+                nodes = nodes * 3 / 2 + 1
+            }
+        }
+    }
+}

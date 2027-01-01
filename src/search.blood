@@ -61,6 +61,8 @@ pub struct Limits {
     pub ponder: bool = false
     /// How many best moves to find, each with its line. More than one slows the search down.
     pub lines: u64 = 1
+    /// Find them all in one pass over the root moves, instead of one pass per line. A prototype.
+    pub single_pass: bool = false
 }
 
 /// Whether a finished depth found a mate that searching on would not change. A mate seen past the
@@ -297,6 +299,8 @@ needs { std.sys.Clock, Control } {
     for depth in 1..=last {
         found.score = if limits.lines < 2 {
             s.deepen(mut b, depth, found.score, checked)
+        } else if limits.single_pass {
+            s.deepen_once(mut b, depth, checked)
         } else {
             s.deepen_all(mut b, depth, checked)
         }
@@ -388,6 +392,104 @@ needs { std.sys.Clock, Control } {
     s.line = done[0].line.clone()
     if !s.stopped { s.choices = done }
     best
+}
+
+/// Finds the best lines in one pass over the root moves. Moves that had a line in the last depth go
+/// first and get exact scores. Then alpha is the score of the last of the best lines so far: a move
+/// only has to show that it is no better, and one that is better gets an exact score and a place.
+/// The result and what happens if stopped are as in `deepen_all`.
+priv fn Searcher.deepen_once(mut s: Searcher, mut b: board.Board, depth: u64, checked: bool) -> i32
+needs { std.sys.Clock, Control } {
+    let done: Vec<Choice> = []
+    let want = s.choices.len()
+    let clock_draws = s.clock_draws
+    s.stack.enter(0, checked)
+    s.enter(0)
+    for i in 0..want {
+        if s.stopped { break }
+        let m = s.choices[i].line[0]
+        let value = s.exact(mut b, m, depth, window_around(s.params, s.choices[i].score, depth), -score.INF)
+        if !s.stopped { s.rank_line(mut done, value, want) }
+    }
+    let hint = s.choices[0].line[0]
+    s.moves[0].clear()
+    let picks = picker.Picker.new(b, hint, s.stack.before(0, 0).killers, s.ordering.counter(b, MOVE_NONE))
+    for i in 0..MAX_MOVES {
+        if s.stopped { break }
+        let m = picks.next(b, s.ordering, mut s.moves[0], mut s.scores[0], i)
+        if m.is_none() { break }
+        if !s.allows(m) || s.choices.any({ c => c.line[0] == m }) { continue }
+        let low = done[want - 1].score
+        s.stack.frames[stack.slot(0)].move_count += 1
+        s.make(mut b, 0, m)
+        let gives_check = b.in_check(b.side)
+        // The same reductions as for the root in `negamax`.
+        let less = if checked || !s.trust_order || !m.is_quiet() || gives_check { 0 } else {
+            let usual = reduction(s.params, depth, i, s.scores[0].at(i), true)
+            let extra = if depth > s.tune().lmr_capture_depth.to_u64() && !hint.is_quiet() { 1 } else { 0 }
+            std.num.min(usual + extra, (depth - 1) / 2)
+        }
+        let value = -negamax(mut s, mut b, depth - 1 - less, 1, -low - 1, -low, Node.Cut, gives_check)
+        if less > 0 && value > low && !s.stopped {
+            value = -negamax(mut s, mut b, depth - 1, 1, -low - 1, -low, Node.Cut, gives_check)
+        }
+        b.unmake_move(m)
+        if s.stopped || value <= low { continue }
+        // Seldom better than the best line by much.
+        let top = window_around(s.params, done[0].score, depth)
+        value = s.exact(mut b, m, depth, Window { low, high: top.high, margin: top.margin }, low)
+        if !s.stopped && value > low { s.rank_line(mut done, value, want) }
+    }
+    if done.is_empty() {
+        s.line = s.choices[0].line.clone()
+        return s.choices[0].score
+    }
+    s.line = done[0].line.clone()
+    let best = done[0].score
+    if !s.stopped {
+        if s.only.is_empty() {
+            let clocked = s.clock_draws != clock_draws
+            if !clocked || b.halfmove_clock >= NEAR_FIFTY {
+                s.table.store(table_key(b), s.line[0], best, depth, tt.Bound.Exact, 0, clocked)
+            } else {
+                s.table.store(table_key(b), s.line[0], score.INF, 0, tt.Bound.Upper, 0)
+            }
+        }
+        s.choices = done
+    }
+    best
+}
+
+/// The exact score of root move `m`, and its line in row 0 of `pv`. At most `floor` only means that
+/// it is no better than that, and leaves no line.
+priv fn Searcher.exact(mut s: Searcher, mut b: board.Board, m: Move, depth: u64, window: Window, floor: i32) -> i32
+needs { std.sys.Clock, Control } {
+    let w = window
+    s.make(mut b, 0, m)
+    let gives_check = b.in_check(b.side)
+    let value: i32 = 0
+    loop {
+        value = -negamax(mut s, mut b, depth - 1, 1, -w.high, -w.low, Node.Pv, gives_check)
+        if s.stopped || value <= floor || !widen(s.params, mut w, value) { break }
+        w.low = std.num.max(w.low, floor)
+    }
+    b.unmake_move(m)
+    if !s.stopped && value > floor { s.extend_line(0, m) }
+    value
+}
+
+/// Puts the line in row 0 of `pv` in its place among the best ones, behind equal ones, and keeps
+/// `want` of them.
+priv fn Searcher.rank_line(s: Searcher, mut done: Vec<Choice>, value: i32, want: u64) {
+    let line: Vec<Move> = []
+    for i in 0..s.stack.before(0, 0).line_len { line.push(s.pv[i]) }
+    if done.len() == want { done.truncate(want - 1) }
+    done.push(Choice { score: value, line })
+    let place = done.len() - 1
+    while place > 0 && done[place - 1].score < value {
+        done.swap(place - 1, place)
+        place -= 1
+    }
 }
 
 /// Reports every line of a finished depth, best first. Returns the time spent, in milliseconds.

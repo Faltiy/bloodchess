@@ -23,6 +23,7 @@ needs { std.sys.Stdio, std.sys.Clock, std.sys.Process, std.sys.Fs, std.tasks.Tas
             "check-data" => { return dataset.command(args.view_of()[1..args.len()]) }
             "datagen" => { return datagen.command(args.view_of()[1..args.len()]) }
             "eval-report" => { return eval_report.command(args.view_of()[1..args.len()]) }
+            "multipv" => { return search.multipv_command(args.view_of()[1..args.len()]) }
             "pack-net" => { return nnue.command(args.view_of()[1..args.len()]) }
             "scale-net" => { return net_scale.command(args.view_of()[1..args.len()]) }
             "tactics" => { return tactics.command(args.view_of()[1..args.len()]) }
