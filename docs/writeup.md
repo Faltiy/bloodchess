@@ -162,7 +162,7 @@ Fruit beat much larger engines with a few well-tuned evaluation terms, so `eval.
 2. **Never touches the heap**, checked by the `@budget(max_heap_allocs: 0)` test in `eval_tests.blood`.
 3. **Is symmetric:** the test that compares positions with their mirror images passes, with a position that uses the term.
 4. **Wins its own match:** `scripts/match.py` accepts it against the build without it. Test one term at a time.
-5. **Has a row in `eval_trace.blood`**, which the `eval` command prints. A test compares that table with `evaluate` and fails when a term is missing.
+5. **Has a row in `eval_trace.blood`**, which the `eval` command prints. A test compares that table with `evaluate` and fails when a term is missing. The same goes for `eval_terms.blood`, which the tuner uses (`docs/training.md`).
 
 Add terms in this order, each measured before the next: tapered piece-square tables, mobility, basic pawn structure, then anything else. Mobility passed only once it was skipped where it cannot matter; counting it everywhere cost more than it gained (section 7.1).
 
