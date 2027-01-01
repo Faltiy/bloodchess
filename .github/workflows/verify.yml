@@ -43,7 +43,7 @@ jobs:
       - run: blood lint
       - name: blood test
         run: blood test ${{ inputs.slow && '--release' || '--skip-tag slow' }}
-      - run: blood build main -o bloodchess
+      - run: blood build main --opt 3 --lto full -o bloodchess
       - name: Smoke test
         run: |
           test -z "$(./bloodchess < /dev/null)"

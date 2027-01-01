@@ -218,7 +218,7 @@ Primary target is **native Windows 10/11 x86-64** (`x86_64-pc-windows-msvc`, exp
   - Visual Studio C++ Build Tools (desktop C++ workload)
   - Windows 10 or 11 SDK
   - CPU: `x86-64-v3` (AVX2) default; set `BLOOD_CPU=generic` or `x86-64` on older CPUs
-- **Release flags:** all of these build and run on Windows with Blood 0.0.27 and LLVM 23: `--opt 3`, `--lto thin`, `--lto full`, `BLOOD_CPU=native`, and PGO. No speed is claimed yet, since there is no engine to measure. For PGO:
+- **Release flags:** build every exe with `--opt 3 --lto full`, as the gate and CI do. This includes the ones for matches and data generation. Never compare two builds with different flags. A build takes about 15 to 20 s instead of a few (see section 7), so leave the flags out when speed does not matter. `BLOOD_CPU=native`, `--lto thin` and PGO also build and run on Windows with Blood 0.0.27 and LLVM 23, but brief trials showed no gain over this (BC-167). PGO has not been tried with a profile from a full LTO build. For PGO:
   1. `blood build main --pgo generate=prof -o pgo.exe`, then run it on a typical workload.
   2. `llvm-profdata merge -o m.profdata prof\*.profraw` (`C:\Program Files\LLVM\bin`).
   3. `blood build main --pgo use=m.profdata -o bloodchess.exe`.
@@ -320,6 +320,7 @@ Record one row per measured change, on an idle machine, with the exact build fla
 | M1 move generator | 2026-12-30 | BC-026 | `blood test --release` (-O3) | Ryzen 5 5600X, 1 thread | 22.9 M | 19.5 M | — | — | Pseudo-legal moves, each played and undone; no bulk counting. Median of 3; other programs were running. |
 | Legal generation | 2026-12-30 | BC-070 | `blood build` | Ryzen 5 5600X, 1 thread | — | — | — | — | Only legal moves are generated, from the checkers and pinned pieces. Against a build of the commit before, alternating runs, best of 9: 1.35x as fast on `startpos` perft(5), 1.30x on Kiwipete perft(4), 1.47x on position 6 perft(4). Other programs were running, so only the ratios mean anything. |
 | Honest `bench` time | 2026-12-31 | BC-166 | `blood build` | Ryzen 5 5600X, 1 thread | — | — | 2.40 M | — | Same engine, new clock: `bench` no longer times the creation of its 24 tables. Best of 12 alternating runs, old against new: 0.68 M and 1.65 M at depth 5, 2.13 M and 2.40 M at depth 9, which is now the default. Other programs were running. Do not compare with numbers from before. |
+| Full link-time optimization | 2026-12-31 | BC-167 | `--opt 3 --lto full` | Ryzen 5 5600X, 1 thread | — | — | 3.14 M | — | Against `blood build` of the same commit, `bench` at depth 9, 20 alternating runs: 1.38x as fast by CPU cycles (median, from 1.19 to 1.58) and 1.45x by wall time (1.18 to 1.86). Best runs: 299 ms against 433 ms. With the CPU full, the cycles said 1.39x. Same node count at depths 5 and 9. Once the computer had warmed up, a build took 14 to 21 s instead of 3 to 5 s. Other programs used about half the CPU, so the gain on an idle PC is still to be measured. |
 
 ### 7.1 Match Log
 
