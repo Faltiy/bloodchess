@@ -547,6 +547,7 @@ One row per tested change, rejected ones included. All matches use `scripts/matc
 | 2026-12-31 | The same, with longer searches (BC-176) | The same build without it (`4f961a2`) | 40,000 nodes each | 100 | 28 / 45 / 27 | +3 ± 7 | Accepted | Seed 2650, with `--elo0 -10 --elo1 0`. All but one pair ended level here too. |
 | 2027-01-01 | Generating moves in stages: the hint, then captures, then the rest (BC-074) | main (`fbc80cb`) | 10,000 nodes each | 1,300 | 421 / 426 / 453 | -9 ± 15 | Undecided | Seed 74, with `--elo0 -10 --elo1 0`, a test that nothing is lost. Stopped for the next match. This one ignores the gain in speed. The order changes a little, because later stages are rated after the earlier moves were searched and ties fall differently. |
 | 2027-01-01 | The same, allowing for speed (BC-074) | main (`3bf2b4f`) | 10,500 nodes, 10,000 for the old build | 984 | 374 / 289 / 321 | +19 ± 18 | Accepted | Seed 742, with `--elo0 -10 --elo1 0`. CPU time for 250 positions from real games with the same number of nodes each: 1.056x as fast (1.038 to 1.075) at 10,000 nodes and 1.068x (1.062 to 1.074) at 40,000. `bench` cannot show this, because the two builds search different trees. It generates 51% fewer quiet moves (513,396 against 1,056,138). A match with 11,000 nodes was stopped after 352 games and is not counted, because that was more than the gain in speed allows. |
+| 2027-01-01 | The same, with longer searches (BC-074) | main (`e7e348a`) | 42,500 nodes, 40,000 for the old build | 1,734 | 559 / 651 / 524 | +7 ± 12 | Accepted | Seed 743, with `--elo0 -10 --elo1 0`. |
 
 ### 7.2 Rating Log
 
@@ -598,3 +599,4 @@ Solved positions with 100,000 nodes each (section 4.13).
 | Date | Commit | `suites/lichess.epd` | WAC | Notes |
 |---|---|---|---|---|
 | 2026-12-31 | `4f961a2` | 264 of 300 | 252 of 300 | The baseline. WAC is `tests/wacnew.epd` of Arasan, with corrected solutions, SHA-256 `9bfb7b42...` |
+| 2027-01-01 | Moves in stages (BC-074) | 261 of 300 | — | main (`e7e348a`) still solves 264. About 30 puzzles changed, in both directions, so the difference is within chance. |
