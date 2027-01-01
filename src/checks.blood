@@ -1,8 +1,8 @@
 // Copyright (C) 2026 Faltiy
 // SPDX-License-Identifier: GPL-3.0-only
 
-// Which quiet moves give check, told without making them. The search uses it to keep quiet
-// checks when it skips the other quiet moves.
+// Which moves give check, told without making them. The search uses it to keep checks when it
+// skips other moves.
 
 namespace checks
 
@@ -29,13 +29,40 @@ pub fn Checks.of(b: board.Board) -> Checks {
     }
 }
 
-/// Whether the quiet move `m` gives check. `b` is the position `Checks.of` was given.
-pub fn Checks.given_by(c: Checks, b: board.Board, m: Move) -> bool requires m.is_quiet() {
-    if bitboard.has(c.from[b.piece_at(m.from()).kind().index()], m.to()) { return true }
+/// Whether `m` gives check. `b` is the position `Checks.of` was given, and `m` is legal there.
+pub fn Checks.given_by(c: Checks, b: board.Board, m: Move) -> bool {
+    let kind = b.piece_at(m.from()).kind()
+    if bitboard.has(c.from[kind.index()], m.to()) { return true }
     if bitboard.has(c.shields, m.from()) && !bitboard.has(attacks.line(c.king, m.from()), m.to()) { return true }
-    if !m.is_castle() { return false }
-    // The rook looks past where both pieces stood, but not past the king's new square.
-    let (rook_from, rook_to) = b.setup.rook_squares(m)
-    let after = b.occupied & ~bitboard.of(m.from()) & ~bitboard.of(rook_from) | bitboard.of(m.to())
-    bitboard.has(attacks.rook(rook_to, after), c.king)
+    if m.is_promotion() { return c.promotion_checks(b, m) }
+    if m.is_castle() {
+        // The rook looks past where both pieces stood, but not past the king's new square.
+        let (rook_from, rook_to) = b.setup.rook_squares(m)
+        let after = b.occupied & ~bitboard.of(m.from()) & ~bitboard.of(rook_from) | bitboard.of(m.to())
+        return bitboard.has(attacks.rook(rook_to, after), c.king)
+    }
+    m.is_en_passant() && c.en_passant_uncovers(b, m)
+}
+
+/// Whether the new piece attacks the king. It may look back past where the pawn stood.
+priv fn Checks.promotion_checks(c: Checks, b: board.Board, m: Move) -> bool {
+    let occupied = b.occupied & ~bitboard.of(m.from())
+    let seen = match m.promotion_kind() {
+        .Knight => attacks.knight(m.to())
+        .Bishop => attacks.bishop(m.to(), occupied)
+        .Rook => attacks.rook(m.to(), occupied)
+        _ => attacks.bishop(m.to(), occupied) | attacks.rook(m.to(), occupied)
+    }
+    bitboard.has(seen, c.king)
+}
+
+/// Two pawns leave their squares at once, and the line to the king may open only without both.
+priv fn Checks.en_passant_uncovers(c: Checks, b: board.Board, m: Move) -> bool {
+    let us = b.side
+    // The pawn it takes is on the rank it comes from and the file it goes to.
+    let taken = Square.from_index(m.from().index() / 8 * 8 + m.to().index() % 8)
+    let occupied = b.occupied & ~bitboard.of(m.from()) & ~bitboard.of(taken) | bitboard.of(m.to())
+    let queens = b.pieces_of(us, PieceType.Queen)
+    attacks.bishop(c.king, occupied) & (b.pieces_of(us, PieceType.Bishop) | queens) != 0
+        || attacks.rook(c.king, occupied) & (b.pieces_of(us, PieceType.Rook) | queens) != 0
 }

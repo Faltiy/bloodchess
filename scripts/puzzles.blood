@@ -1,0 +1,323 @@
+// Copyright (C) 2026 Faltiy
+// SPDX-License-Identifier: GPL-3.0-only
+
+// Chooses puzzles for each tactical theme from the Lichess puzzle database, which is CC0 1.0:
+//
+//     zstd -dc lichess_db_puzzle.csv.zst | blood run --release scripts/puzzles.blood -- --skip suites/lichess.epd > themes.epd
+//
+// The file is at https://database.lichess.org/#puzzles. Each theme takes the first puzzles in the
+// file that pass the limits below and that no other theme has taken. The theme with the fewest
+// puzzles to choose from goes first. So the same file and options always give the same suite.
+//
+// Moves are written with the whole starting square, such as `Ng1f3`, which `src/san.blood` reads.
+// That way the script needs no move generator. It does not check that moves are legal: a test does.
+// Self-contained, because a script cannot use the package.
+namespace puzzles
+
+/// By their Lichess names, in the order of the suite.
+priv const THEMES: [str; 27] = [
+    "fork", "pin", "skewer", "xRayAttack", "discoveredAttack", "discoveredCheck", "doubleCheck",
+    "deflection", "attraction", "interference", "clearance", "capturingDefender", "intermezzo",
+    "hangingPiece", "trappedPiece",
+    "exposedKing", "kingsideAttack", "backRankMate", "smotheredMate", "sacrifice",
+    "advancedPawn", "promotion", "underPromotion", "enPassant",
+    "quietMove", "defensiveMove", "zugzwang",
+]
+priv const COLUMNS: str = "PuzzleId,FEN,Moves,Rating,RatingDeviation,Popularity,NbPlays,Themes,"
+priv const USAGE: str = "usage: puzzles.blood [--each N] [--min-rating N] [--max-rating N] [--deviation N] [--popularity N] [--plays N] [--skip FILE.epd] < puzzles.csv"
+
+priv struct Settings {
+    each: u64 = 50
+    min_rating: u64 = 2000
+    max_rating: u64 = 2600
+    deviation: u64 = 90
+    popularity: u64 = 85
+    plays: u64 = 300
+    /// A suite whose puzzles must not be used again.
+    skip: str = ""
+}
+
+/// `None` if the arguments make no sense.
+priv fn settings(args: [str]) -> Option<Settings> {
+    if args.len() % 2 != 0 { return .None }
+    let o = Settings {}
+    for i in 0..args.len() / 2 {
+        let value = args[2 * i + 1]
+        if args[2 * i] == "--skip" {
+            o.skip = value.clone()
+            continue
+        }
+        let .Some(n) = (try std.num.parse_u64(value)).ok() else { return .None }
+        match args[2 * i] {
+            "--each" => { o.each = n }
+            "--min-rating" => { o.min_rating = n }
+            "--max-rating" => { o.max_rating = n }
+            "--deviation" => { o.deviation = n }
+            "--popularity" => { o.popularity = n }
+            "--plays" => { o.plays = n }
+            _ => { return .None }
+        }
+    }
+    if o.each == 0 { .None } else { .Some(o) }
+}
+
+priv struct Puzzle {
+    id: str
+    fen: str
+    moves: str
+}
+
+/// What went wrong, in words.
+@derive(Show)
+priv struct Bad { why: str }
+
+/// The puzzles of one theme that pass the limits.
+priv struct Candidates {
+    /// The first ones. Other themes can take only so many of them, so no more are needed.
+    first: Vec<Puzzle>
+    total: u64
+}
+
+/// The ids in a suite, from `id "005ws";`.
+priv fn ids_of(text: str) -> std.Set<str> {
+    let ids = std.Set.new<str>()
+    for line in text.lines() {
+        if line.trim().starts_with("#") { continue }
+        let parts = line.split("id \"")
+        if parts.len() == 2 { let _ = ids.insert(parts[1].split("\"")[0].clone()) }
+    }
+    ids
+}
+
+/// A whole number, or 0 for anything else. Popularity can be negative, which is never wanted.
+priv fn number(text: str) -> u64 { (try std.num.parse_u64(text)).ok() ?? 0 }
+
+priv fn passes(fields: [str], o: Settings) -> bool {
+    let rating = number(fields[3])
+    rating >= o.min_rating && rating <= o.max_rating && number(fields[4]) <= o.deviation
+        && number(fields[5]) >= o.popularity && number(fields[6]) >= o.plays
+}
+
+/// Files one line of the database under each of its themes, if it passes.
+priv fn take(line: str, o: Settings, used: std.Set<str>, mut found: Vec<Candidates>) fails { Bad } {
+    let fields = line.split(",")
+    if fields.len() < 8 { fail Bad { why: "too few columns: $line" } }
+    if !passes(fields, o) || used.contains(fields[0]) { return }
+    let themes = fields[7].split(" ")
+    // Lichess accepts every mate in one, but the suite has only one best move.
+    if themes.contains("mateIn1") { return }
+    for k in 0..THEMES.len() {
+        if !themes.contains(THEMES[k]) { continue }
+        found[k].total += 1
+        if found[k].first.len() < o.each * THEMES.len() {
+            found[k].first.push(Puzzle { id: fields[0].clone(), fen: fields[1].clone(), moves: fields[2].clone() })
+        }
+    }
+}
+
+priv fn read(o: Settings, used: std.Set<str>) -> Vec<Candidates>
+needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.io.TooLong, Bad } {
+    let found: Vec<Candidates> = []
+    for _ in 0..THEMES.len() { found.push(Candidates { first: [], total: 0 }) }
+    let input = std.io.StdinLineReader.new(std.io.Options {})
+    let header = input.next_line()? ?? ""
+    if !header.starts_with(COLUMNS) { fail Bad { why: "the first line is not the one of the puzzle database" } }
+    loop {
+        let .Some(line) = input.next_line()? else { break }
+        if !line.trim().is_empty() { take(line.trim(), o, used, mut found)? }
+    }
+    found
+}
+
+/// For each theme, the indices of its puzzles in `first`. The rarest theme chooses first.
+priv fn choose(found: [Candidates], each: u64) -> Vec<Vec<u64>> {
+    let chosen: Vec<Vec<u64>> = []
+    let done: Vec<bool> = []
+    for _ in 0..found.len() {
+        chosen.push([])
+        done.push(false)
+    }
+    let taken = std.Set.new<str>()
+    for _ in 0..found.len() {
+        let next: Option<u64> = .None
+        for k in 0..found.len() {
+            if done[k] { continue }
+            if next is .Some(n) { if found[n].total <= found[k].total { continue } }
+            next = .Some(k)
+        }
+        let .Some(k) = next else { break }
+        done[k] = true
+        for i in 0..found[k].first.len() {
+            if chosen[k].len() == each { break }
+            if taken.insert(found[k].first[i].id.clone()) { chosen[k].push(i) }
+        }
+    }
+    chosen
+}
+
+/// A position as in a FEN, with a1 at 0 and h8 at 63, and '.' for an empty square.
+priv struct Position {
+    squares: Vec<u8>
+    white: bool
+    castling: str
+    en_passant: str
+}
+
+priv fn read_fen(fen: str) -> Position fails { Bad } {
+    let words = fen.split(" ")
+    if words.len() < 4 { fail Bad { why: "not a position: $fen" } }
+    let p = Position { squares: Vec.filled(64, '.'), white: words[1] == "w", castling: words[2].clone(), en_passant: words[3].clone() }
+    let rows = words[0].split("/")
+    if rows.len() != 8 { fail Bad { why: "not a position: $fen" } }
+    for r in 0..8u64 {
+        let file: u64 = 0
+        for i in 0..rows[r].len() {
+            let c = rows[r].byte(i)
+            if c >= '1' && c <= '8' {
+                file += (c - '0').to_u64()
+                continue
+            }
+            if file >= 8 { fail Bad { why: "not a position: $fen" } }
+            p.squares[(7 - r) * 8 + file] = c
+            file += 1
+        }
+        if file != 8 { fail Bad { why: "not a position: $fen" } }
+    }
+    p
+}
+
+/// The first four fields of a FEN, which is how an EPD line starts.
+priv fn write_fen(p: Position) -> str {
+    let out = ""
+    for r in 0..8u64 {
+        let empty: u64 = 0
+        for file in 0..8u64 {
+            let c = p.squares[(7 - r) * 8 + file]
+            if c == '.' {
+                empty += 1
+                continue
+            }
+            if empty > 0 { out.push("$empty") }
+            empty = 0
+            out.push_byte(c)
+        }
+        if empty > 0 { out.push("$empty") }
+        if r < 7 { out.push("/") }
+    }
+    let side = if p.white { "w" } else { "b" }
+    let castling = if p.castling.is_empty() { "-" } else { p.castling.clone() }
+    "$out $side $castling ${p.en_passant}"
+}
+
+/// The square that starts at byte `at` of a move.
+priv fn square(move_text: str, at: u64) -> u64 fails { Bad } {
+    if move_text.len() < at + 2 { fail Bad { why: "not a move: $move_text" } }
+    let file = move_text.byte(at)
+    let rank = move_text.byte(at + 1)
+    if file < 'a' || file > 'h' || rank < '1' || rank > '8' { fail Bad { why: "not a move: $move_text" } }
+    (rank - '1').to_u64() * 8 + (file - 'a').to_u64()
+}
+
+priv fn distance(a: u64, b: u64) -> u64 { if a > b { a - b } else { b - a } }
+
+/// Plays a legal move written as UCI writes it.
+priv fn play(mut p: Position, m: str) fails { Bad } {
+    let from = square(m, 0)?
+    let to = square(m, 2)?
+    let piece = p.squares[from]
+    let pawn = piece == 'P' || piece == 'p'
+    // A pawn that changes files without taking anything takes en passant.
+    if pawn && from % 8 != to % 8 && p.squares[to] == '.' { p.squares[from / 8 * 8 + to % 8] = '.' }
+    p.squares[from] = '.'
+    p.squares[to] = piece
+    if m.len() == 5 { p.squares[to] = if p.white { m.byte(4) - 32 } else { m.byte(4) } }
+    if (piece == 'K' || piece == 'k') && distance(from, to) == 2 {
+        let (rook, beside) = if to > from { (from + 3, from + 1) } else { (from - 4, from - 1) }
+        p.squares[beside] = p.squares[rook]
+        p.squares[rook] = '.'
+    }
+    // A right is gone once anything leaves or reaches the king's or the rook's square.
+    for (right, rook, king) in [("K", 7u64, 4u64), ("Q", 0u64, 4u64), ("k", 63u64, 60u64), ("q", 56u64, 60u64)] {
+        if from == rook || to == rook || from == king || to == king { p.castling = p.castling.replace(right, "") }
+    }
+    p.en_passant = "-"
+    if pawn && distance(from, to) == 16 {
+        let enemy: u8 = if p.white { 'p' } else { 'P' }
+        if (to % 8 > 0 && p.squares[to - 1] == enemy) || (to % 8 < 7 && p.squares[to + 1] == enemy) {
+            p.en_passant = m[0..1].clone()
+            p.en_passant.push(if p.white { "3" } else { "6" })
+        }
+    }
+    p.white = !p.white
+}
+
+/// A move for `bm`, with the whole starting square: `Ng1f3`, `e7e8Q`, `O-O`.
+priv fn spell(p: Position, m: str) -> str fails { Bad } {
+    let from = square(m, 0)?
+    let to = square(m, 2)?
+    let piece = p.squares[from]
+    if piece == '.' { fail Bad { why: "no piece to move for $m" } }
+    if (piece == 'K' || piece == 'k') && distance(from, to) == 2 { return if to > from { "O-O" } else { "O-O-O" } }
+    let out = ""
+    if piece != 'P' && piece != 'p' { out.push_byte(if piece >= 'a' { piece - 32 } else { piece }) }
+    out.push(m[0..4])
+    if m.len() == 5 { out.push_byte(m.byte(4) - 32) }
+    out
+}
+
+/// One line of the suite. The opponent's first move leads to the position, and ours is the answer.
+priv fn line_of(puzzle: Puzzle, theme: str) -> str fails { Bad } {
+    let moves = puzzle.moves.split(" ")
+    if moves.len() < 2 { fail Bad { why: "${puzzle.id} has no solution" } }
+    let p = read_fen(puzzle.fen)?
+    play(mut p, moves[0])?
+    "${write_fen(p)} bm ${spell(p, moves[1])?}; id \"${puzzle.id}\"; theme \"$theme\";\n"
+}
+
+/// The comments at the top of the suite.
+priv fn header(o: Settings) -> str {
+    let out = "# Puzzles by tactical theme from https://database.lichess.org, which releases them under CC0 1.0.\n"
+    out.push("# Chosen by scripts/puzzles.blood: up to ${o.each} for each theme, with a rating of ${o.min_rating} to ${o.max_rating}, a rating\n")
+    out.push("# deviation of ${o.deviation} or less, a popularity of ${o.popularity} or more, at least ${o.plays} plays and no mate in one.\n")
+    out.push("# The position is after the first move of the puzzle, and `bm` is the next one, with its whole\n")
+    out.push("# starting square. `theme` is the one it was chosen for; most puzzles have others too. The id is the\n")
+    out.push("# puzzle: https://lichess.org/training/ID\n")
+    out
+}
+
+priv fn run(o: Settings) needs { std.sys.Stdio, std.sys.Fs }
+fails { std.sys.IoError, std.Malformed, std.io.TooLong, Bad } {
+    let used = if o.skip.is_empty() { std.Set.new<str>() } else { ids_of(std.sys.Fs.read_text(o.skip)?) }
+    let found = read(o, used)?
+    let chosen = choose(found, o.each)
+    let out = header(o)
+    for k in 0..THEMES.len() {
+        for i in chosen[k] { out.push(line_of(found[k].first[i], THEMES[k])?) }
+        std.sys.Stdio.eprintln("${THEMES[k]}: ${chosen[k].len()} of ${found[k].total}")
+    }
+    std.sys.Stdio.write_out(std.bytes.of_str(out))?
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let .Some(o) = settings(std.os.args()) else {
+            std.sys.Stdio.eprintln(USAGE)
+            return 2
+        }
+        run(o) catch {
+            std.sys.IoError { .. } => {
+                std.sys.Stdio.eprintln("puzzles: cannot read or write a file")
+                return 1
+            }
+            std.Malformed { .. } | std.io.TooLong { .. } => {
+                std.sys.Stdio.eprintln("puzzles: the input is not valid text")
+                return 1
+            }
+            Bad { why } => {
+                std.sys.Stdio.eprintln("puzzles: $why")
+                return 1
+            }
+        }
+        0
+    }
+}

@@ -38,3 +38,25 @@ test "the report names what was missed" {
     o.hash = .Some(1)
     assert report(o, records, ["e3d3", "e3d3", "e3d3"]) == "Solved 3 of 3 (100.0%) with go nodes 100000 and Hash 1\n"
 }
+
+test "the report has a score for each theme, the worst first" {
+    let line = "8/8/8/4k3/8/4K3/4P3/8 w - - bm Kd3; theme"
+    let records = epd.parse_all("$line \"pin\";\n$line \"fork\";\n$line \"pin\";\n$line \"skewer\";\n$line \"fork\";\n8/8/8/4k3/8/4K3/4P3/8 w - - bm Kd3;")?
+    let o = Settings { engine: "e", suite: "s" }
+    let text = report(o, records, ["e3d3", "e3f3", "e3d3", "e3d3", "e3d3", "e3d3"])
+    assert text == "missed position 2: e3f3\ntheme fork: 1 of 2 (50.0%)\ntheme pin: 2 of 2 (100.0%)\ntheme skewer: 1 of 1 (100.0%)\nSolved 5 of 6 (83.3%) with go nodes 100000\n"
+}
+
+test "every position of the theme suite has one legal best move and a theme" {
+    provide { std.sys.Host } {
+        // `parse_all` fails on a best move that is not legal.
+        let records = epd.parse_all(std.sys.Fs.read_text("suites/themes.epd")?)?
+        let ids = std.Set.new<str>()
+        for r in records {
+            assert r.best.len() == 1 && r.other("theme").is_some()
+            assert ids.insert(r.id.clone())
+        }
+        for r in epd.parse_all(std.sys.Fs.read_text("suites/lichess.epd")?)? { assert !ids.contains(r.id) }
+        assert ids.len() > 1000
+    }
+}
