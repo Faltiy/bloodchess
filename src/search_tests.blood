@@ -1324,6 +1324,59 @@ test "several lines, stopped anywhere, give a legal move" {
     }
 }
 
+/// Whether quiescence search finds at least `value`, asked with the narrowest window. That is where
+/// delta pruning skips the most.
+priv fn reaches(fen: str, value: i32) -> bool
+needs { std.sys.Clock, Control } fails { board.FenError } {
+    let b = board.Board.from_fen(fen)?
+    quiesce(mut Searcher.new(1), mut b, 1, value - 1, value, .None) >= value
+}
+
+test "delta pruning skips no promotion, and no capture that decides an endgame" {
+    provide { std.sys.Clock.Fixed, Control.Quiet } {
+        for fen in [
+            // Promotions, with and without a capture. They win far more than what they take.
+            "3r2k1/P4ppp/8/8/8/8/5PPP/1r4K1 w - - 0 1", "1n1r2k1/P4ppp/8/8/8/8/5PPP/1r4K1 w - - 0 1",
+            "1R4k1/5ppp/8/8/8/8/p4PPP/3R2K1 b - - 0 1",
+            // Taking the last pawn leaves a knight or bishop that cannot win alone: a draw.
+            "7k/8/8/8/8/2n5/6p1/6K1 w - - 0 1", "6k1/6P1/8/2B5/8/8/8/7K b - - 0 1",
+            // Taking the last piece.
+            "6k1/5ppp/8/3r4/4P3/8/5PPP/6K1 w - - 0 1",
+        ] {
+            // Without guesses. `is_sound` says what a narrow window may return.
+            let b = board.Board.from_fen(fen)?
+            let plain = Searcher.new(1)
+            plain.trust_order = false
+            let value = quiesce(mut plain, mut b, 1, -score.INF, score.INF, .None)
+            std.test.assert_eq(fen, reaches(fen, value)?, true)
+            std.test.assert_eq(fen, reaches(fen, value + 1)?, false)
+        }
+    }
+}
+
+test "delta pruning stops only when the opponent has at most one piece" {
+    for (fen, want) in [
+        ("4k3/pppp4/8/8/8/8/8/3QK3 w - - 0 1", false), ("3qk3/pppp4/8/8/8/8/8/3QK3 w - - 0 1", false),
+        ("2nqk3/8/8/8/8/8/8/4K3 w - - 0 1", true), ("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1", true),
+    ] {
+        let b = board.Board.from_fen(fen)?
+        assert has_pieces_to_spare(b, Color.Black) == want
+    }
+}
+
+test "delta pruning skips a capture that cannot catch up, but nothing in check" {
+    provide { std.sys.Clock.Fixed, Control.Quiet } {
+        // A queen up would not be enough here, so exd5 is not worth a look.
+        let b = board.Board.from_fen("r2q1rk1/ppp2ppp/2n5/3pp3/4P3/2N2N2/PPP2PPP/R2Q1RK1 w - - 0 1")?
+        let s = Searcher.new(1)
+        let value = quiesce(mut s, mut b, 1, 1500, 1501, .None)
+        assert s.nodes == 1 && value <= 1500 && value >= eval.evaluate(b)
+        // The queen is defended, so this is mate.
+        let mated = board.Board.from_fen("7k/8/8/8/8/2p5/1q6/K7 w - - 0 1")?
+        assert quiesce(mut s, mut mated, 1, 1500, 1501, .None) == score.mated_at(1)
+    }
+}
+
 test "several lines: all that are shown are legal, and a depth's begin with different moves, best first" {
     for (fen, legal) in [
         (STARTPOS, 20u64)

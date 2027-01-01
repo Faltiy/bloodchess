@@ -952,6 +952,7 @@ needs { std.sys.Clock, Control } {
     let counter = s.ordering.counter(b, s.last_move(ply))
     s.ordering.rate_all(b, s.moves[ply], s.stack.before(ply, 0).killers, hint, counter, mut s.scores[ply])
     let static_eval = best
+    let may_guess = !checked && s.trust_order && has_pieces_to_spare(b, b.side.flip())
 
     for i in 0..s.moves[ply].len() {
         let m = if checked {
@@ -963,8 +964,8 @@ needs { std.sys.Clock, Control } {
             if s.trust_order && best > -score.PROVEN_BOUND && m.is_quiet() { continue }
         } else {
             if ply >= s.leaf + s.tune().free_captures.to_u64() && m.to() != s.last_move(ply).to() { continue }
-            // Even winning the piece for nothing would not be enough.
-            if s.trust_order && !m.is_promotion() {
+            // Even winning the piece for nothing would not be enough (delta pruning).
+            if may_guess && !m.is_promotion() {
                 let taken = if m.is_en_passant() { PieceType.Pawn } else { b.piece_at(m.to()).kind() }
                 let most = static_eval + eval.VALUES[taken.index()] + s.tune().delta_margin
                 if most <= low {
@@ -998,6 +999,14 @@ needs { std.sys.Clock, Control } {
         s.table.store(table_key(b), best_move, best, tt.QUIET_DEPTH, bound, ply, s.clock_draws != clock_draws)
     }
     best
+}
+
+/// Whether `side` has at least two pieces besides king and pawns. Taking the last one, or a pawn
+/// from a side with only one, can decide the game or make it a draw, which is worth far more
+/// than what was taken.
+priv fn has_pieces_to_spare(b: board.Board, side: Color) -> bool {
+    let plain = b.pieces_of(side, PieceType.Pawn) | b.pieces_of(side, PieceType.King)
+    std.u64.clear_lowest(b.color_mask(side) & ~plain) != 0
 }
 
 /// Makes `m`, followed by the best line of the next ply, the best line of this one.
