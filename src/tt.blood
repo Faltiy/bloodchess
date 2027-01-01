@@ -4,9 +4,10 @@
 // The transposition table: results of earlier searches, found again by position hash. The same
 // position is often reached by different move orders, and at every new depth.
 //
-// Each position has one slot. A stored move is only a hint for ordering: the search looks for
-// it among the moves it generated, so a wrong one, from two positions with equal hashes, can
-// never be played.
+// Each position belongs to one cluster of three slots, and may be in any of them. A slot keeps only
+// 32 bits of the hash, so now and then another position's result is taken for this one's: one
+// probe in 1.4 billion, if the cluster is full. A stored move is only a hint for ordering: the
+// search looks for it among the moves it generated, so a wrong one can never be played.
 
 namespace tt
 
@@ -22,80 +23,152 @@ pub enum Bound {
     Upper
 }
 
-/// 16 bytes, so four fit in a cache line.
+/// What is known of a position.
 @derive(Copy)
 pub struct Entry {
-    priv key: u64
     /// `MOVE_NONE` if no move stood out.
     pub best: Move
     /// Relative to this position. Read it with `Entry.score_at`.
     priv score: i16
     pub depth: u8
     pub bound: Bound
-    priv age: u8
     /// Whether a draw by the 50-move rule had a part in the score.
     pub clocked: bool
 }
 
-priv const EMPTY: Entry = Entry { key: 0, best: MOVE_NONE, score: 0, depth: 0, bound: Bound.None, age: 0, clocked: false }
+/// An entry as it is stored, in 10 bytes. The key is in two halves, because a `u32` would have to
+/// start at a multiple of 4 and make it 12.
+@derive(Copy)
+priv struct Slot {
+    low: u16
+    high: u16
+    best: Move
+    score: i16
+    depth: u8
+    /// From the lowest bit: 2 for the bound, 1 for `Entry.clocked`, 5 for the age.
+    flags: u8
+}
+
+priv const SLOTS: u64 = 3
+
+/// 32 bytes, so two fit in a cache line and none crosses into the next.
+@align(32)
+@derive(Copy)
+priv struct Cluster { slots: [Slot; 3] }
+
+priv const EMPTY: Cluster = Cluster { slots: [Slot { low: 0, high: 0, best: MOVE_NONE, score: 0, depth: 0, flags: 0 }; 3] }
+
+/// Ages count from 0 to 31 and start again.
+priv const AGES: u8 = 32
+
+priv fn is_empty(s: Slot) -> bool { s.flags & 3 == 0 }
+
+priv fn age_of(s: Slot) -> u8 { s.flags >> 3 }
+
+priv fn bound_of(s: Slot) -> Bound {
+    match s.flags & 3 {
+        1 => .Exact
+        2 => .Lower
+        3 => .Upper
+        _ => .None
+    }
+}
+
+priv fn flags_of(bound: Bound, clocked: bool, age: u8) -> u8 {
+    let low: u8 = match bound {
+        .None => 0
+        .Exact => 1
+        .Lower => 2
+        .Upper => 3
+    }
+    low | if clocked { 4 } else { 0 } | age << 3
+}
 
 pub const DEFAULT_MB: u64 = 16
 pub const MAX_MB: u64 = 1024
 
 pub struct Table {
-    priv entries: Vec<Entry>
-    /// Counts searches, wrapping around, to tell old results from new.
+    priv clusters: Vec<Cluster>
+    /// Counts searches, to tell old results from new.
     priv age: u8
 }
 
 /// A size outside 1 to `MAX_MB` is moved into that range.
-pub fn Table.new(mb: u64) -> Table { Table { entries: Vec.filled(slots(mb), EMPTY), age: 0 } }
+pub fn Table.new(mb: u64) -> Table { Table { clusters: Vec.filled(clusters_in(mb), EMPTY), age: 0 } }
 
-priv fn slots(mb: u64) -> u64 { std.num.clamp(mb, 1, MAX_MB) * 65_536 }
+priv fn clusters_in(mb: u64) -> u64 { std.num.clamp(mb, 1, MAX_MB) * 32_768 }
 
 /// Changes the size and forgets everything. Frees the old table before making the new one.
 pub fn Table.resize(mut t: Table, mb: u64) {
-    t.entries = []
-    t.entries = Vec.filled(slots(mb), EMPTY)
+    t.clusters = []
+    t.clusters = Vec.filled(clusters_in(mb), EMPTY)
 }
 
 pub fn Table.clear(mut t: Table) {
-    for i in 0..t.entries.len() { t.entries[i] = EMPTY }
+    for i in 0..t.clusters.len() { t.clusters[i] = EMPTY }
     t.age = 0
 }
 
-/// Call once per search, so that it can replace results of earlier ones.
-@overflow(wrap)
-pub fn Table.new_search(mut t: Table) { t.age += 1 }
+/// Call once per search, so that results of earlier ones make way first.
+pub fn Table.new_search(mut t: Table) { t.age = (t.age + 1) % AGES }
 
-/// Scales the hash to the number of slots without a division. Always below `len`.
-priv fn slot(hash: u64, len: u64) -> u64 { std.u64.mul_hi(hash, len) }
+/// Scales the hash to the number of clusters without a division. Always below `len`. This goes by
+/// the highest bits, and the key in the slot is the lowest 32, so the two say different things.
+priv fn cluster(hash: u64, len: u64) -> u64 { std.u64.mul_hi(hash, len) }
 
-pub fn Table.probe(t: Table, hash: u64) -> Option<Entry> {
-    let e = t.entries[slot(hash, t.entries.len())]
-    if e.key == hash && e.bound != Bound.None { .Some(e) } else { .None }
+priv fn holds(s: Slot, hash: u64) -> bool {
+    s.low.to_u64() == hash & 0xFFFF && s.high.to_u64() == hash >> 16 & 0xFFFF && !is_empty(s)
 }
 
-/// Saves a result found `ply` moves into the search. A result from an earlier search always
-/// makes way. One from this search does unless it is more than three plies deeper.
+pub fn Table.probe(t: Table, hash: u64) -> Option<Entry> {
+    let c = cluster(hash, t.clusters.len())
+    for i in 0..SLOTS {
+        let s = t.clusters[c].slots[i]
+        if holds(s, hash) {
+            return .Some(Entry { best: s.best, score: s.score, depth: s.depth, bound: bound_of(s), clocked: s.flags & 4 != 0 })
+        }
+    }
+    .None
+}
+
+/// How much a stored result is worth keeping: its depth, less 8 for every search since.
+priv fn worth(s: Slot, now: u8) -> i32 {
+    if is_empty(s) { return std.i32.MIN }
+    s.depth.to_i32() - 8 * ((now + AGES - age_of(s)) % AGES).to_i32()
+}
+
+/// Saves a result found `ply` moves into the search. A known result of the same position makes
+/// way, unless it is from this search and more than three plies deeper. For a new position, the
+/// result in its cluster that is worth least does.
 /// `clocked` says that a draw by the 50-move rule had a part in the score.
 pub fn Table.store(mut t: Table, hash: u64, best: Move, value: i32, depth: u64, bound: Bound, ply: u64, clocked: bool = false)
 requires depth < 256 {
-    let i = slot(hash, t.entries.len())
-    let old = t.entries[i]
-    let same = old.key == hash && old.bound != Bound.None
-    if old.bound != Bound.None && old.age == t.age && depth + 3 < old.depth.to_u64() && bound != Bound.Exact {
-        return
+    let c = cluster(hash, t.clusters.len())
+    let place: u64 = 0
+    let least = std.i32.MAX
+    let known = MOVE_NONE
+    for i in 0..SLOTS {
+        let s = t.clusters[c].slots[i]
+        if holds(s, hash) {
+            if age_of(s) == t.age && depth + 3 < s.depth.to_u64() && bound != Bound.Exact { return }
+            place = i
+            known = s.best
+            break
+        }
+        let w = worth(s, t.age)
+        if w < least {
+            least = w
+            place = i
+        }
     }
-    t.entries[i] = Entry {
-        key: hash
+    t.clusters[c].slots[place] = Slot {
+        low: (hash & 0xFFFF).to_u16()
+        high: (hash >> 16 & 0xFFFF).to_u16()
         // A search that found no good move should not erase one found before.
-        best: if best.is_none() && same { old.best } else { best }
+        best: if best.is_none() { known } else { best }
         score: from_root(value, ply)
         depth: depth.to_u8()
-        bound
-        age: t.age
-        clocked
+        flags: flags_of(bound, clocked, t.age)
     }
 }
 
@@ -128,12 +201,14 @@ priv fn from_root(value: i32, ply: u64) -> i16 {
 
 priv fn limited(value: i32) -> i32 { std.num.clamp(value, -MAX_STORED, MAX_STORED) }
 
-/// How many slots in a thousand the current search has filled, judged by the first thousand.
+/// How many slots in a thousand the current search has filled, judged by the first thousand clusters.
 pub fn Table.permille_used(t: Table) -> u64 {
     let n: u64 = 0
-    for i in 0..1000 {
-        let e = t.entries[i]
-        if e.bound != Bound.None && e.age == t.age { n += 1 }
+    for c in 0..1000 {
+        for i in 0..SLOTS {
+            let s = t.clusters[c].slots[i]
+            if !is_empty(s) && age_of(s) == t.age { n += 1 }
+        }
     }
-    n
+    n / SLOTS
 }

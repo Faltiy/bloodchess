@@ -77,7 +77,7 @@ flowchart LR
 | `src/movegen.blood` | Pseudo-legal & legal move generation, also in two halves (captures and queen promotions, and the rest), tests for remembered moves, UCI move parsing, `perft` | Fixed stack buffers (zero heap alloc) |
 | `src/rules.blood` | Mate, stalemate and the draw rules | Exhaustive `match` |
 | `src/score.blood` | Score limits, mate distances, UCI score text | Overflow checks stay on |
-| `src/tt.blood` | Transposition table: 16-byte entries, one per slot, any size from 1 to 1024 MB | `std.u64.mul_hi` indexing (no `%`) |
+| `src/tt.blood` | Transposition table: three 10-byte slots in each 32-byte cluster, any size from 1 to 1024 MB | `std.u64.mul_hi` indexing (no `%`) |
 | `src/eval.blood` | Material, piece-square bonuses, mobility, passed and isolated pawns, rook files and king distance to passed pawns, tapered from middlegame to endgame | Pure `Copy` arithmetic |
 | `src/evals.blood` | A small table of evaluations of recent positions, classical or by a net | Tested to match `evaluate`, and a net search without it, exactly |
 | `src/eval_trace.blood` | The `eval` command: every evaluation term as a table, for both sides | Never called by the search; tested to match `evaluate` exactly |
@@ -418,7 +418,7 @@ Sizes and alignments in bytes, from `std.mem.size_of` and `align_of` on x86-64 L
 | `MoveScores` | 1,024 | 4 | 256 scores |
 | `stack.Frame` | 24 | 8 | One ply |
 | `stack.SearchStack` | 3,264 | 8 | 136 frames, inside `Searcher` |
-| `tt.Entry` | 16 | 8 | No `TTCluster`: a position has one slot, and four slots fill a line |
+| `tt.Cluster` | 32 | 32 | Three slots of 10 bytes; two clusters fill a line. `src/tt_tests.blood` checks it, because it is private |
 | `tt.Table` | 32 | 8 | The entries are on the heap |
 | `ordering.Ordering` | 536 | 8 | 460 of it is a copy of `TuneParams`, which only a tuning build reads. Heap tables: counters 1,536, history 32,768, captures 18,432 |
 | `search.Searcher` | 4,848 | 8 | One per search, with two copies of `TuneParams` |
