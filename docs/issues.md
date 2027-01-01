@@ -61,6 +61,7 @@ flowchart LR
 | **Same Search, Less Time** | `BC-166` – `BC-170` | 5 | Honest `bench` timing, full link-time optimization, cheaper evaluation, legality and check tests, all with the same node count |
 | **Attribution** | `BC-171` | 1 | Credit Claude Code in the README, not as a contributor |
 | **Top-Engine Study, December 2026** | `BC-172` – `BC-181` | 10 | Longer test matches, matches that can be continued, training games with a net, hash table near the 50-move limit, mate distance, four search ideas, larger nets, Chess960, documents, overview |
+| **Measured Weaknesses, January 2027** | `BC-182` – `BC-184` | 3 | Winning simple endgames in fast games, tactics lost since BC-144, caution in endgames |
 
 ---
 
@@ -805,14 +806,18 @@ Inspecting the repository against the locally installed Blood `v0.0.27` toolchai
 - **Acceptance Criteria:**
   - Tuned parameters pass SPRT against hand-tuned v1 eval.
 
-### BC-064 — Stretch: Multi-threaded Lazy SMP search
-- **Priority:** `P4` | **Labels:** `search`, `perf`, `enhancement` | **Depends on:** `BC-060`
-- **Scope:**
-  - Expose `Threads` UCI option (`1..=N`).
-  - Use Blood structured concurrency (`std.tasks`), `std.sync.CachePadded<T>` / `@align(128)` to prevent false sharing on node counters, and lockless XOR-keyed TT writes/reads.
-  - Watch out for thread-local `heap_allocs()` and shared `stop_flag` synchronization.
+### BC-064 — Multi-threaded Lazy SMP search
+- **Priority:** `P2` (was `P4`: it is the largest gain in speed that is left) | **Labels:** `search`, `perf`, `enhancement` | **Depends on:** `BC-060`
+- **Scope:** in steps, one pull request each. One thread must stay as fast as now and keep the `bench` number.
+  1. **Shared table:** several threads read and write the transposition table without locks. A torn entry must be noticed, for example with an XOR key, and never used. Find out first what Blood allows here (`std.tasks`, `std.sync`).
+  2. **Helper threads:** each has its own board, history and accumulators, and searches the same position. The main thread alone decides the move and the time. `stop` and `quit` must end all of them, see `scripts/shutdown_test.py`.
+  3. **`Threads` option:** it is always 1 today and any value is ignored. Count the nodes of all threads, with counters that do not share a cache line (`std.sync.CachePadded<T>`).
+  4. **Measure:** nodes per second and strength with 1, 2, 4 and 6 threads.
+- BC-100 (#100) is for later, once this works.
 - **Acceptance Criteria:**
-  - Measurable NPS scaling and positive SPRT at 4 threads vs 1 thread.
+  - More nodes per second with each added thread up to the number of cores, logged in section 7.
+  - 4 threads beat 1 thread in a timed match on an idle PC.
+  - No crash, hang or illegal move in the fuzz and shutdown tests with several threads.
 
 ### BC-065 — Stretch: WebAssembly build & browser-playable board
 - **Priority:** `P4` | **Labels:** `enhancement`, `toolchain`, `blood-dx` | **Depends on:** `BC-060`
@@ -2206,6 +2211,63 @@ What the strongest engines share and we lack, from reading the source of many of
   - Order: first be able to trust a result (BC-180, BC-173, BC-172, BC-165), then the net (BC-151, BC-174, BC-154), then the search, retested with a net.
 - **Acceptance Criteria:**
   - Every box in #270 is ticked, or has a comment saying why not.
+
+---
+
+## Measured Weaknesses, January 2027 (`BC-182`–`BC-184`)
+
+Found by measuring the engine, not by reading about others.
+
+### BC-182 — Win with an extra queen or rook even in very fast games (`src/eval.blood`) (#321)
+- **Priority:** `P1` | **Labels:** `eval` | **Depends on:** nothing
+- **Scope:**
+  - Measured on 2027-01-01 at `66f399d`, as White against Stockfish 16, from random positions with White to move and the same nodes per move for both:
+
+    | White has | 20,000 nodes | 200,000 nodes |
+    |---|---|---|
+    | King and queen | 20 of 30 won | 30 of 30 won |
+    | King and rook | 20 of 30 won | 28 of 30 won |
+    | King and two bishops | 6 of 10 won | 10 of 10 won |
+    | King, bishop and knight | 2 of 10 won | Not measured |
+
+  - The six queen and rook draws that were looked at were all threefold repetitions within 20 plies. The score hardly moved meanwhile, because the evaluation does not say what progress is. Two to try: `8/8/2Q5/1K6/8/8/k7/8 w - - 0 1` and `8/8/4R2K/8/8/8/8/k7 w - - 0 1`.
+  - When one side has a bare king and the other enough to mate, add a bonus for driving that king to the edge and for bringing the own king closer. With bishop and knight, drive it to a corner of the bishop's color.
+  - It must also work with a net, which may see few such positions in training.
+  - BC-088 (#88) was rejected as one large change of draw rules and scaling. This is only about winning, so measure it alone.
+- **Acceptance Criteria:**
+  - With queen, rook or two bishops, 50 random won positions each are all won at 20,000 nodes. Bishop and knight is measured and logged.
+  - A match shows that nothing is lost (section 4.10 of `docs/writeup.md`).
+
+### BC-183 — Win back the tactics lost since BC-144 (`src/search.blood`) (#322)
+- **Priority:** `P2` | **Labels:** `search`, `testing` | **Depends on:** nothing
+- **Scope:**
+  - Solved positions with 100,000 nodes and 16 MB, measured on 2027-01-01 with the same `tactics` command. WAC is the file of section 7.4:
+
+    | Commit | Change | WAC | `suites/lichess.epd` |
+    |---|---|---|---|
+    | `4d35c6e` | Before BC-144 | 264 | 267 |
+    | `3756bc9` | BC-144, two plies deeper | 246 | 261 |
+    | `93ece64` | BC-084, BC-082 | 252 | 264 |
+    | `ca96d7b` | BC-074, moves in stages | 254 | 261 |
+    | `bab80eb` | BC-125, table in quiescence search | 248 | 258 |
+
+  - So BC-144 cost the most. This answers the open question in section 7.5, which change lost them.
+  - BC-144 was several changes at once. Turn each one off alone and count again, then look at the positions that were lost.
+  - Try exceptions for the rules that hide these moves. Do not take BC-144 back: it won its matches.
+- **Acceptance Criteria:**
+  - The log says how many positions each part of BC-144 costs.
+  - A change is kept only if it wins a match, or loses nothing and solves clearly more positions. Solving puzzles alone is not enough.
+
+### BC-184 — Check whether net 1 cures the caution in endgames (`src/eval.blood`) (#323)
+- **Priority:** `P3` | **Labels:** `eval`, `testing` | **Depends on:** BC-151 (#168)
+- **Scope:**
+  - The baseline in section 7.3 shows that in endgames (phase 0 to 7) the search gives the better side about 36 centipawns more than the evaluation does. In the middlegame the two agree, with a bias of 4.
+  - Repeat `eval-report` with net 1, on the same file and with the same options, and compare the groups. `eval-report` may need a way to load a net first.
+  - If the net has the same bias, look at how many endgame positions its data has, and at the result weight, before anything else.
+  - If net 1 is not accepted, fit the classical endgame weights with `tune` (BC-112) instead. The simple factor for material in BC-158 (#191) was rejected, so do not repeat it.
+- **Acceptance Criteria:**
+  - Section 7.3 has the same table for net 1.
+  - Either the endgame bias is clearly smaller, or a follow-up issue says what to try.
 
 ---
 
