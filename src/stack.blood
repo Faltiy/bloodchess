@@ -1,0 +1,75 @@
+// Copyright (C) 2026 Faltiy
+// SPDX-License-Identifier: GPL-3.0-only
+
+// What the search remembers about each ply of the line it is on, in one place, so that a position
+// can look at the ones before it.
+
+namespace stack
+
+/// Empty frames before the root and after the last ply. So the root, too, can look this far back,
+/// without asking first how deep it is.
+pub const PADDING: u64 = 4
+
+/// `Frame.static_eval` if it was not worked out. Beyond every real score.
+pub const NO_EVAL: i32 = score.INF + 1
+
+/// One ply. Quiescence search keeps only `played`, `killers` and `line_len` up to date.
+@derive(Copy)
+pub struct Frame {
+    /// The move being searched, or `MOVE_NONE` while passing.
+    pub played: Move = MOVE_NONE
+    /// Quiet moves that refuted a sibling position, the latest first.
+    pub killers: [Move; 2] = [MOVE_NONE; 2]
+    /// The static value for the side to move, or `NO_EVAL`.
+    pub static_eval: i32 = NO_EVAL
+    /// Whether the side to move is in check.
+    pub checked: bool = false
+    /// Whether the transposition table knew the position.
+    pub tt_hit: bool = false
+    /// How many moves have been searched, with the current one. Skipped ones do not count.
+    pub move_count: u16 = 0
+    /// Cutoffs at this ply since the one before it was entered. A move may be searched three times,
+    /// so this can pass 255.
+    pub cutoffs: u16 = 0
+    /// How many moves the best line from here has.
+    pub line_len: u64 = 0
+}
+
+/// Changed in place with `s.frames[stack.slot(ply)]`.
+pub struct SearchStack { pub frames: [Frame; 136] }
+
+pub fn SearchStack.new() -> SearchStack { SearchStack { frames: [Frame {}; 136] } }
+
+/// Forgets everything. Call once per search: a ply now means another position.
+pub fn SearchStack.clear(mut s: SearchStack) {
+    for i in 0..s.frames.len() { s.frames[i] = Frame {} }
+}
+
+/// Where the frame of `ply` is. The mask changes no ply below `MAX_PLY`. It lets the compiler see
+/// that the frame exists, also up to `PADDING` plies away, so it leaves out the bounds check.
+@inline
+pub fn slot(ply: u64) -> u64 { (ply & (score.MAX_PLY - 1)) + PADDING }
+
+/// The frame `n` plies before `ply`. Before the root, an empty one.
+@inline
+pub fn SearchStack.before(s: SearchStack, ply: u64, n: u64) -> Frame requires n <= PADDING {
+    s.frames[slot(ply) - n]
+}
+
+/// Starts a position. Keeps the killers, which its siblings found, and the cutoffs its parent counts.
+pub fn SearchStack.enter(mut s: SearchStack, ply: u64, checked: bool) {
+    let i = slot(ply)
+    s.frames[i].line_len = 0
+    s.frames[i].static_eval = NO_EVAL
+    s.frames[i].checked = checked
+    s.frames[i].tt_hit = false
+    s.frames[i].move_count = 0
+    s.frames[i + 1].cutoffs = 0
+}
+
+/// Remembers a quiet move that caused a cutoff.
+pub fn SearchStack.add_killer(mut s: SearchStack, ply: u64, m: Move) {
+    let i = slot(ply)
+    let first = s.frames[i].killers[0]
+    if first != m { s.frames[i].killers = [m, first] }
+}

@@ -83,6 +83,7 @@ flowchart LR
 | `src/eval_trace.blood` | The `eval` command: every evaluation term as a table, for both sides | Never called by the search; tested to match `evaluate` exactly |
 | `src/see.blood` | Whether a series of captures on one square wins enough | Stops once the answer is certain; tested against the full exchange |
 | `src/ordering.blood` | Which moves to try first: MVV-LVA with capture history, killers, countermoves, history, losing captures | Scores bounded by construction, so no overflow |
+| `src/stack.blood` | What the search remembers about each ply: move, killers, static value, check, counters | Empty frames on both sides, so looking back from the root needs no test and no bounds check |
 | `src/checks.blood` | Which quiet moves give check, told without making them | Tested against making every move |
 | `src/search.blood` | Iterative deepening, principal variation search with pruning and reductions, quiescence search | `needs { std.sys.Clock, Control }`, so tests can fake time and `stop` |
 | `src/bench.blood` | The `bench` command: 24 fixed positions and the node count that `bench.txt` records | Same count on every run and machine |
@@ -180,12 +181,14 @@ Add terms in this order, each measured before the next: tapered piece-square tab
 python scripts/match.py new.exe old.exe --nodes 10000        # works on a busy machine
 python scripts/match.py new.exe old.exe --tc 8+0.08          # needs an idle one
 python scripts/match.py one.exe --new-net a.net --old-net b.net --nodes 10000 --tc 8+0.08   # two nets
+python scripts/match.py new.exe old.exe --nodes 100000 --save games.jsonl   # can be stopped and continued
 ```
 
 - The match is a sequential probability ratio test: it stops when the result clearly fits "worth `--elo1`" (default 10) or "worth `--elo0`" (default 0), each with a 5% chance of error.
 - Openings are 8 random legal moves that the old build scores within a pawn of level, each played twice with the colors swapped. They come from a seed, so no opening file or license is needed.
 - `--nodes` does not notice a slower engine. For a change that costs speed, measure the CPU time per node of both builds and give the old one as many more nodes with `--old-nodes`, or use `--tc`.
 - With both `--nodes` and `--tc` it plays two matches, and the timed one decides. The rules for accepting a net are in `docs/training.md`, and nets are logged there instead of in section 7.1.
+- For a long match, add `--save FILE`. Ctrl+C, a crash or `--minutes` may then stop it, and the same command goes on with one test over all pairs. Another engine build, net, seed or limit is refused. The file holds the moves of every game, one pair per line.
 - Log every other result in section 7.1, rejected changes included, so that nobody tries them again blindly.
 
 ---
