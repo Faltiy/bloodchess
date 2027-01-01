@@ -768,21 +768,17 @@ needs { std.sys.Clock, Control } {
         // With good ordering the first move is usually the best one, and to show that the others
         // are no better is quicker than to find out how good they are. Quiet moves far down the
         // list are not even searched to the full depth, unless that makes them look good.
-        // What is owed here, also if the next position is searched again.
-        let owed = s.stack.before(ply, 0).owed
-        s.stack.frames[stack.slot(ply + 1)].owed = owed
         let value = if first {
             -negamax(mut s, shared, mut b, depth - 1, ply + 1, -beta, -low, first_child(node), gives_check)
         } else {
-            let (less, rest) = if checked || !s.trust_order || !m.is_quiet() || gives_check { (0u64, owed) } else {
+            let less = if checked || !s.trust_order || !m.is_quiet() || gives_check { 0 } else {
                 let usual = reduction(s.params, depth, i, s.scores[ply].at(i), has_window)
                 // Where a capture is best, quiet moves seldom are.
-                let extra = if depth > s.tune().lmr_capture_depth.to_u64() && !hint.is_none() && !hint.is_quiet() { PLY } else { 0 }
+                let extra = if depth > s.tune().lmr_capture_depth.to_u64() && !hint.is_none() && !hint.is_quiet() { 1 } else { 0 }
                 // A root move keeps half its depth, or a quiet sacrifice that mates could stay hidden.
                 let most = if at_root { (depth - 1) / 2 } else { depth.saturating_sub(2) }
-                settle(owed, usual + extra, most)
+                std.num.min(usual + extra, most)
             }
-            s.stack.frames[stack.slot(ply + 1)].owed = rest
             // A reduced move is expected to fail, whatever this position is.
             let child = if less > 0 { Node.Cut } else { narrow_child(node) }
             let v = -negamax(mut s, shared, mut b, depth - 1 - less, ply + 1, -low - 1, -low, child, gives_check)
@@ -790,7 +786,6 @@ needs { std.sys.Clock, Control } {
                 s.stats.reduced += 1
                 if v > low { s.stats.researched += 1 }
             }
-            s.stack.frames[stack.slot(ply + 1)].owed = owed
             if less > 0 && v > low && !s.stopped {
                 v = -negamax(mut s, shared, mut b, depth - 1, ply + 1, -low - 1, -low, narrow_child(node), gives_check)
             }
@@ -918,14 +913,11 @@ priv fn many(p: params.TuneParams, depth: u64) -> u64 {
     params.live(p).lmp_base.to_u64() + depth * depth * params.live(p).lmp_scale.to_u64() / 100
 }
 
-/// One ply, where parts of a ply are added up.
-priv const PLY: i32 = 1_024
+/// Late move reductions: plies to take off, by depth and by how many moves came before.
+priv const REDUCTIONS: [[u8; 64]; 64] = reduction_table()
 
-/// Late move reductions: what to take off, by depth and by how many moves came before.
-priv const REDUCTIONS: [[i32; 64]; 64] = reduction_table()
-
-priv fn reduction_table() -> [[i32; 64]; 64] {
-    let t: [[i32; 64]; 64] = [[0; 64]; 64]
+priv fn reduction_table() -> [[u8; 64]; 64] {
+    let t: [[u8; 64]; 64] = [[0; 64]; 64]
     for depth in 1..64 {
         for tried in 1..64 {
             t[depth][tried] = usual_reduction(params.DEFAULT, depth, tried)
@@ -934,30 +926,22 @@ priv fn reduction_table() -> [[i32; 64]; 64] {
     t
 }
 
-/// In parts of a `PLY`.
-priv fn usual_reduction(p: params.TuneParams, depth: u64, tried: u64) -> i32 {
+priv fn usual_reduction(p: params.TuneParams, depth: u64, tried: u64) -> u8 {
     let product = std.f64.ln(depth.to_f64()) * std.f64.ln(tried.to_f64())
-    ((p.lmr_base.to_f64() + p.lmr_scale.to_f64() * product) / 100.0 * PLY.to_f64()).to_i32()
+    (p.lmr_base.to_f64() / 100.0 + p.lmr_scale.to_f64() / 100.0 * product).to_u8()
 }
 
 /// How much less deep to search a quiet move that was tried after `tried` others. `rating` is
-/// what `Ordering.rate` gave it. In parts of a `PLY`, and below zero for a move that looks very good.
-priv fn reduction(p: params.TuneParams, depth: u64, tried: u64, rating: i32, is_pv: bool) -> i32 {
+/// what `Ordering.rate` gave it. At least one ply is always left.
+priv fn reduction(p: params.TuneParams, depth: u64, tried: u64, rating: i32, is_pv: bool) -> u64 {
     if depth < params.live(p).lmr_depth.to_u64() || tried < params.live(p).lmr_moves.to_u64() { return 0 }
     let row = std.num.min(depth, 63)
     let column = std.num.min(tried, 63)
-    let less = if params.ENABLED { usual_reduction(p, row, column) } else { REDUCTIONS[row][column] }
-    if is_pv { less -= PLY }
+    let less = (if params.ENABLED { usual_reduction(p, row, column) } else { REDUCTIONS[row][column] }).to_i32()
+    if is_pv { less -= 1 }
     // Killers and countermoves have refuted something similar. For the rest, history decides.
-    less - if ordering.is_refutation(rating) { PLY } else { rating * PLY / params.live(p).lmr_history }
-}
-
-/// Whole plies to take off, at most `most`, and the rest of a ply, for the next position to owe.
-/// Nothing is owed beyond `most`, or it would pile up where it can never be taken off.
-priv fn settle(owed: u16, less: i32, most: u64) -> (u64, u16) {
-    let sum = std.num.max(owed.to_i32() + less, 0)
-    let whole = (sum / PLY).to_u64()
-    if whole > most { (most, 0) } else { (whole, (sum % PLY).to_u16()) }
+    less -= if ordering.is_refutation(rating) { 1 } else { rating / params.live(p).lmr_history }
+    std.num.clamp(less, 0, depth.to_i32() - 2).to_u64()
 }
 
 /// Whether passing here can tell anything. Not twice in a row, which would only search the same
@@ -975,7 +959,6 @@ needs { std.sys.Clock, Control } {
     let extra = std.num.min((static_eval - beta) / s.tune().null_eval_divisor, s.tune().null_eval_max).to_u64()
     let left = depth.saturating_sub(s.tune().null_base.to_u64() + depth / s.tune().null_divisor.to_u64() + extra)
     s.stack.frames[stack.slot(ply)].played = MOVE_NONE
-    s.stack.frames[stack.slot(ply + 1)].owed = s.stack.before(ply, 0).owed
     s.keys[ply + 1] = s.keys[ply]
     if s.tracker.is_on() { s.tracker.passing(ply + 1) }
     b.make_null_move()
