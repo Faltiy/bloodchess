@@ -68,8 +68,37 @@ test "corrections never pass their limit, and a new game forgets them" {
     for (off, want) in [(30_000i32, most), (-30_000, -most), (2_147_483_647, most), (-2_147_483_648, -most)] {
         for _ in 0..200 { c.learn(Color.White, k, off, 127, params.DEFAULT) }
         assert c.at(Color.White, k, params.DEFAULT) == want
-        for e in c.entries { assert e.to_i32() <= MAX_ENTRY && e.to_i32() >= -MAX_ENTRY }
+        for i in 0..c.entries.len() { assert load(c, i) <= MAX_ENTRY && load(c, i) >= -MAX_ENTRY }
     }
     c.clear()
     assert c.at(Color.White, k, params.DEFAULT) == 0
+}
+
+/// Teaches the same entries as another thread does, and reads them. Returns whether all stayed in range.
+priv fn hammer(c: Corrections, k: Keys, off: i32) -> bool {
+    let most = params.DEFAULT.correction_max
+    let fine = true
+    for i in 0..100_000i32 {
+        // Large errors in both directions, and now and then the other way.
+        c.learn(Color.White, k, if i % 7 == 0 { -off } else { off }, 16, params.DEFAULT)
+        let now = c.at(Color.White, k, params.DEFAULT)
+        if now > most || now < -most { fine = false }
+        for kind in 0..KINDS {
+            let e = load(c, slot(Color.White, kind, [k.pawns, k.white, k.black][kind]))
+            if e > MAX_ENTRY || e < -MAX_ENTRY { fine = false }
+        }
+    }
+    fine
+}
+
+test "threads that learn at the same time never push an entry past its limit" {
+    provide { std.tasks.PoolTasks } {
+        let c = Corrections.new()
+        let k = Keys.of(board.Board.startpos())
+        let (a, b) = all { hammer(c, k, 30_000), hammer(c, k, -30_000) }
+        assert a && b
+        // Afterwards it learns as ever.
+        for _ in 0..200 { c.learn(Color.White, k, 30_000, 127, params.DEFAULT) }
+        assert c.at(Color.White, k, params.DEFAULT) == params.DEFAULT.correction_max
+    }
 }

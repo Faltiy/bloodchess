@@ -205,9 +205,10 @@ priv fn narrow_child(n: Node) -> Node { if n == Node.Cut { .All } else { .Cut } 
 priv fn first_child(n: Node) -> Node { if is_pv(n) { .Pv } else { narrow_child(n) } }
 
 /// What all threads of a search use at the same time. None of them can change it, except the slots of
-/// the transposition table.
+/// the transposition table and what the corrections learn.
 pub struct Shared {
     pub table: tt.Table
+    pub corrections: corrections.Corrections
     /// Endgame tables.
     pub tables: syzygy.Tables
 }
@@ -230,13 +231,15 @@ pub fn Searcher.lend(mut s: Searcher) -> Shared {
     s.table.new_search()
     Shared {
         table: std.mem.replace(mut s.table, tt.Table.none())
+        corrections: std.mem.replace(mut s.corrections, corrections.Corrections.none())
         tables: std.mem.replace(mut s.tables, syzygy.Tables.none())
     }
 }
 
 pub fn Searcher.take_back(mut s: Searcher, move shared: Shared) {
-    let Shared { table, tables } = move shared
+    let Shared { table, corrections, tables } = move shared
     s.table = move table
+    s.corrections = move corrections
     s.tables = move tables
 }
 
@@ -574,19 +577,19 @@ priv fn net_evaluate(mut s: Searcher, b: board.Board, ply: u64) -> i32 {
 }
 
 /// The static value of the position at `ply`, corrected by what searches found. Never a mate score.
-priv fn Searcher.evaluate(mut s: Searcher, b: board.Board, ply: u64) -> i32 {
+priv fn Searcher.evaluate(mut s: Searcher, shared: Shared, b: board.Board, ply: u64) -> i32 {
     let value = if s.tracker.is_on() { net_evaluate(mut s, b, ply) } else { s.evals.evaluate(b) }
-    eval.adjust(value + s.correction(b, ply))
+    eval.adjust(value + s.correction(shared, b, ply))
 }
 
-priv fn Searcher.correction(s: Searcher, b: board.Board, ply: u64) -> i32 {
-    if s.trust_order { s.corrections.at(b.side, s.keys[ply], s.params) } else { 0 }
+priv fn Searcher.correction(s: Searcher, shared: Shared, b: board.Board, ply: u64) -> i32 {
+    if s.trust_order { shared.corrections.at(b.side, s.keys[ply], s.params) } else { 0 }
 }
 
 /// The same, but only exact between `alpha` and `beta`. See `eval.evaluate_within`.
-priv fn Searcher.evaluate_within(mut s: Searcher, b: board.Board, ply: u64, alpha: i32, beta: i32) -> i32 {
-    if s.tracker.is_on() { return s.evaluate(b, ply) }
-    let more = s.correction(b, ply)
+priv fn Searcher.evaluate_within(mut s: Searcher, shared: Shared, b: board.Board, ply: u64, alpha: i32, beta: i32) -> i32 {
+    if s.tracker.is_on() { return s.evaluate(shared, b, ply) }
+    let more = s.correction(shared, b, ply)
     eval.adjust(s.evals.evaluate_within(b, alpha - more, beta - more) + more)
 }
 
@@ -643,7 +646,7 @@ needs { std.sys.Clock, Control } {
     s.enter(ply)
     if s.stopped { return 0 }
     if ply > 0 && s.is_draw(mut b, ply) { return s.draw_at(ply) }
-    if ply >= score.MAX_PLY - 1 { return s.evaluate(b, ply) }
+    if ply >= score.MAX_PLY - 1 { return s.evaluate(shared, b, ply) }
     // No line from here can end better than with mate on the next move, or worse than with being
     // mated now. If a mate already found beats that, nothing here matters.
     if ply > 0 && s.trust_order {
@@ -686,7 +689,7 @@ needs { std.sys.Clock, Control } {
     // Whether moves that lose material may be skipped.
     let may_drop = false
     if !has_window && !checked && !s.verifying && !score.is_proven(beta) {
-        let static_eval = s.evaluate(b, ply)
+        let static_eval = s.evaluate(shared, b, ply)
         s.stack.frames[stack.slot(ply)].static_eval = static_eval
         may_skip = depth <= s.tune().skip_depth.to_u64() && s.trust_order
         may_drop = may_skip
@@ -831,9 +834,9 @@ needs { std.sys.Clock, Control } {
     // the static value.
     if is_true && s.trust_order && !checked && !score.is_proven(best) && s.clock_draws == clock_draws
         && (best_move.is_none() || best_move.is_quiet()) {
-        let off = best - s.evaluate(b, ply)
+        let off = best - s.evaluate(shared, b, ply)
         let teaches = match bound { .Lower => off > 0, .Upper => off < 0, _ => true }
-        if teaches { s.corrections.learn(b.side, s.keys[ply], off, depth, s.params) }
+        if teaches { shared.corrections.learn(b.side, s.keys[ply], off, depth, s.params) }
     }
     if is_true {
         if s.clock_draws == clock_draws || b.halfmove_clock >= NEAR_FIFTY {
@@ -1015,7 +1018,7 @@ needs { std.sys.Clock, Control } {
     if stats.ENABLED { s.stats.quiesce_nodes += 1 }
     if s.stopped { return 0 }
     if ply > 0 && s.is_draw(mut b, ply) { return s.draw_at(ply) }
-    if ply >= score.MAX_PLY - 1 { return s.evaluate(b, ply) }
+    if ply >= score.MAX_PLY - 1 { return s.evaluate(shared, b, ply) }
 
     // A result of any depth will do here.
     let hint = MOVE_NONE
@@ -1036,7 +1039,7 @@ needs { std.sys.Clock, Control } {
     if checked {
         movegen.legal(b, mut s.moves[ply])
     } else {
-        best = s.evaluate_within(b, ply, alpha, beta)
+        best = s.evaluate_within(shared, b, ply, alpha, beta)
         if best >= beta { return best }
         if best > low { low = best }
         movegen.captures(b, mut s.moves[ply])

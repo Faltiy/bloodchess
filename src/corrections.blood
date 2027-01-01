@@ -3,6 +3,10 @@
 
 // Correction history: how far the static value was off in earlier positions with the same pawns,
 // or with the same pieces of one color. Positions that share those tend to be misjudged alike.
+//
+// Several threads may use one table at the same time, without locks. Each entry is read and written
+// whole. Two threads that change the same one at once can lose what one of them learned, and nothing
+// else. Section 4.29 of docs/writeup.md.
 
 namespace corrections
 
@@ -63,34 +67,42 @@ pub fn Keys.after(k: Keys, b: board.Board, m: Move) -> Keys {
     out.toggled(if m.is_promotion() { Piece.new(p.color(), m.promotion_kind()) } else { p }, to)
 }
 
-pub struct Corrections { priv entries: Vec<i16> }
+pub struct Corrections { priv entries: Vec<std.sync.Atomic<i16>> }
 
-pub fn Corrections.new() -> Corrections { Corrections { entries: Vec.filled(2 * KINDS * SLOTS, 0) } }
+pub fn Corrections.new() -> Corrections {
+    Corrections { entries: Vec.from_fn(2 * KINDS * SLOTS) { _i => std.sync.Atomic.new(0i16) } }
+}
+
+/// Holds nothing and takes no memory. Only to stand in for a table that is in use elsewhere.
+pub fn Corrections.none() -> Corrections { Corrections { entries: [] } }
 
 /// Forgets everything, for a new game.
 pub fn Corrections.clear(mut c: Corrections) {
-    for i in 0..c.entries.len() { c.entries[i] = 0 }
+    for i in 0..c.entries.len() { c.entries[i].store(0, .Relaxed) }
 }
 
 priv fn slot(us: Color, kind: u64, key: u64) -> u64 { (us.index() * KINDS + kind) * SLOTS + key % SLOTS }
 
+// `Relaxed` is enough: no entry says anything about another one.
+priv fn load(c: Corrections, i: u64) -> i32 { c.entries[i].load(.Relaxed).to_i32() }
+
 /// Centipawns to add to the static value, from the point of view of `us`, the side to move.
 pub fn Corrections.at(c: Corrections, us: Color, k: Keys, p: params.TuneParams) -> i32 {
-    let sum = c.entries[slot(us, 0, k.pawns)].to_i32() + c.entries[slot(us, 1, k.white)].to_i32()
-        + c.entries[slot(us, 2, k.black)].to_i32()
+    let sum = load(c, slot(us, 0, k.pawns)) + load(c, slot(us, 1, k.white)) + load(c, slot(us, 2, k.black))
     let most = params.live(p).correction_max
     std.num.clamp(sum / params.live(p).correction_grain, -most, most)
 }
 
 /// Learns that a search `depth` plies deep found `off` centipawns more than the corrected value.
-pub fn Corrections.learn(mut c: Corrections, us: Color, k: Keys, off: i32, depth: u64, p: params.TuneParams) {
+pub fn Corrections.learn(c: Corrections, us: Color, k: Keys, off: i32, depth: u64, p: params.TuneParams) {
     let weight = std.num.min(depth, params.live(p).correction_depth.to_u64()).to_i32()
     let error = std.num.clamp(off, -MAX_OFF, MAX_OFF)
     let step = std.num.clamp(error * weight / params.live(p).correction_divisor, -MAX_ENTRY / 4, MAX_ENTRY / 4)
     let size = if step < 0 { -step } else { step }
     for i in [slot(us, 0, k.pawns), slot(us, 1, k.white), slot(us, 2, k.black)] {
-        let e = c.entries[i].to_i32()
+        let e = load(c, i)
         // The closer an entry is to its limit, the less it moves that way, so it cannot pass it.
-        c.entries[i] = (e + step - e * size / MAX_ENTRY).to_i16()
+        // That holds whatever another thread writes, since `e` is a whole entry too.
+        c.entries[i].store((e + step - e * size / MAX_ENTRY).to_i16(), .Relaxed)
     }
 }
