@@ -124,7 +124,7 @@ Commit `7dac46b` of `main`. The project is still changing, and this is not a rel
 | `src/checks.blood` | Which quiet moves give check, told without making them | Tested against making every move |
 | `src/search.blood` | Iterative deepening, principal variation search with pruning and reductions, quiescence search | `needs { std.sys.Clock, Control }`, so tests can fake time and `stop` |
 | `src/timing.blood` | How much of the planned time a move gets, by the share of the work that went into it | Plain counting, so the tests need no clock |
-| `src/helpers.blood` | Threads that search along and share the table (section 4.29) | `scope` / `fork`, `std.tasks.par_for_chunks_mut`, `std.sync.Mutex` |
+| `src/helpers.blood` | Threads that search along and share the tables (section 4.29) | `scope` / `fork`, `std.tasks.par_for_chunks_mut`, `std.sync.Mutex` |
 | `src/hidden.blood` | The `hidden` command: short mates and zugzwangs that pruning can hide, and the nodes to find each | Same count on every run and machine |
 | `src/bench.blood` | The `bench` command: 24 fixed positions and the node count that `bench.txt` records | Same count on every run and machine |
 | `src/stats.blood` | Counts of what the search does, for a build made with `scripts/build_stats.blood` (section 4.8) | A `const` switch, off in normal builds |
@@ -854,7 +854,7 @@ Work on #64, in steps. The shared table, the helper threads and the `Threads` op
 
 **Tests.** One test puts mixed words into a slot by hand. Another lets two threads store in the same slot and read from it, with results whose parts all follow from one number, so a mixed one shows. With the plain hash as the second word this test fails, so torn entries do happen in it. It also passes with `blood test --tsan`.
 
-**Helper threads.** With `Threads` above 1, each further thread runs the same search from the same position, with its own history tables, killers and evaluation. They share the transposition table and the endgame tables (section 4.30), and a result that one stores saves the others work (Lazy SMP). `src/helpers.blood` has the code.
+**Helper threads.** With `Threads` above 1, each further thread runs the same search from the same position, with its own move history, killers and evaluation. They share the transposition table, the correction history and the endgame tables (section 4.30), and a result that one stores saves the others work (Lazy SMP). `src/helpers.blood` has the code.
 
 - **The main thread decides.** It alone looks at the clock, writes `info` lines and gives the move. When it is done it sets a flag, which each helper reads every 1,024 positions, and `bestmove` comes after the last helper has ended. `stop`, `quit` and a closed stdin reach the main thread as before.
 - **Nodes:** `info nodes` and `go nodes` count all threads. Each helper counts in steps of 1,024, so the total can be up to 1,023 per helper too low.
@@ -865,6 +865,13 @@ Work on #64, in steps. The shared table, the helper threads and the `Threads` op
 - **WebAssembly** has no threads. Blood runs a forked task there on the spot, and a helper would never end. So the maximum is 1, and the page calls `Session.handle_alone`, which cannot start any.
 
 `scripts/shutdown_test.py` runs every case with one and with two threads, and `scripts/uci_fuzz.py` sets two in about half of its runs. The first such run found that `go perft` started a search when there were helpers.
+
+**Shared correction history (#100).** All threads learn into one table of corrections (`src/corrections.blood`), which travels in `search.Shared` beside the transposition table. So an error of the static value that one thread finds helps the others at once, and a helper needs no table of its own.
+
+- **Entries** are `Atomic<i16>`, read and written with `Relaxed` order. An entry is always whole. Two threads that change the same one at the same moment can lose one of the two steps. Each step is worked out from the value just read, so an entry cannot leave its limits either way. `blood test --tsan` passes.
+- **No padding:** neighbouring entries share cache lines, and padding each to 128 bytes would turn 192 KB into 12 MB. Nodes per second with 4 threads are the same as before: 7.9 to 8.1 million in both builds, 3 runs each on 4 cores.
+- **One thread** plays as before, with the same `bench` number. `scripts/speed.py` at depth 13 gave 0.989x by CPU cost (0.871 to 1.034), so no difference shows.
+- **Several processor sockets (NUMA):** not done. The table for the whole machine is made, and so first touched, by the main thread. With two sockets, half of the threads would reach the transposition table and the corrections through the other socket. Letting each thread clear its own part of the transposition table would spread it. We have no such machine to measure that on, so it stays a note.
 
 **Still to measure,** on an idle PC with at least 6 cores, with one build `E.exe`. Nothing here has been run yet:
 
