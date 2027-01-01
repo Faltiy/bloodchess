@@ -119,3 +119,11 @@ test "the age wraps around and usage counts the current search only" {
     t.new_search()
     assert t.age == 0 && t.permille_used() == 0
 }
+
+test "an entry remembers whether the 50-move rule shaped its score" {
+    let t = Table.new(1)
+    for clocked in [true, false] {
+        t.store(HASH, a_move(), 0, 1, Bound.Exact, 0, clocked)
+        assert (t.probe(HASH) ?? EMPTY).clocked == clocked
+    }
+}
