@@ -47,6 +47,7 @@ Club-level UCI chess engine written from scratch in **Blood** (`v0.0.27`).
 - Section 4.18 of `docs/writeup.md` has the low-node, small-hash profile (`tactics --hash`, `match.py --hash`). Log it in section 7.5.
 - Every engine change is either non-functional (same `bench` number, show the speed) or functional (show a match; a large one needs a second, longer match). Section 4.10 of `docs/writeup.md` has the rules and commands to copy. Fill in `.github/pull_request_template.md` for the pull request, also when `gh pr create --body` skips it.
 - Build both engines of a comparison with the same flags, `--opt 3 --lto full`. `scripts/build_fast.blood` makes a faster engine to play with, not one to compare.
+- `blood run scripts/build_release.blood` builds and checks the engine to publish, from a clean checkout (section 5 of `docs/writeup.md`). Tagging and publishing are Faltiy's decision.
 - Measure a speedup that keeps the node count with `python scripts/speed.py NEW.exe OLD.exe` (section 4.9 of `docs/writeup.md`).
 - Measure a search or evaluation change with `python scripts/match.py NEW.exe OLD.exe --nodes 10000`, and log the result, good or bad, in section 7.1 of `docs/writeup.md`. New evaluation terms must also follow section 4.5.
 - Test a net with `python scripts/match.py ENGINE.exe --new-net NEW.net --old-net OLD.net --nodes 10000 --tc 8+0.08`, and follow and log it as `docs/training.md` says ("Accepting a net").
