@@ -882,3 +882,62 @@ test "searching never touches the heap" {
         assert run_without_heap(mut s, mut b) > 1000
     }
 }
+
+test "a search with a net is the same whether sums are followed or rebuilt" {
+    provide { std.sys.Clock.Fixed, Control.Quiet } {
+        for (fen, depth) in [
+            (STARTPOS, 5u64), (KIWIPETE, 4), ("n1n5/PPPk4/8/8/8/8/4Kppp/5N1N b - - 0 1", 5),
+            ("8/2p5/3p4/KP5r/1R3p1k/8/4P1P1/8 w - - 0 1", 7), ("4k3/8/8/8/8/2N5/1B6/4K3 w - - 90 120", 7),
+        ] {
+            let b = board.Board.from_fen(fen)?
+            let fast = Searcher.new(1)
+            fast.use_net(.Some(nnue.test_net()))
+            let slow = Searcher.new(1)
+            slow.use_net(.Some(nnue.test_net()))
+            slow.tracker.rebuild = true
+            let a = fast.run(mut b, Limits { depth })
+            let c = slow.run(mut b, Limits { depth })
+            assert a.nodes == c.nodes && a.score == c.score && fast.line == slow.line && a.nodes > 100
+            // The next search starts from another position with the same tracker.
+            b.make_move(a.best)
+            let again = fast.run(mut b, Limits { depth: depth - 1 })
+            assert again.nodes == slow.run(mut b, Limits { depth: depth - 1 }).nodes
+        }
+    }
+}
+
+test "a net changes the search, and without it everything is as before" {
+    provide { std.sys.Clock.Fixed, Control.Quiet } {
+        let b = board.Board.from_fen(KIWIPETE)?
+        let s = Searcher.new(1)
+        let before = s.run(mut b, Limits { depth: 4 })
+        s.use_net(.Some(nnue.test_net()))
+        let with_net = s.run(mut b, Limits { depth: 4 })
+        s.use_net(.None)
+        let after = s.run(mut b, Limits { depth: 4 })
+        assert with_net.nodes != before.nodes && with_net.score != before.score
+        assert after.nodes == before.nodes && after.score == before.score && after.best == before.best
+    }
+}
+
+test "a net can never claim a mate" {
+    provide { std.sys.Clock.Fixed, Control.Quiet } {
+        let s = Searcher.new(1)
+        s.use_net(.Some(nnue.loudest_net()))
+        let b = board.Board.startpos()
+        // Each side thinks it is winning by as much as possible, so the sign depends on the depth.
+        for depth in 1..=4 {
+            let value = s.run(mut b, Limits { depth }).score
+            assert value == score.MATE_BOUND || value == -score.MATE_BOUND
+        }
+    }
+}
+
+test "searching with a net never touches the heap" {
+    provide { std.sys.Clock.Fixed, Control.Quiet } {
+        let s = Searcher.new(1)
+        s.use_net(.Some(nnue.test_net()))
+        let b = board.Board.from_fen(KIWIPETE)?
+        assert run_without_heap(mut s, mut b) > 100
+    }
+}

@@ -90,7 +90,8 @@ flowchart LR
 | `src/viriformat.blood` | Training games to bytes and back, in the format the bullet trainer reads | `std.bytes`, typed read errors |
 | `src/datagen.blood` | The `datagen` command: the engine plays itself and writes training games | A game depends only on seed, number, node limit and engine, so a killed run can continue |
 | `src/dataset.blood` | The `check-data` command: accepts or rejects a file of training games and reports what is in it | `needs { std.sys.Fs }`, tested on an in-memory file system |
-| `src/nnue.blood` | Neural nets: the `pack-net` command, the checks behind `EvalFile`, and the score of a position. Not used by the search yet | `std.simd.i16x16`; tested to match the trainer's own code exactly |
+| `src/nnue.blood` | Neural nets: the `pack-net` command, the checks behind `EvalFile`, and the score of a position | `std.simd.i16x16`; tested to match the trainer's own code exactly |
+| `src/tracker.blood` | Follows the net's first layer from move to move during a search | One row per ply, allocated once; tested against a full rebuild |
 | `src/polyglot.blood`, `src/polyglot_keys.blood` | Polyglot opening books behind `BookFile`: the format's own position hash, lookup and choice of move | Binary search over the file's bytes, tested on an in-memory file system |
 | `src/uci.blood` | UCI commands, options, output and time per move | `needs { std.sys.Stdio, std.sys.Clock, std.sys.Fs }` |
 | `src/link.blood` | Reads stdin on a second task, so commands are heard during a search | `scope` / `fork`, `std.sync.Channel` |
