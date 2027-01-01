@@ -41,6 +41,29 @@ test "a mate keeps its distance from the position, not from the root" {
     }
 }
 
+test "a score of any size can be stored, read and negated" {
+    let t = Table.new(1)
+    for ply in [0u64, 1, score.MAX_PLY] {
+        for value in [std.i32.MAX, std.i32.MIN, 32_767, 32_768, -32_767, -32_768, -32_769] {
+            t.store(HASH, a_move(), value, 1, Bound.Exact, ply)
+            let .Some(e) = t.probe(HASH) else { assert false; return }
+            assert e.score == if value > 0 { 32_767i16 } else { -32_767i16 }
+            assert -e.score == if value > 0 { -32_767i16 } else { 32_767i16 }
+            // Still a win or a loss, wherever it is met again.
+            for later in [0u64, score.MAX_PLY] {
+                assert score.is_mate(e.score_at(later)) && e.score_at(later) > 0 == value > 0
+            }
+        }
+        // Everything the search uses comes back unchanged.
+        for value in [score.INF, score.MATE, score.MATE_BOUND + 1, score.MATE_BOUND, 1, score.DRAW] {
+            for v in [value, -value] {
+                t.store(HASH, a_move(), v, 1, Bound.Exact, ply)
+                assert (t.probe(HASH) ?? EMPTY).score_at(ply) == v
+            }
+        }
+    }
+}
+
 test "deeper results of the same search are kept" {
     let t = Table.new(1)
     let other = HASH ^ 1

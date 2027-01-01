@@ -101,18 +101,28 @@ pub fn Entry.score_at(e: Entry, ply: u64) -> i32 {
     if s > score.MATE_BOUND { s - ply.to_i32() } else if s < -score.MATE_BOUND { s + ply.to_i32() } else { s }
 }
 
+/// The largest stored score, either way. Not -32,768, whose negation does not fit in an `i16`.
+priv const MAX_STORED: i32 = 32_767
+
 /// Mate scores count moves from the root. The same position may be met at another distance, so
 /// they are stored counting from the position instead.
+///
+/// No real score comes near `MAX_STORED`. The limit is there because overflow stops the engine in
+/// release builds too: a wrong score should cost a bad move at worst, not the game.
 priv fn from_root(value: i32, ply: u64) -> i16 {
-    let s = if value > score.MATE_BOUND {
-        value + ply.to_i32()
-    } else if value < -score.MATE_BOUND {
-        value - ply.to_i32()
+    // Before the ply is added as well as after, because that could overflow too.
+    let v = limited(value)
+    let s = if v > score.MATE_BOUND {
+        v + ply.to_i32()
+    } else if v < -score.MATE_BOUND {
+        v - ply.to_i32()
     } else {
-        value
+        v
     }
-    s.to_i16()
+    limited(s).to_i16()
 }
+
+priv fn limited(value: i32) -> i32 { std.num.clamp(value, -MAX_STORED, MAX_STORED) }
 
 /// How many slots in a thousand the current search has filled, judged by the first thousand.
 pub fn Table.permille_used(t: Table) -> u64 {
