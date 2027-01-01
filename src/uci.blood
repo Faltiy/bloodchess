@@ -261,14 +261,22 @@ pub fn parse_go(words: Vec<str>, side: Color, overhead_ms: u64) -> Go {
 }
 
 /// How long to think, as the soft and hard limits in milliseconds. Plans for 30 more moves
-/// unless told how many are left. A depth usually takes several times longer than the one
-/// before, so a new one is started only in the first half of the share.
+/// unless told how many are left, and may then use up to three shares for a move.
+///
+/// A new depth may start until the whole share is used: with pruning it takes only about twice as
+/// long as the one before. One move never gets more than a quarter of the clock, so that with an
+/// increment a few times that stays in reserve, and a busy computer does not lose the game.
+///
+/// If new time comes after a given number of moves, a new depth starts only in the first half of
+/// the share: what one move takes too much is then missing at the end, where a plan for 30 more
+/// moves would shrink. Nothing needs to be kept for later, so the last move may use most of it.
 pub fn share_of_clock(left: u64, increment: u64, moves_to_go: u64, overhead_ms: u64) -> (u64, u64) {
     let usable = left.saturating_sub(overhead_ms)
     let moves = if moves_to_go == 0 { 30 } else { std.num.min(moves_to_go, 30) }
     let share = (usable / moves).saturating_add(increment / 4 * 3)
-    let hard = std.num.min(share.saturating_mul(3), usable / 5 * 4)
-    (std.num.min(share / 2, hard), hard)
+    let (soft, most) = if moves_to_go == 0 { (share, usable / 4) } else { (share / 2, usable / 5 * 4) }
+    let hard = std.num.min(share.saturating_mul(3), most)
+    (std.num.min(soft, hard), hard)
 }
 
 priv fn Session.go(mut s: Session, words: Vec<str>, link: Link) needs { std.sys.Stdio, std.sys.Clock } {
