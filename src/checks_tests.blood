@@ -78,3 +78,39 @@ test "checks in random games" (seed: u64, mut t: std.Tape) {
         b.make_move(list.at(t.pick(list.len())))
     }
 }
+
+/// Compares every move of every position up to `depth` plies away with what making it shows.
+/// Returns how many check.
+priv fn compare_tree(mut b: board.Board, depth: u64) -> u64 needs { std.test.Asserts } {
+    let list = MoveList.new()
+    movegen.legal(b, mut list)
+    let c = Checks.of(b)
+    let found: u64 = 0
+    for i in 0..list.len() {
+        let m = list.at(i)
+        let told = c.given_by(b, m)
+        b.make_move(m)
+        if told != b.in_check(b.side) { std.test.assert_eq("${m.to_uci()} to ${b.to_fen()}", told, !told) }
+        if told { found += 1 }
+        if depth > 1 { found += compare_tree(mut b, depth - 1) }
+        b.unmake_move(m)
+    }
+    found
+}
+
+// The numbers of checks are those of the published perft tables.
+@tag("slow")
+test "checks in every position near the perft positions" {
+    for (fen, depth, count) in [
+        ("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1", 4u64, 469u64 + 12),
+        ("r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1", 3, 993 + 3),
+        ("8/2p5/3p4/KP5r/1R3p1k/8/4P1P1/8 w - - 0 1", 5, 52950 + 1680 + 267 + 10 + 2),
+    ] {
+        let b = board.Board.from_fen(fen)?
+        std.test.assert_eq(fen, compare_tree(mut b, depth), count)
+    }
+    for fen in ["n1n5/PPPk4/8/8/8/8/4Kppp/5N1N b - - 0 1", "r3k2r/Pppp1ppp/1b3nbN/nP6/BBP1P3/q4N2/Pp1P2PP/R2Q1RK1 w kq - 0 1"] {
+        let b = board.Board.from_fen(fen)?
+        assert compare_tree(mut b, 4) > 0
+    }
+}
