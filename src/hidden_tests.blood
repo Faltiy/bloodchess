@@ -3,7 +3,7 @@
 
 namespace hidden
 
-// If this fails after a change to the search, see section 4.12 of `docs/writeup.md` before raising a limit.
+// If this fails after a change to the search, see section 4.15 of `docs/writeup.md` before raising a limit.
 test "pruning hides no short mate" {
     provide { std.sys.Clock.Fixed } {
         for p in POSITIONS { std.test.assert_eq(p.fen, nodes_to_solve(p)?.is_some(), true) }

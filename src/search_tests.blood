@@ -968,6 +968,31 @@ test "positions full of hanging pieces still finish depth 1" {
     }
 }
 
+test "uneven material is searched without a false draw, a false mate or an overflow" {
+    provide { std.sys.Clock.Fixed, Control.Quiet } {
+        let black = "rnbqkbnr/pppppppp/8/8/8/8"
+        for (fen, least, most) in [
+            // White starts without a knight, and without the queen.
+            ("$black/PPPPPPPP/R1BQKBNR w KQkq - 0 1", -600i32, -100i32),
+            ("$black/PPPPPPPP/RNB1KBNR w KQkq - 0 1", -1400, -700),
+            // A bishop and two pawns against a rook: little material, but no draw.
+            ("4kb2/pppp1ppp/8/8/8/8/PP3PPP/4K2R b - - 0 1", -400, -1),
+            // A queen against three minor pieces.
+            ("3qk3/pp3ppp/8/8/8/8/PP3PPP/1NB1KB2 w - - 0 1", -400, 600),
+        ] {
+            let found = solve(fen, 5)?
+            assert !found.best.is_none() && found.score != score.DRAW
+            std.test.assert_eq("$fen: ${found.score}", found.score >= least && found.score <= most, true)
+        }
+        // Nine queens each: the phase is at 72, three times its maximum.
+        let b = board.Board.from_fen("7k/8/q7/qqqqqqqq/QQQQQQQQ/Q7/8/7K w - - 0 1")?
+        let s = Searcher.new(1)
+        let found = s.run(mut b, Limits { nodes: 20_000 })
+        assert !found.best.is_none() && found.score > 0
+        assert b.to_fen() == "7k/8/q7/qqqqqqqq/QQQQQQQQ/Q7/8/7K w - - 0 1"
+    }
+}
+
 test "razoring looks for quiet checks first" {
     provide { std.sys.Clock.Fixed, Control.Quiet } {
         let s = Searcher.new(1)

@@ -24,7 +24,7 @@ pub struct Position {
     /// The mate itself is out of reach, so finding the key counts, with a score of at least a draw.
     pub by_key: bool = false
     /// Ten times the nodes needed when the position was added, but at least `LEAST_LIMIT`. See
-    /// section 4.12 of `docs/writeup.md`.
+    /// section 4.15 of `docs/writeup.md`.
     pub limit: u64
 }
 
