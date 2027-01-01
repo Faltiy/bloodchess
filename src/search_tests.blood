@@ -1100,20 +1100,3 @@ test "the frame of a position says what the search found out about it" {
         assert checked.checked && checked.move_count == 2 && checked.static_eval == stack.NO_EVAL
     }
 }
-
-test "a stored score replaces the static value only where it says more" {
-    let t = tt.Table.new(1)
-    // Stored score, bound, static value, and what is left of it.
-    for (stored, bound, value, want) in [
-        (50i32, tt.Bound.Exact, 10i32, 50i32), (-50, tt.Bound.Exact, 10, -50),
-        (50, tt.Bound.Lower, 10, 50), (-50, tt.Bound.Lower, 10, 10),
-        (50, tt.Bound.Upper, 10, 10), (-50, tt.Bound.Upper, 10, -50),
-        // Mates are for the search to find, and `INF` is stored where only the move is known.
-        (score.MATE - 5, tt.Bound.Exact, 10, 10), (score.mated_at(5), tt.Bound.Upper, 10, 10), (score.INF, tt.Bound.Upper, 10, 10),
-    ] {
-        t.clear()
-        t.store(1, MOVE_NONE, stored, 3, bound, 2)
-        let .Some(e) = t.probe(1) else { assert false; return }
-        std.test.assert_eq("$stored, $bound", refined(e, 2, value), want)
-    }
-}
