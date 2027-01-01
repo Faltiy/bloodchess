@@ -373,20 +373,20 @@ bloodchess.exe hidden
 Searches the 18 positions in `src/hidden.blood` and prints the nodes each needs. It takes about a second, the numbers are the same on every run of a build, and it exits with 1 if a position is not solved within its limit. `blood test` checks the same, so the gate and CI do too.
 
 - **What counts as solved:** the shortest mate, for the side that has it. Two positions are judged more loosely. In `8/8/3B4/KN4R1/4k1B1/1P6/8/8 w` a mate in 7 will do instead of 6. In `8/8/p1p5/1p5p/1P5p/8/PPP2K1p/4R1rk w` it is enough to find `e1f1` and not think it loses: it mates in 10, but the search still calls it a draw after 10 million nodes. With any one of razoring, late move and futility pruning, reverse futility pruning or null moves turned off, it finds that mate.
-- **The limits** are ten times the nodes needed on 2026-12-31, rounded, and at least 20,000. A change that only reorders moves shifts the numbers: for two earlier builds (`51f84ca`, `66d9f67`), each was between 0.5 and 1.5 times today's. A fault in the pruning costs far more, or hides the mate for good.
+- **The limits** are ten times the nodes needed on 2026-12-31, rounded, and at least 20,000. A change that only reorders moves shifts the numbers: for two earlier builds (`51f84ca`, `66d9f67`), each was between 0.5 and 1.5 times that day's. Mate distance pruning (#282) came later and left them the same or lower, so the limits were kept.
 - **The solutions are proven** by trying every move, without the search. A slow test does so up to mate in 4, and checks that the key is the only one and that the zugzwangs are real. The mates in 6 and 10 were proven once with a separate solver, which is too slow for a test. That every move but `e1f1` loses is only what a deep search without forward pruning says.
 - **If one is missed,** first find out which pruning hides it, by turning the methods off one at a time. Raise a limit only if the change wins its match and the mate is still found, and say so in the pull request.
 
-Each of these faults, made on purpose, is caught:
+Faults made on purpose, before and after mate distance pruning (bench 210,069). It finds some mates so much sooner that the last two are no longer caught. They need at most 6 times the nodes on any position, so tighter limits would not safely catch them; other positions might:
 
-| Fault | Positions missed |
-|---|---|
-| Late move pruning drops checks too | 6 |
-| Passing is allowed with only king and pawns, and never confirmed | 5 |
-| Razoring does not look for quiet checks | 3 |
-| Root moves do not keep half their depth | 3 |
-| Pruning of moves that lose material drops checks too | 1 |
-| Quiescence search does not notice check | 1 |
+| Fault | Missed before | Missed now |
+|---|---|---|
+| Late move pruning drops checks too | 6 | 2 |
+| Passing is allowed with only king and pawns, and never confirmed | 5 | 4 |
+| Razoring does not look for quiet checks | 3 | 2 |
+| Root moves do not keep half their depth | 3 | 2 |
+| Pruning of moves that lose material drops checks too | 1 | 0 |
+| Quiescence search does not notice check | 1 | 0 |
 
 ---
 
