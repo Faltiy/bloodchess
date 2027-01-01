@@ -323,22 +323,3 @@ pub fn perft(mut b: board.Board, depth: u64) -> u64 {
     }
     nodes
 }
-
-/// `perft` split by first move, one `e2e4: 20` per line and then the total. Comparing it with
-/// another engine's output shows which move a wrong count comes from.
-pub fn perft_divide(mut b: board.Board, depth: u64) -> str requires depth > 0 {
-    let moves = MoveList.new()
-    legal(b, mut moves)
-    let out = ""
-    let total: u64 = 0
-    for i in 0..moves.len() {
-        let m = moves.at(i)
-        b.make_move(m)
-        let nodes = perft(mut b, depth - 1)
-        b.unmake_move(m)
-        out.push("${b.setup.to_uci(m)}: $nodes\n")
-        total += nodes
-    }
-    out.push("\nNodes: $total\n")
-    out
-}

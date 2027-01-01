@@ -2,8 +2,8 @@
 
 > **Status:** Living backlog v0.4 (full overlap audit + missed gaps added)  
 > **Repository:** `Faltiy/bloodchess` (public)  
-> **Language:** Blood `v0.0.27` (pre-alpha; Windows `x86_64-pc-windows-msvc` is experimental)  
-> **Last Updated:** 2026-12-31
+> **Language:** Blood `v0.0.28` (pre-alpha; Windows `x86_64-pc-windows-msvc` is experimental)  
+> **Last Updated:** 2027-01-01
 
 This document captures the engineering issues that take `bloodchess` from its first scaffold to a verified, rock-solid, club-level UCI chess engine — plus polish and v2 stretch goals. Each one has a GitHub Issue on `Faltiy/bloodchess`, which shows whether it is still open.
 
@@ -62,6 +62,7 @@ flowchart LR
 | **Attribution** | `BC-171` | 1 | Credit Claude Code in the README, not as a contributor |
 | **Top-Engine Study, December 2026** | `BC-172` – `BC-181` | 10 | Longer test matches, matches that can be continued, training games with a net, hash table near the 50-move limit, mate distance, four search ideas, larger nets, Chess960, documents, overview |
 | **Measured Weaknesses, January 2027** | `BC-182` – `BC-185` | 4 | Winning simple endgames in fast games, tactics lost since BC-144, caution in endgames, puzzles sorted by theme |
+| **Full Review, January 2027** | `BC-186` – `BC-191` | 6 | Correction keys in Chess960, fuzzing Chess960, slow tests and Windows in CI, interrupting `perft`, refused FENs, endgame tables with 5 men |
 
 ---
 
@@ -2291,6 +2292,88 @@ Found by measuring the engine, not by reading about others.
   - Every `bm` is legal in its position, checked by a test.
   - The weakest themes that are clearly below the rest have a follow-up issue, or a note in #322.
   - No change to the search, so `bench.txt` stays the same.
+
+---
+
+## Full Review, January 2027 (`BC-186`–`BC-191`)
+
+Found by reading the engine at `3f69073` and running its tests, the fuzz test and trials of our own. Nothing else failed: all normal and slow tests, `bench`, 1,500 fuzz scenarios and the shutdown test passed.
+
+### BC-186 — Correct the correction history keys after Chess960 castling (`src/corrections.blood`) (#352)
+- **Priority:** `P2` | **Labels:** `bug`, `search` | **Depends on:** nothing. Follows BC-083 (#83) and BC-179 (#268)
+- **Scope:**
+  - `Keys.after` assumes that the rook castles from the a- or h-file, and guesses the side from the direction the king moves. In Chess960 both can be wrong, and the keys then no longer fit the position for the rest of the line.
+  - Confirmed in the engine at `3f69073`: after castling in `1r2k1r1/8/8/8/8/8/8/1R2K1R1 w GBgb - 0 1`, and in `rk5r/8/8/8/8/8/8/RK5R w HAha - 0 1`, the keys differ from `Keys.of`. Normal castling is right.
+  - The effect is small: corrections are read from and written to the wrong entries. It cannot cause an illegal move, and the next search starts with the right keys.
+  - Take the squares from `b.setup.rook_squares(m)`, as `src/tracker.blood` does. A trial of this fixed both positions and kept the `bench` number.
+- **Acceptance Criteria:**
+  - "the keys follow every kind of move" in `src/corrections_tests.blood` also covers Chess960 castling, fails before the fix and passes after it.
+  - `bench.txt` stays the same.
+
+### BC-187 — Run the fuzz test in Chess960 too (`scripts/uci_fuzz.py`) (#353)
+- **Priority:** `P2` | **Labels:** `testing`, `uci` | **Depends on:** nothing. Follows BC-179 (#268)
+- **Scope:**
+  - `scripts/uci_fuzz.py` never turns Chess960 on: it sends `UCI_Chess960` only without a value, with `x` and with `false`. `scripts/diff_fuzz.py --chess960` compares the move generator and plays no search, and CI does not run it. So no automatic test plays whole Chess960 games with the search.
+  - BC-186 (#352) got through that gap: BC-083 and BC-179 each passed their own tests, and nothing tested them together.
+  - Set the option to `true` in some scenarios, start from shuffled positions, and teach the script's own judge that castling is the king taking its rook.
+  - Add a search test that plays castling moves from Chess960 positions and compares everything kept from move to move with the same worked out from nothing: hash, evaluation sums, net sums and correction keys.
+  - A check by hand on 2027-01-01 at `3f69073` found no illegal move: 400 games from random Chess960 starts, 46,824 engine moves at 1,500 nodes with 520 castlings, judged by python-chess.
+- **Acceptance Criteria:**
+  - CI plays Chess960 scenarios, and the script says how many.
+  - The new search test fails with BC-186 unfixed and passes with it fixed.
+
+### BC-188 — Run the slow tests and a Windows build in CI (`.github/workflows/verify.yml`) (#354)
+- **Priority:** `P2` | **Labels:** `testing`, `toolchain` | **Depends on:** nothing. Follows BC-006 (#6)
+- **Scope:**
+  - **Slow tests:** CI skips them unless someone starts it by hand. Several pull requests say that they were not run, such as #312, #342 and #350. All 16 pass at `3f69073`, and took 45 seconds with compiling on a cloud machine with 2 cores. That is cheap enough for every pull request.
+  - **Windows:** it is the primary target (section 5 of `docs/writeup.md`) and experimental in Blood, but the only CI job runs on Linux, and many pull requests say that Windows was not tested. Add a job that builds the engine and runs the normal tests, `bench` and a short fuzz and shutdown test there.
+  - **Every merge:** `cancel-in-progress` also applies to `main`. When several pull requests are merged within minutes, only the last gets a result: 8 of the last 30 runs on `main` were cancelled. Cancel only runs of pull requests.
+- **Acceptance Criteria:**
+  - A pull request that breaks a slow test, or only the Windows build, fails CI.
+  - Two merges in a row both get a finished run.
+  - The Blood version and its checksums still stand in one place.
+
+### BC-189 — Let `quit` and `stop` end `perft` and `bench` (`src/uci.blood` + `src/link.blood`) (#355)
+- **Priority:** `P3` | **Labels:** `bug`, `uci` | **Depends on:** nothing. Follows BC-035 (#35)
+- **Scope:**
+  - `go perft`, `perft` and `bench` do not listen while they run. After `go perft 7` and then `quit`, the engine was still running 15 seconds later, and the same with `bench 25`. `isready` is not answered during `go perft 7` either. Measured on 2027-01-01 at `3f69073`.
+  - The code comments say so, but depths up to 20 are accepted. A typing mistake then leaves a process that has to be killed, and a GUI or script that closes the engine at that moment leaves it behind, using a whole core.
+  - Look for `quit`, `stop` and a closed stdout now and then. Keep `movegen.perft` itself as quick as it is, because its speed is measured.
+  - After `stop`, say that the count is not complete. A partial `bench` must not print a node count that looks like the real one.
+  - At the end of input a command still finishes first, so that commands can be piped in from a file.
+- **Acceptance Criteria:**
+  - `scripts/shutdown_test.py` covers `quit` during `go perft 7` and `bench 25`, and both end within its usual limit.
+  - `isready` is answered during both.
+  - `perft` and `bench` print the same as before when nothing interrupts them, and `scripts/speed.py` shows no loss.
+
+### BC-190 — Do not play on in the old position after a refused FEN (`src/fen.blood` + `src/uci.blood`) (#356)
+- **Priority:** `P3` | **Labels:** `bug`, `uci` | **Depends on:** nothing. Follows BC-019 (#19) and BC-127 (#127)
+- **Scope:**
+  - A FEN that breaks a rule is refused with an `info string`, and the old position stays. The next `go` then answers with a move for that old position. A GUI takes it for a move in the new one, where it is usually illegal.
+  - Three kinds of FEN are refused although the position is clear. Each was tried on 2027-01-01 at `3f69073`:
+    - `8/8/8/4k3/8/8/4P3/4K3 w - - 0 0`: move number 0. `src/viriformat.blood` already reads it as 1.
+    - `4k3/8/8/8/8/8/8/4K2R w KQkq - 0 1`: castling rights without the rook or king. Drop those rights.
+    - `4k3/8/8/8/8/4P3/8/4K3 b - e3 0 1`: an en passant square that no pawn can have skipped. Drop it.
+  - Accept these from `position`, with an `info string` that says what was changed. Keep the strict reader for test files and training data, where a mistake should be noticed.
+  - After a FEN that is still refused, answer `go` with `bestmove 0000` and the reason, until a good `position` or `ucinewgame` arrives. This changes section 4.7 of `docs/writeup.md`, which now says that the old position stays.
+- **Acceptance Criteria:**
+  - Tests in `src/uci_tests.blood` cover the three FENs, and a `go` after one that cannot be read.
+  - `from_fen` stays as strict as it is, and its tests pass unchanged.
+  - Section 4.7 describes the new behavior, and `scripts/uci_fuzz.py` expects it.
+
+### BC-191 — Check the endgame tables with 5 men, and measure what tables gain (`src/syzygy.blood` + `docs/writeup.md`) (#357)
+- **Priority:** `P3` | **Labels:** `testing`, `search` | **Depends on:** nothing. Follows BC-067 (#67)
+- **Scope:**
+  - The engine offers `SyzygyPath` for up to 5 men, but section 4.30 of `docs/writeup.md` and the README say that files with 5 men were never tried, and the gain in strength was not measured. #67 is closed, so nothing keeps track of that.
+  - Some positions come up only with 5 men, such as three pawns on one side, or two against one. An error in reading those would not crash: the engine would trust a wrong result.
+  - Repeat the checks of section 4.30 with the 5-men files: WDL and DTZ of random positions against python-chess, en passant included, and endings played out with a random halfmove clock.
+  - Measure the time to load all of them and the memory they take. `src/syzygy.blood` expects less than 400 MB for WDL.
+  - Play a match with tables against the same build without, and one on the clock, since each lookup costs time.
+  - Do not commit the files.
+- **Acceptance Criteria:**
+  - Section 4.30 has the 5-men results and no longer lists them as not checked, or a follow-up issue has the differences.
+  - Both matches are in section 7.1, whatever the result.
+  - The README no longer says that they are not tested.
 
 ---
 

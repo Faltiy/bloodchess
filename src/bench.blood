@@ -57,8 +57,8 @@ pub struct Totals {
 
 /// Searches every position `depth` plies deep. Each gets a new `Searcher`, so nothing learned
 /// from one position, or from a game being played, can change the count. Only the searches are
-/// timed: filling a new table takes about as long as a shallow search.
-pub fn run(depth: u64) -> Totals needs { std.sys.Clock } fails { board.FenError } {
+/// timed: filling a new table takes about as long as a shallow search. `None` if it was stopped.
+pub fn run(depth: u64) -> Option<Totals> needs { std.sys.Clock, search.Control } fails { board.FenError } {
     let nodes: u64 = 0
     let time_ns: u64 = 0
     let counts = stats.Counts {}
@@ -67,11 +67,12 @@ pub fn run(depth: u64) -> Totals needs { std.sys.Clock } fails { board.FenError 
         let s = search.Searcher.new(HASH_MB)
         if stats.ENABLED { std.mem.swap(mut s.stats, mut counts) }
         let start = std.sys.Clock.now()
-        provide { search.Control.Quiet } { nodes += s.run(mut b, search.Limits { depth }).nodes }
+        nodes += s.run(mut b, search.Limits { depth }).nodes
         time_ns += std.sys.Clock.now().saturating_sub(start)
         if stats.ENABLED { std.mem.swap(mut s.stats, mut counts) }
+        if search.Control.stop_requested() { return .None }
     }
-    Totals { nodes, time_ms: time_ns / 1_000_000, stats: counts }
+    .Some(Totals { nodes, time_ms: time_ns / 1_000_000, stats: counts })
 }
 
 /// The result as text. OpenBench and Fishtest look for the first and last line, so a

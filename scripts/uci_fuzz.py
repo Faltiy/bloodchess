@@ -12,6 +12,8 @@ answers a `go` with an illegal move or not at all, or ends up in the wrong posit
 A scenario's commands depend only on its seed, so `--seed N --scenarios 1` sends them again.
 The timing differs a little from run to run.
 
+A quarter of the scenarios play Chess960 from shuffled first ranks.
+
 Legal moves come from a second, calm process of the same engine (`go perft 1`), whose move
 generator has its own tests. It gets only the `position` commands, one at a time.
 """
@@ -25,6 +27,8 @@ import subprocess
 import sys
 import threading
 import time
+
+from diff_fuzz import shuffled_start
 
 LONG_GAME_PLIES = 1000
 # Clearing a table of 1 GB can take over a second by itself.
@@ -46,7 +50,10 @@ BAD_POSITIONS = [
     b"position fen 9/9/9/9/9/9/9/9 w - - 0 1", b"position startpos moves e2e5", b"position startpos moves",
     b"position startpos moves e2e4 e2e4", b"position startpos moves \xff\xfe e2e4", b"position startpos junk",
     b"position fen rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 99999999999999999999 1",
+    b"position fen 8/8/8/4k3/8/8/4P3/4K3 w - - 0 0", b"position fen 4k3/8/8/8/8/8/8/4K2R w KQkq - 0 1",
+    b"position fen 4k3/8/8/8/8/4P3/8/4K3 b - e3 0 1",
 ]
+CHESS960 = b"setoption name UCI_Chess960 value "
 BAD_OPTIONS = [
     b"setoption name Threads value 0", b"setoption name Threads value 1", b"setoption name Threads value 2",
     b"setoption name Threads value x", b"setoption name Threads",
@@ -174,13 +181,23 @@ class Judge:
 
     def __init__(self, path):
         self.engine = Engine(path, 10)
+        self.refused = False
+
+    def use_chess960(self, on):
+        """Counts from the next position. Castling is then the king taking its own rook."""
+        self.engine.send(CHESS960 + (b"true" if on else b"false") + b"\n")
 
     def position(self, line):
-        """Sends a command that sets the position. Returns the FEN and the legal moves."""
+        """Sends a command that sets the position. Returns the FEN and the legal moves, none after a refused FEN."""
         self.engine.send(line + b"\nd\ngo perft 1\n")
-        fen = self.engine.until("Fen: ")[-1][5:]
+        got = self.engine.until("Fen: ")
+        fen = got[-1][5:]
+        if any(x.startswith("info string position ignored") for x in got):
+            self.refused = True
+        elif line.split()[:1] == [b"ucinewgame"] or line.split()[1:2] in ([b"startpos"], [b"fen"]):
+            self.refused = False
         moves = [x.split(":")[0] for x in self.engine.until("Nodes: ") if ": " in x and not x.startswith(("Key", "Nodes"))]
-        return fen, moves
+        return fen, [] if self.refused else moves
 
     def bad_line(self, fen, lines):
         """The first of these lines of moves that is not legal from `fen`, or None. Forgets the position."""
@@ -193,30 +210,39 @@ class Judge:
         return None
 
 
-def occupied(fen):
-    squares = set()
+def pieces(fen):
+    """The piece letter on every square that has one."""
+    squares = {}
     for row, text in enumerate(fen.split()[0].split("/")):
         file = 0
         for c in text:
             if c.isdigit():
                 file += int(c)
             else:
-                squares.add("abcdefgh"[file] + str(8 - row))
+                squares["abcdefgh"[file] + str(8 - row)] = c
                 file += 1
     return squares
 
 
-def random_game(judge, rng, plies, calm):
-    """A `position` command with up to `plies` random moves. A calm game avoids captures, to last."""
-    fen, legal = judge.position(b"position startpos")
+def castling(fen, legal):
+    """The moves that castle in Chess960, where the king takes its own rook."""
+    on = pieces(fen)
+    return [m for m in legal if on.get(m[:2]) in ("K", "k") and on.get(m[2:4]) == {"K": "R", "k": "r"}[on[m[:2]]]]
+
+
+def random_game(judge, rng, plies, calm, start=b"position startpos"):
+    """A `position` command with up to `plies` random moves. A calm game avoids captures, to last. In
+    Chess960 a side that can castle often does."""
+    fen, legal = judge.position(start)
     moves = []
     while legal and len(moves) < plies:
         if calm:
-            full = occupied(fen)
+            full = pieces(fen)
             legal = [m for m in legal if m[2:4] not in full] or legal
-        moves.append(rng.choice(legal))
+        rooks = castling(fen, legal)
+        moves.append(rng.choice(rooks if rooks and rng.random() < 0.5 else legal))
         fen, legal = judge.position(f"position fen {fen} moves {moves[-1]}".encode())
-    return b"position startpos moves " + " ".join(moves).encode(), len(moves)
+    return start + b" moves " + " ".join(moves).encode(), len(moves)
 
 
 def long_game(judge, rng):
@@ -226,8 +252,8 @@ def long_game(judge, rng):
             return line
 
 
-def damaged_fen(rng):
-    fen = bytearray(rng.choice(FENS).encode())
+def damaged_fen(rng, fen):
+    fen = bytearray(fen.encode())
     for _ in range(rng.randint(1, 3)):
         at = rng.randrange(len(fen))
         what = rng.randrange(3)
@@ -251,6 +277,8 @@ class Scenario:
         # What each unanswered `go` may be answered with.
         self.owed = []
         self.uses_big_hash = self.rng.random() < 0.01
+        self.chess960 = self.rng.random() < 0.25
+        judge.use_chess960(self.chess960)
         self.fen, self.legal = judge.position(b"ucinewgame")
         self.engine = Engine(path, timeout)
 
@@ -264,6 +292,13 @@ class Scenario:
         self.log.append(ms)
         time.sleep(ms / 1000)
 
+    def bad_option(self):
+        # The calm process does not see options, so Chess960 stays on.
+        return self.rng.choice([x for x in BAD_OPTIONS if not (self.chess960 and x == CHESS960 + b"false")])
+
+    def some_fen(self):
+        return shuffled_start(self.rng) if self.chess960 and self.rng.random() < 0.7 else self.rng.choice(FENS)
+
     def set_position(self, line):
         self.fen, self.legal = self.judge.position(line)
         return line
@@ -274,15 +309,16 @@ class Scenario:
         if kind < 2:
             line = b"position startpos"
         elif kind < 4:
-            line = b"position fen " + rng.choice(FENS).encode()
+            line = b"position fen " + self.some_fen().encode()
         elif kind < 5:
             line = rng.choice(BAD_POSITIONS)
         elif kind < 6:
-            line = damaged_fen(rng)
+            line = damaged_fen(rng, self.some_fen())
         elif kind < 7:
             line = b"ucinewgame"
         else:
-            line, _ = random_game(self.judge, rng, rng.randrange(30), False)
+            start = b"position fen " + self.some_fen().encode() if self.chess960 else b"position startpos"
+            line, _ = random_game(self.judge, rng, rng.randrange(30), False, start)
         return self.set_position(line)
 
     def go(self, line):
@@ -304,7 +340,10 @@ class Scenario:
                 raise Failure(f"wants to ponder on an illegal move: {' '.join(best)!r} in {fen}")
         if self.owed:
             # The judge was used for other positions. Bad commands must leave it in this one.
+            refused = self.judge.refused
             self.judge.position(b"position fen " + self.fen.encode())
+            if refused:
+                self.judge.position(b"position fen")
         self.owed.clear()
         self.send(b"d", b"isready")
         got = self.engine.until("readyok", timeout)
@@ -328,12 +367,12 @@ class Scenario:
         for _ in range(self.rng.randint(1, 4)):
             self.send(self.go(self.rng.choice(ENDLESS_GO)))
             self.pause()
-            self.send(b"stop", self.any_position(), self.rng.choice(BAD_OPTIONS))
+            self.send(b"stop", self.any_position(), self.bad_option())
 
     def change_during_search(self):
         """What arrives during a search must wait, and must not be lost."""
         self.send(self.go(b"go infinite"))
-        self.send(self.any_position(), self.rng.choice(BAD_OPTIONS), b"stop")
+        self.send(self.any_position(), self.bad_option(), b"stop")
 
     def ready_during_search(self):
         self.send(self.go(b"go infinite"), b"isready", b"isready")
@@ -396,7 +435,7 @@ class Scenario:
         self.send(line)
 
     def options(self):
-        self.send(*(self.rng.choice(BAD_OPTIONS) for _ in range(self.rng.randint(1, 8))))
+        self.send(*(self.bad_option() for _ in range(self.rng.randint(1, 8))))
 
     def garbage(self):
         for _ in range(self.rng.randint(1, 8)):
@@ -468,6 +507,8 @@ class Scenario:
 
     def run(self):
         try:
+            if self.chess960:
+                self.send(CHESS960 + b"true", b"ucinewgame")
             # Half of the runs start with two threads. More would only slow a small machine down.
             if self.rng.random() < 0.5:
                 self.send(b"setoption name Threads value 2")
@@ -519,10 +560,11 @@ def main():
     judges = []
     failures = []
     commands = 0
+    chess960 = 0
     lock = threading.Lock()
 
     def play(seed):
-        nonlocal commands
+        nonlocal commands, chess960
         scenario = None
         try:
             if getattr(local, "judge", None) is None:
@@ -540,6 +582,7 @@ def main():
                 print(f"FAILED seed {seed}: {e}\n{show(scenario.log) if scenario else ''}", flush=True)
         with lock:
             commands += sum(x.count(b"\n") for x in scenario.log if isinstance(x, bytes)) if scenario else 0
+            chess960 += bool(scenario and scenario.chess960)
 
     seeds = range(args.seed, args.seed + args.scenarios)
     with concurrent.futures.ThreadPoolExecutor(args.jobs) as pool:
@@ -549,7 +592,7 @@ def main():
 
     took = time.monotonic() - began
     print(f"{'FAILED' if failures else 'ok'}: {args.scenarios - len(failures)} of {args.scenarios} scenarios passed, "
-          f"{commands} commands, {took:.0f} s")
+          f"{chess960} played Chess960, {commands} commands, {took:.0f} s")
     if failures:
         print("Failed seeds:", *sorted(failures))
     return int(bool(failures))

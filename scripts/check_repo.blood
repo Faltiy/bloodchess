@@ -112,7 +112,9 @@ priv fn problems(listing: str) -> Vec<str> needs { std.sys.Fs } {
 priv fn stdin_text() -> str needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
     let buf = std.bytes.Bytes.new()
     while std.sys.Stdio.read_in(mut buf)? > 0 {}
-    buf.to_str()?
+    let text = buf.to_str()?
+    // Windows PowerShell may begin a pipe with a byte order mark.
+    if text.starts_with("\u{FEFF}") { text[3..text.len()].clone() } else { text }
 }
 
 pub fn main() -> u8 {

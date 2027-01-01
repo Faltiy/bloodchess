@@ -82,6 +82,6 @@ blood lint
 blood build main --opt 3 --lto full -o bloodchess.exe
 ```
 Then it runs `scripts/check_repo.blood` and compares `bloodchess.exe bench` with `bench.txt`.
-After changing `src/link.blood`, `src/main.blood` or how a search stops, also run `python scripts/shutdown_test.py` on the built engine. CI runs it on Linux.
+After changing `src/link.blood`, `src/main.blood` or how a search stops, also run `python scripts/shutdown_test.py` on the built engine. CI runs it on Linux and Windows.
 
 `ENGINE_VERSION` in `src/main.blood` is the only place the version is written. Read it elsewhere with `bloodchess.exe --version`.

@@ -13,10 +13,11 @@ test "positions are valid, different and not over" {
 }
 
 test "the node count repeats and depends on the depth" {
-    provide { std.sys.Clock.Fixed } {
-        let first = run(2)?
-        assert run(2)? == first
-        assert first.nodes > run(1)?.nodes
+    provide { std.sys.Clock.Fixed, search.Control.Quiet } {
+        let .Some(first) = run(2)? else { assert false; return }
+        let .Some(shallow) = run(1)? else { assert false; return }
+        assert first.nodes > shallow.nodes
+        assert run(2)? == .Some(first)
     }
 }
 

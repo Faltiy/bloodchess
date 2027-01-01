@@ -1202,6 +1202,45 @@ test "blocked positions count less with a net too" {
     }
 }
 
+/// Plays every line of `depth` moves as the search does, and compares all that it keeps from move to
+/// move with the same worked out from nothing. Counts the castling moves.
+priv fn keeps_up(mut s: Searcher, mut b: board.Board, ply: u64, depth: u64, mut castles: u64) -> bool {
+    // The board checks its own hash, evaluation sums and king threats.
+    if !b.broken_invariant().is_none() || s.keys[ply] != corrections.Keys.of(b) { return false }
+    if s.tracker.evaluate(b, ply) != s.tracker.net.evaluate(b) { return false }
+    if depth == 0 { return true }
+    let moves = MoveList.new()
+    movegen.legal(b, mut moves)
+    for i in 0..moves.len() {
+        let m = moves.at(i)
+        if m.is_castle() { castles += 1 }
+        make(mut s, mut b, ply, m)
+        let same = keeps_up(mut s, mut b, ply + 1, depth - 1, mut castles)
+        b.unmake_move(m)
+        if !same { return false }
+    }
+    true
+}
+
+test "all that the search keeps from move to move survives Chess960 castling" {
+    let s = Searcher.new(1)
+    s.use_net(.Some(nnue.test_net()))
+    for fen in [
+        // The king stays, it moves towards the other side, the rook stays, and both trade places.
+        "r5kr/pppppppp/8/8/8/8/PPPPPPPP/R5KR w KQkq - 0 1"
+        "rk5r/pppppppp/8/8/8/8/PPPPPPPP/RK5R w KQkq - 0 1"
+        "1r2kr2/pppppppp/8/8/8/8/PPPPPPPP/1R2KR2 w KQkq - 0 1"
+        "2r2kr1/pppppppp/8/8/8/8/PPPPPPPP/2R2KR1 b KQkq - 0 1"
+    ] {
+        let b = board.Board.from_fen_960(fen)?
+        s.keys[0] = corrections.Keys.of(b)
+        s.tracker.start(b)
+        let castles: u64 = 0
+        assert keeps_up(mut s, mut b, 0, 3, mut castles)
+        assert castles > 0
+    }
+}
+
 test "searching with a net never touches the heap" {
     provide { std.sys.Clock.Fixed, Control.Quiet } {
         let s = Searcher.new(1)
