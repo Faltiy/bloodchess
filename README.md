@@ -54,6 +54,10 @@ To find the bad moves in your own games (needs Python):
 python scripts/analyze_pgn.py games.pgn
 ```
 
+## Credits
+
+Built with [Claude Code](https://claude.com/claude-code), Anthropic's coding agent, which wrote much of the code, tests and documentation under the direction of [Faltiy](https://github.com/Faltiy).
+
 ## License
 
 MIT — see [`LICENSE`](LICENSE). Code and data from others, and what to include when you share a built program, are in [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md).

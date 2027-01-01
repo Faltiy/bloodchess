@@ -3,7 +3,7 @@
 > **Status:** Living backlog v0.4 (full overlap audit + missed gaps added)  
 > **Repository:** `Faltiy/bloodchess` (private)  
 > **Language:** Blood `v0.0.27` (pre-alpha; Windows `x86_64-pc-windows-msvc` is experimental)  
-> **Total Tracked Issues:** 170 (`BC-001` through `BC-170`)  
+> **Total Tracked Issues:** 171 (`BC-001` through `BC-171`)  
 > **Last Updated:** 2026-12-31
 
 This document captures every engineering issue required to take `bloodchess` from its current Milestone 0 scaffold (`src/main.blood` stub) to a verified, rock-solid, club-level UCI chess engine — plus polish and v2 stretch goals. It is structured so each issue can be promoted directly into a GitHub Issue on `Faltiy/bloodchess` once reviewed.
@@ -60,6 +60,7 @@ flowchart LR
 | **Evaluation Research Gaps** | `BC-155` – `BC-162` | 8 | 50-move scores in the table, one adjusted evaluation, color-symmetric search, material scaling, evaluation doubt, optimism, false mates, evaluation error report |
 | **Where Stockfish Is Weak** | `BC-163` – `BC-165` | 3 | Mates and zugzwangs hidden by pruning, blocked positions and fortresses, real rating and distance to Stockfish |
 | **Same Search, Less Time** | `BC-166` – `BC-170` | 5 | Honest `bench` timing, full link-time optimization, cheaper evaluation, legality and check tests, all with the same node count |
+| **Attribution** | `BC-171` | 1 | Credit Claude Code in the README, not as a contributor |
 
 ---
 
@@ -2071,6 +2072,18 @@ Changes that make each node cheaper and leave the search exactly as it is. The r
 - **Acceptance Criteria:**
   - Same `bench` node count at depths 5 and 9. All rules and mate tests pass.
   - A test compares the guarded draw tests with the unguarded ones on random positions with few pieces.
+
+---
+
+## Attribution (`BC-171`)
+
+### BC-171 — Keep Claude out of the contributor list (`AGENTS.md` + `.github/`) (#245)
+- **Priority:** `P1` | **Labels:** `documentation`, `toolchain` | **Depends on:** nothing
+- **Scope:**
+  - GitHub counts co-authors as contributors, so commits must not name Claude. `README.md` credits Claude Code instead.
+  - Work through the checklist in #245 until one full pass finds nothing. It covers the rule, a CI check, the history and the other branches.
+- **Acceptance Criteria:**
+  - No commit on `main` names Claude as author, committer or co-author, and CI rejects new ones.
 
 ---
 
