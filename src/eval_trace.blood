@@ -71,13 +71,23 @@ priv fn rook_score(b: board.Board, color: Color) -> (i32, i32) {
 pub fn trace(b: board.Board) -> Trace {
     let (white_material, white_squares) = material_and_squares(b, Color.White)
     let (black_material, black_squares) = material_and_squares(b, Color.Black)
+    let white_passed = passed_pawns(b, Color.White)
+    let black_passed = passed_pawns(b, Color.Black)
     let pieces: Vec<Row> = [
         row("Material", white_material, black_material),
         row("Piece squares", white_squares, black_squares),
-        row("Passed pawns", passed_score(b, Color.White), passed_score(b, Color.Black)),
+        row(
+            "Passed pawns",
+            passed_score(b, Color.White, white_passed),
+            passed_score(b, Color.Black, black_passed),
+        ),
         row("Isolated pawns", isolated_score(b, Color.White), isolated_score(b, Color.Black)),
         row("Rook files", rook_score(b, Color.White), rook_score(b, Color.Black)),
-        row("King distance", (0, king_race(b, Color.White)), (0, king_race(b, Color.Black))),
+        row(
+            "King distance",
+            (0, king_race(b, Color.White, white_passed)),
+            (0, king_race(b, Color.Black, black_passed)),
+        ),
     ]
     let phase: i32 = 0
     let left = b.occupied

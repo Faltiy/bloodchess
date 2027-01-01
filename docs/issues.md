@@ -2012,7 +2012,7 @@ Changes that make each node cheaper and leave the search exactly as it is. The r
 
 **What was measured (2026-12-31, commit `6cffcf6`, Ryzen 5 5600X, other programs running):** no single function dominates, so gains will be small and have to add up. Blood's CPU sampler does not run on Windows, so the samples came from a small script of our own, which cannot tell some private functions apart. On this busy PC, wall time varied by more than the gain of any single code change, even over nine alternating runs. Counting the CPU cycles of the process (`QueryProcessCycleTime`) was steadier but still not enough for gains of a few percent. So do BC-138 (#138) before BC-168 to BC-170, and measure on an idle PC.
 
-**Tried without a gain:** finding the best remaining move in `best_left` with one loop inside `MoveScores`, to save bounds checks.
+**Tried without a gain:** finding the best remaining move in `best_left` with one loop inside `MoveScores`, to save bounds checks. Computing the files with pawns once for rooks and isolated pawns (BC-168).
 
 **Older issues that also save time per node:** BC-074 (#74, generate moves in stages), BC-079 (#79, keep the evaluation in the table) and BC-094 (#94, prefetch the table). They can change the node count, so they may need a match.
 
