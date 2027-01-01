@@ -101,6 +101,7 @@ Commit `7dac46b` of `main`. The project is still changing, and this is not a rel
 | `src/bitboard.blood` | File and rank masks, shifts that never wrap, `pop_lsb` | `std.u64` helpers |
 | `src/zobrist.blood` | SplitMix64 keys for pieces, side, castling and en passant file | `@overflow(wrap)`, compile-time `const` table |
 | `src/board.blood` | 12 piece bitboards + 3 occupancy bitboards, mailbox, incremental hash, attack detection, `make_move` / `unmake_move`, invariant check | Fixed-size history, `priv` fields only `board` can write |
+| `src/castling.blood` | Where castling starts, when it is allowed, and how its moves and rights are written, for normal chess and Chess960 | Normal chess is a compile-time `const` |
 | `src/fen.blood` | FEN reading with typed errors, and writing | `fails { FenError }` |
 | `src/movegen.blood` | Pseudo-legal & legal move generation, also in two halves (captures and queen promotions, and the rest), tests for remembered moves, UCI move parsing, `perft` | Fixed stack buffers (zero heap alloc) |
 | `src/rules.blood` | Mate, stalemate and the draw rules | Exhaustive `match` |
@@ -168,6 +169,7 @@ Commit `7dac46b` of `main`. The project is still changing, and this is not a rel
   - Bits `0..=5`: `from` square (0–63)
   - Bits `6..=11`: `to` square (0–63)
   - Bits `12..=15`: flags (quiet, double pawn push, king/queen castle, capture, en passant, 4 promotion types, 4 capture-promotion types)
+  - Castling holds the king's two squares, also in Chess960, where they can be the same or the second can be the rook's. The flag tells it from a step of the king. Most engines write "king takes own rook" instead; this way the tables indexed by target square, and so `bench`, did not change
 - **Undo stack:** Fixed-size history array storing `captured_piece`, `castling`, `ep_square`, `halfmove_clock`, `zobrist_hash`, the evaluation sums and the king threats — zero allocation, instant `unmake_move`.
 - **Bitboard helpers:**
   - `pop_lsb`: `sq = bb.trailing_zeros()`, `bb = std.u64.clear_lowest(bb)`
@@ -258,7 +260,8 @@ python scripts/match.py new.exe old.exe --nodes 100000 --save games.jsonl   # ca
 - **Commands during a search:** `isready` is answered at once. Everything else except `stop`, `ponderhit` and `quit` waits until the search has given its move, then is carried out in order. So a second `go` starts a second search, and a `setoption` never changes a running one. `stop` without a search does nothing.
 - **Pondering and several lines:** see section 4.22.
 - **Threads:** 1 to 64, 1 unless set (section 4.29). The browser version has only 1.
-- **Chess960:** not supported, so `UCI_Chess960` is not offered, and setting it does nothing. A FEN with castling rights by file (`HAha`), or with rights for a king or rook that is not on its usual square, is refused with an `info string`. A castling move written as the king taking its own rook (`e1h1`) counts as illegal, so it is never played as something else.
+- **Chess960:** set `UCI_Chess960`, which counts from the next `position` or `ucinewgame`. Castling is then the king taking its own rook (`e1h1`), in both directions and only that, because `f1g1` may be a step of the king. FENs may name rooks by file (`HAha`, Shredder-FEN) or as the outermost one on a side (`KQkq`, X-FEN); `d` prints files. The two sides may start from different ranks. Not done yet: training games from shuffled starts (BC-179).
+- **Chess960 without the option:** a FEN with castling rights by file (`HAha`), or with rights for a king or rook that is not on its usual square, is refused with an `info string`. A castling move written as the king taking its own rook (`e1h1`) counts as illegal, so it is never played as something else.
 - **Hostile input:** `scripts/uci_fuzz.py` plays random scenarios with garbage, damaged FENs, impossible clocks, 1,000-ply games and broken pipes. It checks for crashes, silence over 2 seconds, illegal moves and wrong positions. Setting `Hash` to 1024 MB may take longer than that, because the table is cleared first.
 - **Shutting down:** `quit`, end of input, a closed stdout and Ctrl+C each end a running search in under 100 ms (`scripts/shutdown_test.py`). A closed stdout is noticed at the next write. Ctrl+C is left to the operating system: the engine has no files to save, so it needs no handler.
 - **Stopping mid-search:** the answer is always a legal move. It is the last whole depth's move, unless the unfinished depth has already shown another one to be better. From depth 3 on, a depth first looks only within 25 centipawns of the last score; if every move falls below that, nothing from that pass is played, because it says only that all moves are worse than hoped. Stopped before any move was judged, the engine plays the first legal one. `0000` is sent only if no legal move exists, or `searchmoves` allows none.
@@ -472,7 +475,7 @@ Sizes and alignments in bytes, from `std.mem.size_of` and `align_of` on x86-64 L
 
 | Struct | Size | Align | Notes |
 | --- | ---: | ---: | --- |
-| `Board` | 57,592 | 8 | 57,344 of it is the undo history: 1,024 entries |
+| `Board` | 57,728 | 8 | 57,344 of it is the undo history: 1,024 entries; 136 say where castling starts |
 | `UndoInfo` | 56 | 8 | What other engines call `StateInfo`; 24 of it are the king threats |
 | `Move` | 2 | 2 | |
 | `MoveList` | 520 | 8 | 256 moves and a length |

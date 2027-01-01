@@ -113,3 +113,17 @@ test "following moves never touches the heap" {
     let m = movegen.parse_uci(b, "e2e4")?
     assert follow_without_heap(mut t, mut b, m) == t.net.evaluate(b)
 }
+
+test "sums follow Chess960 castling" {
+    let t = Tracker.new(test_net(), 4)
+    for fen in [
+        "4k3/8/8/8/8/8/8/5KR1 w G - 0 1", "4k3/8/8/8/8/8/8/6KR w H - 0 1", "4k3/8/8/8/8/8/8/3RK3 w D - 0 1",
+        "1r2k1r1/8/8/8/8/8/8/1R2K1R1 b GBgb - 0 1",
+    ] {
+        let b = board.Board.from_fen_960(fen)?
+        t.start(b)
+        let k = Kinds { castles: 0, en_passant: 0, promotions: 0, capturing_promotions: 0 }
+        assert agrees_everywhere(mut t, mut b, 0, 2, mut k)
+        assert k.castles > 0
+    }
+}

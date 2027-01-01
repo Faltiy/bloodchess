@@ -61,6 +61,7 @@ BAD_OPTIONS = [
     b"setoption name EvalFile", b"setoption name EvalFile value", b"setoption name EvalFile value <empty>",
     b"setoption name EvalFile value no such file.net", b"setoption name EvalFile value .",
     b"setoption name EvalFile value \xff\x00", b"setoption name EvalFile value " + os.fsencode(os.path.abspath(__file__)),
+    b"setoption name UCI_Chess960", b"setoption name UCI_Chess960 value x", b"setoption name UCI_Chess960 value false",
     b"setoption name MultiPV", b"setoption name MultiPV value x", b"setoption name Ponder value true",
     b"setoption name BookFile", b"setoption name BookFile value", b"setoption name BookFile value <empty>",
     b"setoption name BookFile value no such file.bin", b"setoption name BookFile value .",

@@ -36,9 +36,10 @@ pub fn Checks.given_by(c: Checks, b: board.Board, m: Move) -> bool {
     if bitboard.has(c.shields, m.from()) && !bitboard.has(attacks.line(c.king, m.from()), m.to()) { return true }
     if m.is_promotion() { return c.promotion_checks(b, m) }
     if m.is_castle() {
-        // The rook lands between the king's two squares and looks past where the king stood.
-        let rook = Square.from_index((m.from().index() + m.to().index()) / 2)
-        return bitboard.has(attacks.rook(rook, b.occupied & ~bitboard.of(m.from())), c.king)
+        // The rook looks past where both pieces stood, but not past the king's new square.
+        let (rook_from, rook_to) = b.setup.rook_squares(m)
+        let after = b.occupied & ~bitboard.of(m.from()) & ~bitboard.of(rook_from) | bitboard.of(m.to())
+        return bitboard.has(attacks.rook(rook_to, after), c.king)
     }
     m.is_en_passant() && c.en_passant_uncovers(b, m)
 }

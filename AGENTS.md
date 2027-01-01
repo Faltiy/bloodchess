@@ -35,7 +35,7 @@ Club-level UCI chess engine written from scratch in **Blood** (`v0.0.28`).
 - Put tests beside the code in `src/foo_tests.blood`. A top-level `tests/` folder is silently ignored because the manifest sets `src: "src"`.
 - Tag long tests `@tag("slow")`. The normal gate skips them; `scripts/verify.ps1 -Slow` runs everything, optimized, and is required for changes to the board, attacks or move generation.
 - After changing `src/uci.blood` or `src/link.blood`, run `python scripts/uci_fuzz.py` on the built engine. CI runs a short version.
-- After changing `src/movegen.blood`, `src/board.blood` or `src/attacks.blood`, also run `python scripts/diff_fuzz.py path/to/stockfish` if you have a Stockfish build. It takes about 30 seconds. CI does not run it.
+- After changing `src/movegen.blood`, `src/board.blood` or `src/attacks.blood`, also run `python scripts/diff_fuzz.py path/to/stockfish` if you have a Stockfish build, once more with `--chess960`. It takes about 30 seconds. CI does not run it.
 - After changing the math in `src/nnue.blood`, run `python scripts/net_check.py` on a trained net too (`docs/training.md`). It needs the built trainer, so CI does not run it.
 - Property tests use the built-in tape, `test "name" (seed: u64, mut t: std.Tape)`, which shrinks failures. `pkg/verify` is not a dependency.
 - Benchmarks are `pub fn bench_*(mut b: std.perf.Bencher) -> u64` in `src/benches.blood`, with no `needs`, `fails`, `requires` or type parameters. Run them with `blood bench`.

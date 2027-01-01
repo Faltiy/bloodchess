@@ -3,7 +3,7 @@
 
 """Compares our move generator with Stockfish's on thousands of random positions.
 
-    python scripts/diff_fuzz.py path/to/stockfish [engine] [--positions 10000] [--seed 0]
+    python scripts/diff_fuzz.py path/to/stockfish [engine] [--positions 10000] [--seed 0] [--chess960]
 
 Needs only Python and any Stockfish build. Random games start from the positions below and
 prefer castling, promotions, en passant and checks. After every move both engines must agree on:
@@ -12,6 +12,8 @@ prefer castling, promotions, en passant and checks. After every move both engine
 - every legal move, and the number of positions 1 to --depth moves after it
 - the en passant square, whenever a pawn can really capture there
 - the end of the game: `bestmove 0000` for checkmate and stalemate
+
+With --chess960 the games start from shuffled first ranks, another one for each side.
 
 Half of the positions are sent as a FEN, the rest as the game's whole move list. On a mismatch
 the script prints the shortest position it can find that still shows it, and stops that game.
@@ -68,6 +70,35 @@ STARTS = [
 ]
 
 
+def shuffled_start(rng):
+    """A Chess960 start position with the two sides shuffled apart, as training games have it."""
+    def rank():
+        squares = [None] * 8
+        squares[rng.randrange(0, 8, 2)] = "b"
+        squares[rng.randrange(1, 8, 2)] = "b"
+        for piece in "qnn":
+            squares[rng.choice([i for i in range(8) if squares[i] is None])] = piece
+        for piece in "rkr":
+            squares[squares.index(None)] = piece
+        return "".join(squares)
+
+    # Without some of the pieces, castling comes up much more often.
+    def thinned(text, keep):
+        return "".join(c if c in "rk" or rng.random() < keep else "1" for c in text)
+
+    keep = rng.choice([1, 0.5, 0.2])
+    black, white = thinned(rank(), keep), thinned(rank(), keep)
+    # The pawns around each king stay, so that it does not start in check.
+    def pawns(back):
+        king = back.index("k")
+        return "".join("p" if abs(i - king) < 2 or rng.random() < keep else "1" for i in range(8))
+
+    fen = "/".join([black, pawns(black), "8", "8", "8", "8", pawns(white).upper(), white.upper()])
+    for n in range(8, 1, -1):
+        fen = fen.replace("1" * n, str(n))
+    return fen + " w KQkq - 0 1"
+
+
 class EngineError(Exception):
     pass
 
@@ -75,7 +106,7 @@ class EngineError(Exception):
 class Engine:
     """An engine process whose output is read as it comes, so that it never blocks on a full pipe."""
 
-    def __init__(self, path):
+    def __init__(self, path, chess960=False):
         self.path = path
         self.setup = "starting"
         self.p = subprocess.Popen([path], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
@@ -83,6 +114,8 @@ class Engine:
         threading.Thread(target=self.read_out, daemon=True).start()
         self.send("uci")
         self.until("uciok")
+        if chess960:
+            self.send("setoption name UCI_Chess960 value true")
 
     def read_out(self):
         for line in self.p.stdout:
@@ -166,7 +199,8 @@ def kind(board, move):
     piece = board[move[:2]].lower()
     if len(move) == 5:
         return "promotion"
-    if piece == "k" and abs(ord(move[0]) - ord(move[2])) == 2:
+    # In Chess960 the king takes its own rook.
+    if piece == "k" and (abs(ord(move[0]) - ord(move[2])) == 2 or board.get(move[2:4]) == ("R" if board[move[:2]] == "K" else "r")):
         return "castling"
     if piece == "p" and move[0] != move[2] and move[2:4] not in board:
         return "en passant"
@@ -196,10 +230,10 @@ def comparable(fen, moves):
 
 
 class Pair:
-    def __init__(self, ours, reference):
-        self.ours = Engine(ours)
+    def __init__(self, ours, reference, chess960):
+        self.ours = Engine(ours, chess960)
         try:
-            self.reference = Engine(reference)
+            self.reference = Engine(reference, chess960)
         except EngineError:
             self.ours.close()
             raise
@@ -280,10 +314,10 @@ class Totals:
         return self.wanted is not None and len(self.seen) >= self.wanted
 
 
-def play(pair, seed, depth, totals):
+def play(pair, seed, depth, totals, chess960):
     """Plays one random game, comparing after every move. Returns False on a mismatch."""
     rng = random.Random(seed)
-    start = STARTS[seed % len(STARTS)]
+    start = shuffled_start(rng) if chess960 else STARTS[seed % len(STARTS)]
     moves = []
     fen = start
     while True:
@@ -327,6 +361,7 @@ def main():
     parser.add_argument("--games", type=int, help="play this many games instead")
     parser.add_argument("--seed", type=int, default=0, help="seed of the first game; the others count up from it")
     parser.add_argument("--depth", type=int, default=3)
+    parser.add_argument("--chess960", action="store_true", help="play Chess960 from shuffled starts")
     parser.add_argument("--jobs", type=int, default=4)
     args = parser.parse_args()
     if min(args.positions, args.depth, args.jobs) < 1 or (args.games is not None and args.games < 1):
@@ -349,8 +384,8 @@ def main():
                     seed = args.seed + totals.games
                     totals.games += 1
                 if pair is None:
-                    pair = Pair(*paths)
-                play(pair, seed, args.depth, totals)
+                    pair = Pair(*paths, args.chess960)
+                play(pair, seed, args.depth, totals, args.chess960)
         except EngineError as e:
             with totals.lock:
                 totals.broken.append(str(e))

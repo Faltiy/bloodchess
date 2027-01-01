@@ -36,13 +36,16 @@ priv const RAW_CASTLE: u16 = 8
 priv const RAW_PROMOTION: u16 = 12
 
 /// A game being recorded. Call `add` for each move, then `finish`.
-pub struct Recorder { priv bytes: std.bytes.Bytes }
+pub struct Recorder {
+    priv bytes: std.bytes.Bytes
+    priv setup: board.CastlingSetup
+}
 
 /// Starts a game from `b`, which need not be the usual start position.
 pub fn Recorder.new(b: board.Board) -> Recorder {
     let out = std.bytes.Bytes.with_capacity(1024)
     push_position(mut out, b)
-    Recorder { bytes: move out }
+    Recorder { bytes: move out, setup: b.setup }
 }
 
 /// Records that `side` played `m`, and the search score behind it from `side`'s point of view.
@@ -53,7 +56,7 @@ pub fn Recorder.add(mut r: Recorder, side: Color, m: Move, value: i32) requires 
     } else {
         value
     }
-    r.bytes.push_u16_le(raw_move(m))
+    r.bytes.push_u16_le(raw_move(r.setup, m))
     r.bytes.push_u16_le((if side == Color.White { shown } else { -shown }).to_u16())
 }
 
@@ -91,29 +94,23 @@ priv fn push_position(mut out: std.bytes.Bytes, b: board.Board) {
 
 priv fn piece_code(b: board.Board, s: Square) -> u64 {
     let p = b.piece_at(s)
-    let right = castling_corner(s)
-    let kind = if right != NO_CASTLING && b.castling.has(right) { UNMOVED_ROOK } else { p.kind().index() }
+    let kind = if may_castle(b, s) { UNMOVED_ROOK } else { p.kind().index() }
     if p.color() == Color.Black { kind | BLACK_PIECE } else { kind }
 }
 
-/// The castling right that belongs to a rook on a corner square, or none elsewhere.
-priv fn castling_corner(s: Square) -> CastlingRights {
-    match s.index() {
-        0 => WHITE_QUEENSIDE
-        7 => WHITE_KINGSIDE
-        56 => BLACK_QUEENSIDE
-        63 => BLACK_KINGSIDE
-        _ => NO_CASTLING
+/// Whether the rook on `s` may still castle.
+priv fn may_castle(b: board.Board, s: Square) -> bool {
+    for us in [Color.White, Color.Black] {
+        for kingside in [true, false] {
+            if b.castling.has(board.castling_right(us, kingside)) && b.setup.rook_of(us, kingside) == s { return true }
+        }
     }
+    false
 }
 
 /// A move as the file writes it. Castling goes from the king to its own rook.
-priv fn raw_move(m: Move) -> u16 {
-    let to = if m.is_castle() {
-        Square.new(if m.flags() == FLAG_KING_CASTLE { 7 } else { 0 }, m.to().rank())
-    } else {
-        m.to()
-    }
+priv fn raw_move(setup: board.CastlingSetup, m: Move) -> u16 {
+    let to = if m.is_castle() { setup.rook_squares(m).0 } else { m.to() }
     let top = if m.is_promotion() {
         RAW_PROMOTION + (m.flags() & 3)
     } else if m.is_castle() {
@@ -205,16 +202,21 @@ priv fn skip_extensions(data: [u8], from: u64) -> u64 fails { ReadError } {
 priv fn find_move(mut b: board.Board, raw: u16) -> Option<Move> {
     let moves = MoveList.new()
     movegen.legal(b, mut moves)
-    for i in 0..moves.len() { if raw_move(moves.at(i)) == raw { return .Some(moves.at(i)) } }
+    for i in 0..moves.len() { if raw_move(b.setup, moves.at(i)) == raw { return .Some(moves.at(i)) } }
     .None
 }
 
-/// Goes through FEN, whose reader already refuses every impossible position.
+/// Goes through FEN, whose reader already refuses every impossible position. It is read as Chess960 if
+/// a king or rook that may castle is not on its usual square.
 priv fn read_position(data: [u8], pos: u64) -> board.Board fails { ReadError } {
     let occupied = std.bytes.load_u64_le(data, pos)
     if occupied.popcount() > 32 { fail .BadPosition }
     let squares: [Piece; 64] = [NO_PIECE; 64]
-    let rights = NO_CASTLING
+    // Both ways to write the castling field, and whether the usual one will do.
+    let usual_rights = ""
+    let rook_files = ""
+    let usual = true
+    let castles = [false, false]
     let left = occupied
     let i: u64 = 0
     while left != 0 {
@@ -225,13 +227,22 @@ priv fn read_position(data: [u8], pos: u64) -> board.Board fails { ReadError } {
         let kind = code & 7
         if kind == 7 { fail .BadPosition }
         if kind == UNMOVED_ROOK {
-            let right = castling_corner(s)
-            if right == NO_CASTLING || (s.rank() == 0) != (color == Color.White) { fail .BadPosition }
-            rights = rights.with(right)
+            let white = color == Color.White
+            if s.rank() != (if white { 0 } else { 7 }) { fail .BadPosition }
+            castles[color.index()] = true
+            rook_files.push_byte((if white { 'A' } else { 'a' }) + s.file().to_u8() & 127)
+            match s.file() {
+                0 => usual_rights.push(if white { "Q" } else { "q" })
+                7 => usual_rights.push(if white { "K" } else { "k" })
+                _ => { usual = false }
+            }
             kind = PieceType.Rook.index()
         }
         squares[s.index()] = Piece.new(color, PieceType.from_index(kind))
     }
+
+    if castles[0] && squares[4] != Piece.new(Color.White, PieceType.King) { usual = false }
+    if castles[1] && squares[60] != Piece.new(Color.Black, PieceType.King) { usual = false }
 
     let fen = ""
     for row in 0..8 {
@@ -253,16 +264,12 @@ priv fn read_position(data: [u8], pos: u64) -> board.Board fails { ReadError } {
     let ep = (side_and_ep & 127).to_u64()
     if ep > 64 { fail .BadPosition }
     fen.push(if side_and_ep & 128 != 0 { " b " } else { " w " })
-    if rights == NO_CASTLING { fen.push("-") }
-    if rights.has(WHITE_KINGSIDE) { fen.push("K") }
-    if rights.has(WHITE_QUEENSIDE) { fen.push("Q") }
-    if rights.has(BLACK_KINGSIDE) { fen.push("k") }
-    if rights.has(BLACK_QUEENSIDE) { fen.push("q") }
+    fen.push(if rook_files.is_empty() { "-" } else if usual { usual_rights } else { rook_files })
     let ep_text = if ep == 64 { "-" } else { Square.from_index(ep).to_str() }
     // A writer may leave the move number at 0.
     let fullmove = std.num.max(std.bytes.load_u16_le(data, pos + 26), 1)
     fen.push(" $ep_text ${data[pos + 25]} $fullmove")
-    match try board.Board.from_fen(fen) {
+    match try { if usual { board.Board.from_fen(fen)? } else { board.Board.from_fen_960(fen)? } } {
         .Ok(b) => b
         .Err(_) => { fail .BadPosition }
     }
