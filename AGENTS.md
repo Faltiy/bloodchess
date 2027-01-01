@@ -1,6 +1,6 @@
 # bloodchess
 
-Club-level UCI chess engine written from scratch in **Blood** (`v0.0.27`).
+Club-level UCI chess engine written from scratch in **Blood** (`v0.0.28`).
 
 ## Key Docs
 - Design & living writeup: [docs/writeup.md](docs/writeup.md)
@@ -8,7 +8,7 @@ Club-level UCI chess engine written from scratch in **Blood** (`v0.0.27`).
   - `guide/*.md` (also `blood guide TOPIC`), `skill/SKILL.md`, and every `std` signature in `skill/std.sig`
   - Online: `https://github.com/anomalyco/blood` (`skills/blood/SKILL.md`)
 
-## Blood v0.0.27 Conventions
+## Blood v0.0.28 Conventions
 - Explicit visibility: `pub` on exported items/fields, `priv` on hidden helpers.
 - `let` is mutable by default (do not write `let mut`). No trailing semicolons.
 - Bitwise-copy value types use `@derive(Copy)` / `@derive(Copy, Eq)`.
@@ -58,7 +58,7 @@ Club-level UCI chess engine written from scratch in **Blood** (`v0.0.27`).
 - `bloodchess hidden` prints the nodes needed to find each mate in `src/hidden.blood`, and a test fails if one exceeds its limit. Do not raise a limit to get a pruning change through: see section 4.15 of `docs/writeup.md`.
 
 ## Blood Version
-Stay on `v0.0.27`, even if `blood update --check` offers a newer one. Upgrade only when asked, in a pull request of its own, and follow section 5.2 of `docs/writeup.md`. On Windows, installing another version changes it for every worktree and session. `bench.txt` must not change.
+Stay on `v0.0.28`, even if `blood update --check` offers a newer one. Upgrade only when asked, in a pull request of its own, and follow section 5.2 of `docs/writeup.md`. On Windows, installing another version changes it for every worktree and session. `bench.txt` must not change.
 
 ## Style
 - `blood-lint.json` turns off `unwired_export`, because a few tested functions wait for later issues, such as the pawn hash. Turn it on now and then to look for dead code.

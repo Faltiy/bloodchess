@@ -74,7 +74,9 @@ pub struct Term {
 
 /// Adds the terms of `b` to `out`. Returns the part of the score, for White, that has no weight to
 /// tune: the move, `mating_drive`, and mobility where it is at its limit, because there its weights change nothing.
+/// In a blocked position that is all of it.
 pub fn push_terms(b: board.Board, mut out: Vec<Term>) -> f64 {
+    if is_blocked(b) { return (if b.side == Color.White { evaluate(b) } else { -evaluate(b) }).to_f64() }
     let phase = std.num.min(b.phase, MAX_PHASE)
     let fixed: f64 = ((if b.side == Color.White { TEMPO } else { -TEMPO }) + mating_drive(b)).to_f64()
     let counts: [f64; 23] = [0.0; 23]

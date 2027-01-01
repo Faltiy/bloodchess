@@ -145,6 +145,8 @@ pub struct EvalParams {
     // Only with a net, which leaves these endings to the classical evaluation: added so that reaching
     // one is better than nearly all that a net says of other positions.
     pub net_mate_bonus: i32 = 2_000
+    // In a position that is blocked for good, the score is divided by this.
+    pub blocked_share: i32 = 16
 }
 
 /// The numbers to use: `p` in a tuning build, and constants in a normal one. Call this where a number

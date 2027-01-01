@@ -1,0 +1,344 @@
+// Copyright (C) 2026 Faltiy
+// SPDX-License-Identifier: GPL-3.0-only
+
+// Proves that positions are draws, without the evaluation, the search or the move generator, and
+// checks `is_blocked` against that.
+
+namespace eval
+
+/// What the prover needs: the pawns, which never move, and up to four other pieces, kings first.
+priv struct Fixed {
+    pawns: [u64; 2]
+    kinds: Vec<PieceType>
+    colors: Vec<Color>
+}
+
+priv const TAKEN: u64 = 64
+/// Positions with up to this many pieces besides pawns can be proven.
+priv const MOST_PIECES: u64 = 4
+
+priv fn square_in(state: u64, i: u64) -> u64 { state >> (1 + 7 * i) & 127 }
+
+priv fn with_square(state: u64, i: u64, s: u64) -> u64 { state & ~(127 << (1 + 7 * i)) | s << (1 + 7 * i) }
+
+priv fn occupied_in(f: Fixed, state: u64) -> u64 {
+    let occ = f.pawns[0] | f.pawns[1]
+    for i in 0..f.kinds.len() { if square_in(state, i) != TAKEN { occ |= 1 << square_in(state, i) } }
+    occ
+}
+
+priv fn reach_of(kind: PieceType, s: Square, occ: u64) -> u64 {
+    match kind {
+        .King => attacks.king(s)
+        .Knight => attacks.knight(s)
+        .Bishop => attacks.bishop(s, occ)
+        .Rook => attacks.rook(s, occ)
+        _ => attacks.queen(s, occ)
+    }
+}
+
+/// Every square a pawn of side `c` attacks.
+priv fn guarded(f: Fixed, c: u64) -> u64 {
+    let p = f.pawns[c]
+    if c == 0 { bitboard.north_east(p) | bitboard.north_west(p) } else { bitboard.south_east(p) | bitboard.south_west(p) }
+}
+
+priv fn king_attacked(f: Fixed, state: u64, c: u64) -> bool {
+    let king = square_in(state, c)
+    if guarded(f, 1 - c).bit(king) { return true }
+    let occ = occupied_in(f, state)
+    for i in 0..f.kinds.len() {
+        let s = square_in(state, i)
+        if s != TAKEN && f.colors[i].index() != c && reach_of(f.kinds[i], Square.from_index(s), occ).bit(king) { return true }
+    }
+    false
+}
+
+/// The moves of the side to move. `opens` is set if it could also take a pawn, or take a piece
+/// with a pawn.
+priv fn moves_in(f: Fixed, state: u64, mut out: Vec<u64>) -> bool {
+    out.clear()
+    let us = state & 1
+    let occ = occupied_in(f, state)
+    let opens = false
+    for i in 0..f.kinds.len() {
+        let from = square_in(state, i)
+        if from == TAKEN { continue }
+        if f.colors[i].index() != us {
+            if guarded(f, us).bit(from) { opens = true }
+            continue
+        }
+        let left = reach_of(f.kinds[i], Square.from_index(from), occ) & ~f.pawns[us]
+        while left != 0 {
+            let to = bitboard.pop_lsb(mut left).index()
+            let next = with_square(state, i, to) ^ 1
+            let own = false
+            for j in 0..f.kinds.len() {
+                if j == i || square_in(state, j) != to { continue }
+                if f.colors[j].index() == us { own = true } else { next = with_square(next, j, TAKEN) }
+            }
+            if own || king_attacked(f, next, us) { continue }
+            if f.pawns[1 - us].bit(to) { opens = true } else { out.push(next) }
+        }
+    }
+    opens
+}
+
+/// Whether side `c` can avoid being mated forever, whatever the other side does, without ever taking
+/// with a pawn or giving the other side a chance to change the pawns. If it can, the other side
+/// cannot win. `None` if there are more than `limit` positions to look at.
+priv fn holds(f: Fixed, start: u64, c: u64, limit: u64) -> Option<bool> {
+    let index: std.Map<u64, u64> = std.Map.new()
+    let states: Vec<u64> = [start]
+    index.insert(start, 0)
+    // Each state's moves are `next[first[i]..first[i + 1]]`. A lost one is mate or opens the position.
+    let first: Vec<u64> = [0]
+    let next: Vec<u64> = []
+    let lost: Vec<bool> = []
+    let moves: Vec<u64> = []
+    let at: u64 = 0
+    while at < states.len() {
+        if states.len() > limit { return .None }
+        let state = states[at]
+        let opens = moves_in(f, state, mut moves)
+        let holder = state & 1 == c
+        let mated = moves.is_empty() && king_attacked(f, state, state & 1)
+        lost.push(if holder { mated || opens && moves.is_empty() } else { opens })
+        if !lost[at] {
+            for m in moves {
+                // The holder never puts a piece where a pawn can take it.
+                let given = false
+                for i in 0..f.kinds.len() {
+                    let s = square_in(m, i)
+                    if holder && f.colors[i].index() == c && s != TAKEN && guarded(f, 1 - c).bit(s) { given = true }
+                }
+                if given { continue }
+                let id = index.get(m) ?? states.len()
+                if id == states.len() {
+                    index.insert(m, id)
+                    states.push(m)
+                }
+                next.push(id)
+            }
+            // Only moves that give something away.
+            if holder && !moves.is_empty() && next.len() == first[at] { lost[at] = true }
+        }
+        first.push(next.len())
+        at += 1
+    }
+    let changed = true
+    while changed {
+        changed = false
+        for i in 0..states.len() {
+            if lost[i] || first[i] == first[i + 1] { continue }
+            let holder = states[i] & 1 == c
+            let all = true
+            let any = false
+            for k in first[i]..first[i + 1] { if lost[next[k]] { any = true } else { all = false } }
+            if holder && all || !holder && any {
+                lost[i] = true
+                changed = true
+            }
+        }
+    }
+    .Some(!lost[0])
+}
+
+/// Whether neither side can win, or `None` if that is too much work to say. Only for positions in
+/// which no pawn can move.
+priv fn proven_draw(b: board.Board, limit: u64) -> Option<bool> {
+    let f = Fixed { pawns: [b.pieces_of(Color.White, PieceType.Pawn), b.pieces_of(Color.Black, PieceType.Pawn)], kinds: [], colors: [] }
+    let state: u64 = b.side.index()
+    for kind in [PieceType.King, PieceType.Knight, PieceType.Bishop, PieceType.Rook, PieceType.Queen] {
+        for color in [Color.White, Color.Black] {
+            let left = b.pieces_of(color, kind)
+            while left != 0 {
+                state |= bitboard.pop_lsb(mut left).index() << (1 + 7 * f.kinds.len())
+                f.kinds.push(kind)
+                f.colors.push(color)
+            }
+        }
+    }
+    if f.kinds.len() > MOST_PIECES { return .None }
+    for c in 0..2u64 {
+        match holds(f, state, c, limit) {
+            .Some(true) => {}
+            .Some(false) => return .Some(false)
+            .None => return .None
+        }
+    }
+    .Some(true)
+}
+
+/// A random position in which no pawn can move or take: pairs of pawns against each other, on most
+/// files, each pair a rank or more away from the next. `extra` more pieces.
+priv fn random_locked(mut rng: std.rand.Rng, extra: u64) -> Option<str> {
+    let cells: [u8; 64] = ['.'; 64]
+    let rank = 1 + rng.below(4)
+    for file in 0..8 {
+        if rng.below(12) > 0 {
+            cells[rank * 8 + file] = 'P'
+            cells[rank * 8 + 8 + file] = 'p'
+        }
+        // Mostly one step, which leaves no way through.
+        let step = if rng.below(8) == 0 { 2 } else { 1 }
+        if rank <= step { rank += step } else if rank + step > 5 || rng.below(2) == 0 { rank -= step } else { rank += step }
+        if rank < 1 || rank > 5 { return .None }
+    }
+    for i in 0..(2 + extra) {
+        let at = rng.below(64)
+        if cells[at] != '.' { return .None }
+        cells[at] = if i == 0 { 'K' } else if i == 1 { 'k' } else { "NBRQnbrqRB".byte(rng.below(10)) }
+    }
+    let out = ""
+    for r in 0..8 {
+        if r > 0 { out.push("/") }
+        let empty: u64 = 0
+        for file in 0..8 {
+            let c = cells[(7 - r) * 8 + file]
+            if c == '.' { empty += 1 }
+            if empty > 0 && (c != '.' || file == 7) {
+                out.push("$empty")
+                empty = 0
+            }
+            if c != '.' { out.push_byte(c & 127) }
+        }
+    }
+    out.push(if rng.below(2) == 0 { " w - - 0 40" } else { " b - - 0 40" })
+    .Some(out)
+}
+
+/// Draws for certain: `proven_draw` says so. Without the rule, each of them scores above 1.5 pawns.
+priv const DRAWS: [str; 12] = [
+    // A rook more.
+    "4k3/8/1p1p1p1p/pPpPpPpP/P1P1P1P1/8/8/R3K3 w - - 0 40",
+    "4k3/8/1p1p1p1p/pPpPpPpP/P1P1P1P1/8/8/1R2K3 b - - 0 40",
+    "4k3/8/p1p1p1p1/PpPpPpPp/1P1P1P1P/8/8/3RK3 b - - 0 40",
+    "4k1r1/8/1p1p1p1p/pPpPpPpP/P1P1P1P1/8/8/4K3 w - - 0 40",
+    "4k3/8/p7/Pp1p1p1p/1PpPpPpP/2P1P1P1/8/R3K3 w - - 0 40",
+    "4k3/7p/p3p1pP/Pp1pPpP1/1PpP1P2/2P5/8/4KR2 w - - 0 40",
+    "4k3/p5p1/Pp1p1pPp/1PpPpP1P/2P1P3/8/8/1R2K3 w - - 0 40",
+    "4k3/8/3p1p1p/p1pPpPpP/PpP1P1P1/1P6/8/R3K3 w - - 0 40",
+    // Bishops on the color without enemy pawns.
+    "4k3/8/1p1p1p1p/pPpPpPpP/P1P1P1P1/8/8/3BK3 w - - 0 40",
+    "4k3/8/1p1p1p1p/pPpPpPpP/P1P1P1P1/8/4B3/3BK3 b - - 0 40",
+    "4k3/8/p1p1p1p1/PpPpPpPp/1P1P1P1P/8/8/2B1K3 w - - 0 40",
+    "4k3/8/p1p1p1p1/PpPpPpPp/1P1P1P1P/8/8/2B1K2R w - - 0 40",
+]
+
+/// Nearly the same, but won for White: the search announces a mate.
+priv const WON: [str; 6] = [
+    // As the first draw, without the a-pawns: the rook goes around.
+    "4k3/8/1p1p1p1p/1PpPpPpP/2P1P1P1/8/8/R3K3 w - - 0 40",
+    // The c-pawns are a rank further up, which leaves the rook a way in over the e-file.
+    "4k3/8/p1p3p1/PpPp1pPp/1P1P1P1P/8/8/3RK3 w - - 0 40",
+    // The king goes around.
+    "4k3/8/2p1p1p1/2PpPpPp/3P1P1P/8/8/3BK3 w - - 0 40",
+    // All pairs on one rank: the rook is given up for a pawn.
+    "4k3/8/8/p1p1p1p1/P1P1P1P1/8/8/R3K3 w - - 0 40",
+    // No pawn stands against the one on c5, and the rook and the bishop break in there.
+    "8/8/p1k1p1p1/PpPpPpPp/1P1P1P1P/8/8/B3K2R w - - 0 40",
+    // As the first draw, without the h-pawns.
+    "4k3/8/1p1p1p2/pPpPpPp1/P1P1P1P1/8/8/3RK3 w - - 0 40",
+]
+
+/// The score without the rule, for White.
+priv fn open_score(b: board.Board) -> i32 {
+    let t = trace(b)
+    t.pieces_mixed + t.mobility_limited + t.tempo + t.drive
+}
+
+test "certain draws are recognized and score next to nothing" {
+    for fen in DRAWS {
+        for text in [fen.clone(), mirror(fen)] {
+            let b = board.Board.from_fen(text)?
+            std.test.assert_eq(text, proven_draw(b, 300_000), .Some(true))
+            assert is_blocked(b) && open_score(b).abs() > 150 && evaluate(b).abs() <= 150
+            // The small table and the narrow window give the same.
+            let c = Cache.new()
+            for _ in 0..2 { assert c.evaluate(b) == evaluate(b) && c.evaluate_within(b, -300, 300) == evaluate(b) }
+            assert evaluate_within(b, -300, 300) == evaluate(b)
+        }
+    }
+}
+
+test "positions that only look blocked keep their score" {
+    for fen in WON {
+        for text in [fen.clone(), mirror(fen)] {
+            let b = board.Board.from_fen(text)?
+            assert !is_blocked(b) && open_score(b).abs() > 150
+            std.test.assert_eq(text, evaluate(b), if b.side == Color.White { open_score(b) } else { -open_score(b) })
+        }
+    }
+}
+
+@tag("slow")
+test "the positions that only look blocked are won" {
+    provide { std.sys.Clock.Fixed, search.Control.Quiet } {
+        for fen in WON {
+            let b = board.Board.from_fen(fen)?
+            let s = search.Searcher.new(64)
+            let found = s.run(mut b, search.Limits { nodes: 30_000_000, stop_at_mate: true })
+            std.test.assert_eq(fen, score.is_mate(found.score) && found.score > 0, true)
+        }
+    }
+}
+
+test "a way through, a free pawn or a capture, and nothing is blocked" {
+    for fen in [
+        // No pawns, and the start of a game.
+        "4k3/8/8/8/8/8/8/R3K3", "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR",
+        // The g-pawn can still move, and the knight can be taken by a pawn.
+        "4k3/6p1/1p1p1p2/pPpPpP2/P1P1P1P1/8/8/R3K3", "4k3/8/1pnp1p1p/pPpPpPpP/P1P1P1P1/8/8/4K3",
+        // The rook gets to g5, where a pawn guards: Black must let it in or open the position.
+        "k7/6p1/5pP1/p3pP1p/Pp1pP2P/1PpP4/K1P5/4R3",
+        // A knight and a queen can always give themselves up for a pawn here.
+        "4k3/8/p1p1p1p1/PpPpPpPp/1P1P1P1P/8/8/N3K3", "4k3/8/1p1p1p1p/pPpPpPpP/P1P1P1P1/8/8/3QK3",
+    ] {
+        assert !is_blocked(board.Board.from_fen("$fen w - - 0 40")?)
+    }
+}
+
+/// How many of `n` random positions are certain draws, how many of those `is_blocked` knows, and the
+/// first position it gets wrong, if any.
+priv fn compare(seed: u64, n: u64) -> (u64, u64, str) {
+    let rng = std.rand.seeded(seed)
+    let draws: u64 = 0
+    let known: u64 = 0
+    let seen: u64 = 0
+    while seen < n {
+        let fen = random_locked(mut rng, seen % 3) ?? continue
+        let b = board.Board.from_fen(fen) ?? continue
+        seen += 1
+        let said = is_blocked(b)
+        match proven_draw(b, 200_000) {
+            .Some(true) => {
+                draws += 1
+                if said { known += 1 }
+            }
+            .Some(false) => if said { return (draws, known, fen) }
+            .None => {}
+        }
+    }
+    (draws, known, "")
+}
+
+test "what is called blocked is a certain draw" {
+    let (draws, known, wrong) = compare(7, 60)
+    std.test.assert_eq("wrong", wrong, "")
+    assert draws > 0 && known > 0
+}
+
+@tag("slow")
+test "what is called blocked is a certain draw, many positions" (seed: u64) {
+    let (draws, known, wrong) = compare(seed, 300)
+    std.test.assert_eq("wrong", wrong, "")
+    assert known <= draws
+}
+
+@budget(max_heap_allocs: 0, max_buffer_copies: 0)
+priv fn blocked_without_heap(b: board.Board) -> bool { is_blocked(b) }
+
+test "looking for a way through never touches the heap" {
+    assert blocked_without_heap(board.Board.from_fen(DRAWS[0])?)
+}
