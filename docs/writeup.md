@@ -209,6 +209,7 @@ python scripts/match.py new.exe old.exe --nodes 100000 --save games.jsonl   # ca
 - **Bad moves:** `position ... moves` stops before the first move that is malformed or illegal, keeps the moves before it, ignores the rest, and says so in an `info string`. A bad FEN leaves the old position in place. The message goes to stdout because GUIs log `info string` but often discard stderr.
 - **One `stop` per search:** a search reads no further than the first `stop`, so a later one still ends the search it was meant for. Before, quick `go infinite` / `stop` pairs could leave the engine thinking forever.
 - **Commands during a search:** `isready` is answered at once. Everything else except `stop`, `ponderhit` and `quit` waits until the search has given its move, then is carried out in order. So a second `go` starts a second search, and a `setoption` never changes a running one. `stop` without a search does nothing.
+- **Pondering and several lines:** see section 4.22.
 - **Threads:** always 1. The option is there because some GUIs and match runners always set it; any value is ignored.
 - **Chess960:** not supported, so `UCI_Chess960` is not offered, and setting it does nothing. A FEN with castling rights by file (`HAha`), or with rights for a king or rook that is not on its usual square, is refused with an `info string`. A castling move written as the king taking its own rook (`e1h1`) counts as illegal, so it is never played as something else.
 - **Hostile input:** `scripts/uci_fuzz.py` plays random scenarios with garbage, damaged FENs, impossible clocks, 1,000-ply games and broken pipes. It checks for crashes, silence over 2 seconds, illegal moves and wrong positions. Setting `Hash` to 1024 MB may take longer than that, because the table is cleared first.
@@ -217,7 +218,7 @@ python scripts/match.py new.exe old.exe --nodes 100000 --save games.jsonl   # ca
 - **Net files:** `EvalFile` keeps the capitals and spaces of a path. Any file that is not a good net gives an `info string` with the reason and the classical evaluation, see `docs/training.md`.
 - **Opening books:** `BookFile` takes the path of a Polyglot `.bin` book; none is included, and without one nothing changes. While the position is in the book, `go` answers at once with one of its moves, chosen at random in proportion to their weights, and says so in an `info string`. A move of weight 0 is never played, and neither is an illegal one. `go infinite`, `go ponder`, `go mate` and `searchmoves` always search, and `bench` never uses a book. The random choice comes from the clock, so leave the book off when comparing two builds. A file that is not a book gives an `info string` with the reason. Books are keyed by Polyglot's hash, not ours: besides the other numbers, it counts an en passant square even if the capture would be illegal.
 - **Bounds and lines:** when a depth must be searched again because its score fell outside the window, an `info` line says so with `lowerbound` or `upperbound`. A program that reads scores should skip those, as `scripts/match.py` does. After a drop the line shown is still the last depth's. Lines come only from the search's own line table, never from the hash table, whose entries can be overwritten or lead round in circles. The fuzz test replays every line shown to see that it is legal.
-- **Forced mates:** once a depth goes past the end of a forced mate, no further depth is started, so the clock is not spent on a decided position. This holds for `go depth` too. `go mate n` stops at the first mate in `n` moves or fewer. `go infinite` and `go ponder` keep searching.
+- **Forced mates:** once a depth goes past the end of a forced mate, no further depth is started, so the clock is not spent on a decided position. This holds for `go depth` too. `go mate n` stops at the first mate in `n` moves or fewer. `go infinite` keeps searching. `go ponder` stops searching, but holds its answer back (section 4.22).
 - **Between moves of a game:** each `go` clears the killers, halves the history scores and keeps the countermoves and the hash table. `ucinewgame` clears them all, so the same game gives the same moves again.
 - **Clocks:** each side reads only its own time and increment. `movestogo 0` means the same as leaving it out. A search stops with at least a fifth of the remaining time, plus `Move Overhead`, still on the clock, even on the last move before new time is added. The increment is never spent before it arrives.
 - **End of input with a limited search:** the search finishes first, so commands can be piped in from a file.
@@ -494,6 +495,24 @@ blood run scripts/build_tune.blood -- tune.exe
 - Evaluation weights are not UCI options. The `tune` command fits those to game results (`docs/training.md`).
 - With default values a tuning build prints the same `bench` as a normal one. It is slower, so never use it in a speed test or against a normal build.
 - A new default is a functional change and must win a match (section 4.10).
+
+### 4.22 Pondering and MultiPV
+
+**Pondering** is thinking while the opponent does. The GUI sends the position after the move it expects, with `go ponder` and the clocks.
+
+- **No early answer:** nothing may be played before `ponderhit` or `stop`. A search that ends by itself, for example at its last depth or with a mate, holds its `bestmove` back until one of them comes.
+- **`ponderhit`:** the opponent played the expected move. The search goes on without a break, and its time limits count from this moment, because only now does our clock run. What was found while pondering is kept. If the search is already over, the answer comes at once.
+- **`stop`:** the opponent played something else. The engine answers, and the GUI ignores the move.
+- **Without a limit:** after `go ponder` with no clock or other limit, `ponderhit` turns the search into `go infinite`. During any other search `ponderhit` does nothing. It used to end every search.
+- **The move to ponder on:** `bestmove e2e4 ponder e7e5` names the second move of the best line, if there is one and it is legal after the first. The option `Ponder` only tells the GUI that the engine can do this.
+
+**`MultiPV`** (1 to 256) shows that many best moves, each with its line. At every depth the root is searched once per line, each time without the moves that already have one.
+
+- The lines of a depth are shown together once all are done, best first, marked `multipv 1`, `multipv 2` and so on. There are no `lowerbound` or `upperbound` lines, since the place of a line is not known before the end.
+- If fewer moves are legal, or allowed by `searchmoves`, there are fewer lines.
+- If time runs out during a depth, the engine plays the best of the lines finished in it, or what the first one had found so far.
+- Only the first search of a depth stores the root in the hash table. The others leave out the best move, so their result is not the position's value.
+- It slows the search down, so leave it at 1 for games. With 1 nothing changes: the search visits the same positions, and the lines carry no `multipv`.
 
 ---
 
