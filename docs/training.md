@@ -127,14 +127,14 @@ A move changes two to four of the net's 768 inputs, so `src/tracker.blood` works
 
 The tests compare the sums with a full rebuild after every move and every undone move, for each kind of move and in random games. They also check that whole searches visit the same number of positions either way.
 
-Search speed on the dev PC on 2026-12-31, over 4 positions of 300,000 nodes each, median of 9 runs. The net has width 128 and was trained on 900 games:
+CPU time per position searched, on the dev PC on 2026-12-31: 5 positions of 300,000 nodes each, median of 14 alternating runs with other programs running. The net has width 128 and was trained on 900 games:
 
-| | Positions per second |
-|---|---|
-| Classical evaluation | 0.33 million |
-| Net, following moves | 0.40 million |
+| | Time | Positions per second |
+|---|---|---|
+| Classical evaluation | 526 ns | 1.90 million |
+| Net, following moves | 568 ns | 1.76 million |
 
-The two search different trees, so this is not the cost of the evaluation alone.
+So a net costs about 8% more per position (0.98 to 1.16 times between runs). The two search different trees, so this is not the cost of the evaluation alone.
 
 ## Checking the math
 
