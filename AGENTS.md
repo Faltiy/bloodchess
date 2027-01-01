@@ -21,6 +21,16 @@ Club-level UCI chess engine written from scratch in **Blood** (`v0.0.27`).
 - Mock layers: `std.sys.Stdio.Capture` (`feed_text`, `stdout_text`), `std.sys.Clock.Test` (`advance`), and the stateless `Stdio.Null`, `Stdio.BrokenPipe`, `Stdio.Full` and `Clock.Fixed`.
 - `std.sys.Stdio.read_in` returns raw byte chunks, not lines; use `std.io.StdinLineReader` for lines. `str.push_byte` traps on bytes >= 128, so collect outside input in `std.bytes.Bytes` and convert with `to_str()?`.
 
+## Blood Only, and Licensing
+- Write all new code in Blood, scripts included: a `std`-only script runs with `blood run scripts/foo.blood`. The Python, PowerShell and Rust files that already exist are listed in `OLD_CODE` in `scripts/check_repo.blood`. Fix those in place or port them, but never add to that list.
+- The project is `GPL-3.0-only`. Start every source file, in any language, with these two lines as comments:
+  ```
+  // Copyright (C) 2026 Faltiy
+  // SPDX-License-Identifier: GPL-3.0-only
+  ```
+- Only bring in outside code, tables or data whose license allows use under GPL-3.0, and credit it in `THIRD_PARTY_NOTICES.md` in the same commit.
+- `git ls-files | blood run scripts/check_repo.blood` checks the language and the headers. The gate and CI run it.
+
 ## Tests and Benchmarks
 - Put tests beside the code in `src/foo_tests.blood`. A top-level `tests/` folder is silently ignored because the manifest sets `src: "src"`.
 - Tag long tests `@tag("slow")`. The normal gate skips them; `scripts/verify.ps1 -Slow` runs everything, optimized, and is required for changes to the board, attacks or move generation.
@@ -49,7 +59,7 @@ blood check
 blood lint
 blood build main -o bloodchess.exe
 ```
-Then it compares `bloodchess.exe bench` with `bench.txt`.
+Then it runs `scripts/check_repo.blood` and compares `bloodchess.exe bench` with `bench.txt`.
 After changing `src/link.blood`, `src/main.blood` or how a search stops, also run `python scripts/shutdown_test.py` on the built engine. CI runs it on Linux.
 
 `ENGINE_VERSION` in `src/main.blood` is the only place the version is written. Read it elsewhere with `bloodchess.exe --version`.

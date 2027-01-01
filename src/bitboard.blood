@@ -1,3 +1,6 @@
+// Copyright (C) 2026 Faltiy
+// SPDX-License-Identifier: GPL-3.0-only
+
 // Bitboard masks, shifts and iteration. Bit `i` is the square with index `i` (A1 = 0, H8 = 63).
 // Count and test bits with `std.u64` directly: `popcount`, `trailing_zeros`, `bit`.
 

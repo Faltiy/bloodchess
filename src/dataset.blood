@@ -1,3 +1,6 @@
+// Copyright (C) 2026 Faltiy
+// SPDX-License-Identifier: GPL-3.0-only
+
 // Checks a file of training games and describes what is in it, before a net learns from it.
 //
 // Reading a file replays every game, which finds damage. It cannot find a score with the wrong

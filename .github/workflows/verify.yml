@@ -39,6 +39,8 @@ jobs:
           tar -xzf "$archive" -C "$RUNNER_TEMP/blood"
           echo "$RUNNER_TEMP/blood" >> "$GITHUB_PATH"
       - run: blood --version && clang --version
+      - name: Blood only, license headers
+        run: git ls-files | blood run scripts/check_repo.blood
       - run: blood check
       - run: blood lint
       - name: blood test

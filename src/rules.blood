@@ -1,3 +1,6 @@
+// Copyright (C) 2026 Faltiy
+// SPDX-License-Identifier: GPL-3.0-only
+
 // When a game is over: no legal moves, or one of the draw rules.
 
 namespace rules

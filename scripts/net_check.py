@@ -1,3 +1,6 @@
+# Copyright (C) 2026 Faltiy
+# SPDX-License-Identifier: GPL-3.0-only
+
 """Checks that the engine scores positions exactly as bullet's own integer code does.
 
 Usage: python scripts/net_check.py ENGINE REFERENCE [--net quantised.bin] [--write]
@@ -119,6 +122,7 @@ def main():
         path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "src", "nnue_reference_tests.blood")
         with open(path, "w", newline="\n") as f:
             f.write(
+                "// Copyright (C) 2026 Faltiy\n// SPDX-License-Identifier: GPL-3.0-only\n\n"
                 "// Made by `scripts/net_check.py --write`. Do not edit.\n\nnamespace nnue\n\n"
                 "/// Positions and what bullet's own code says about them with `test_net`.\n"
                 "priv fn reference() -> Vec<(str, i32)> {\n    [\n" + rows + "    ]\n}\n"

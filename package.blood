@@ -1,3 +1,6 @@
+// Copyright (C) 2026 Faltiy
+// SPDX-License-Identifier: GPL-3.0-only
+
 /// `bloodchess`: club-level UCI chess engine built from scratch in Blood.
 /// The version is `ENGINE_VERSION` in `src/main.blood`; do not repeat it here.
 Package {

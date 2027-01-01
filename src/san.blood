@@ -1,3 +1,6 @@
+// Copyright (C) 2026 Faltiy
+// SPDX-License-Identifier: GPL-3.0-only
+
 // Moves in standard algebraic notation, such as `Nxf7+`: what test suites, PGN files and people
 // use. UCI never does, so nothing here needs to be fast.
 

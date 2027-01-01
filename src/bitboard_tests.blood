@@ -1,3 +1,6 @@
+// Copyright (C) 2026 Faltiy
+// SPDX-License-Identifier: GPL-3.0-only
+
 namespace bitboard
 
 test "file and rank masks match square coordinates" {

@@ -1,3 +1,6 @@
+// Copyright (C) 2026 Faltiy
+// SPDX-License-Identifier: GPL-3.0-only
+
 /// A GUI in memory: input is fed in advance and output kept. The clock stands still.
 layer FakeGui = { std.sys.Stdio.Capture, std.sys.Clock.Fixed, std.sys.Process.Test, std.sys.MemFs, std.tasks.PoolTasks }
 

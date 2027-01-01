@@ -1,3 +1,6 @@
+// Copyright (C) 2026 Faltiy
+// SPDX-License-Identifier: GPL-3.0-only
+
 // Decides which moves the search tries first. Alpha-beta skips the rest of a position's moves
 // once one is good enough, so the earlier a good move is tried, the less there is to search.
 //

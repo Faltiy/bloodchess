@@ -1,3 +1,6 @@
+// Copyright (C) 2026 Faltiy
+// SPDX-License-Identifier: GPL-3.0-only
+
 // Search scores: centipawns from the side to move's point of view, with mates near the ends.
 //
 // Blood checks overflow in release builds too, so the limits leave plenty of room: adding a

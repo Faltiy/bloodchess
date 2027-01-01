@@ -1,3 +1,6 @@
+// Copyright (C) 2026 Faltiy
+// SPDX-License-Identifier: GPL-3.0-only
+
 //! Trains a `(768 -> 128)x2 -> 1` net on training games from `bloodchess datagen`.
 //! Based on bullet's `examples/simple.rs` (MIT). How to use it: docs/training.md.
 

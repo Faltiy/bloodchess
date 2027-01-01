@@ -1,3 +1,6 @@
+// Copyright (C) 2026 Faltiy
+// SPDX-License-Identifier: GPL-3.0-only
+
 test "colors flip and index" {
     assert Color.White.index() == 0 && Color.Black.index() == 1
     assert Color.White.flip() == Color.Black && Color.Black.flip() == Color.White

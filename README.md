@@ -56,4 +56,8 @@ python scripts/analyze_pgn.py games.pgn
 
 ## License
 
-MIT — see [`LICENSE`](LICENSE).
+Copyright (C) 2026 Faltiy. GNU General Public License, version 3 only (`GPL-3.0-only`), see [`LICENSE`](LICENSE). You may use, change and share `bloodchess`, but if you distribute it or a program based on it, you must do so under the same license and provide the source. It comes without any warranty.
+
+Versions up to commit `4d35c6e` were published under the MIT license, and those copies keep it.
+
+Tables and code from other projects are credited in [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md).

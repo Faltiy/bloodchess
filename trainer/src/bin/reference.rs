@@ -1,3 +1,6 @@
+// Copyright (C) 2026 Faltiy
+// SPDX-License-Identifier: GPL-3.0-only
+
 //! Scores positions with the integer code from bullet's `examples/simple.rs` (MIT), to compare with
 //! src/nnue.blood. Reads positions as FENs from stdin and prints one score each. The inputs come
 //! from bullet's own `Chess768`, the code that training uses. See scripts/net_check.py.

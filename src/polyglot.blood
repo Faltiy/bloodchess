@@ -1,3 +1,6 @@
+// Copyright (C) 2026 Faltiy
+// SPDX-License-Identifier: GPL-3.0-only
+
 // Opening books in the Polyglot format: http://hgm.nubati.net/book_format.html.
 //
 // A book is a list of 16-byte entries, sorted by position key: the key (8 bytes), a move (2), its

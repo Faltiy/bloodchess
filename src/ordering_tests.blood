@@ -1,3 +1,6 @@
+// Copyright (C) 2026 Faltiy
+// SPDX-License-Identifier: GPL-3.0-only
+
 namespace ordering
 
 priv fn list(b: board.Board, moves: [str]) -> MoveList fails { movegen.MoveError } {

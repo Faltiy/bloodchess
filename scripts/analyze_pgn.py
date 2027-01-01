@@ -1,3 +1,6 @@
+# Copyright (C) 2026 Faltiy
+# SPDX-License-Identifier: GPL-3.0-only
+
 """Goes through the games in a PGN file and points out the bad moves.
 
     python scripts/analyze_pgn.py games.pgn

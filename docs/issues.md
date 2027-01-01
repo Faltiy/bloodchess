@@ -735,7 +735,7 @@ Inspecting the repository against the locally installed Blood `v0.0.27` toolchai
 ### BC-057 — Set up SPRT & gauntlet Elo measurement pipeline (`scripts/` + `docs/writeup.md`)
 - **Priority:** `P2` | **Labels:** `testing`, `perf` | **Depends on:** `BC-039`
 - **Scope:**
-  - Add reproducible FastChess / CuteChess CLI scripts (`scripts/sprt.ps1`, `scripts/gauntlet.ps1`) with an unbiased opening suite (e.g., UHO/8moves_v3 EPD, documenting license/source).
+  - Add reproducible FastChess / CuteChess CLI scripts (`scripts/sprt.blood`, `scripts/gauntlet.blood`) with an unbiased opening suite (e.g., UHO/8moves_v3 EPD, documenting license/source).
   - Document standard test protocol (`elo0=0, elo1=5` or `10`, `alpha=0.05, beta=0.05`, TC `8+0.08` or `10+0.1`, fixed hash).
   - Enforce discipline: record every accepted AND rejected patch in `docs/writeup.md`.
 - **Acceptance Criteria:**
@@ -1117,7 +1117,7 @@ Inspecting the repository against the locally installed Blood `v0.0.27` toolchai
 - **Acceptance Criteria:**
   - Design note comparing accuracy/NPS of both approaches; verified top-`K` distinct legal PV lines emitted in descending score order.
 
-#### BC-090 — Build automated SPSA parameter tuning driver (`scripts/spsa.py` or `.ps1`)
+#### BC-090 — Build automated SPSA parameter tuning driver (`scripts/spsa.blood`)
 - **Priority:** `P2` | **Labels:** `testing`, `perf`, `enhancement` | **Depends on:** `BC-057`, `BC-075`
 - **Inspired by:** Andrew Grant's OpenBench & Stockfish Fishtest SPSA tuning.
 - **Scope:**
@@ -1692,11 +1692,11 @@ Critical correctness, Windows/Blood runtime, UCI compliance, and tooling gaps su
 ### BC-141 — Third-party data, table & code license attribution audit (`THIRD_PARTY_NOTICES.md`)
 - **Priority:** `P3` | **Labels:** `documentation` | **Depends on:** `BC-062`
 - **Scope:**
-  - Audit and credit all external assets/tables/references included or referenced by MIT-licensed `bloodchess`:
+  - Audit and credit all external assets/tables/references included or referenced by GPL-licensed `bloodchess`:
     - PeSTO evaluation tables (if adopted)
     - Magic constants (if pre-computed externally vs generated in-repo)
     - Perft suites, WAC 300, STS, UHO/8moves opening books
-    - Syzygy / Fathom license compatibility (`MIT` vs `GPL` if ever linked in `BC-067`!)
+    - Syzygy / Fathom license compatibility with GPL-3.0-only, if ever linked in `BC-067`
     - NNUE training datasets (`Lc0` ODbL vs clean-room self-play `BC-101`).
 - **Acceptance Criteria:**
   - `THIRD_PARTY_NOTICES.md` accurately lists every external asset and license with zero unattributed imports.

@@ -1,3 +1,6 @@
+# Copyright (C) 2026 Faltiy
+# SPDX-License-Identifier: GPL-3.0-only
+
 """Plays two engine builds against each other and says whether the new one is stronger.
 
     python scripts/match.py NEW.exe OLD.exe --nodes 20000
