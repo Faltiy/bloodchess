@@ -460,3 +460,11 @@ One row per tested change, rejected ones included. All matches use `scripts/matc
 | 2026-12-31 | Quiescence search reads and writes the transposition table (BC-125) | The same build without it (`f70146e`) | 10,000 nodes, 10,800 for the old build | 4,950 | 1764 / 1519 / 1667 | +7 ± 8 | Undecided | Seed 125. Paused near the end, and the script then exited without a verdict. |
 | 2026-12-31 | The same, with longer searches (BC-125) | The same build without it (`f70146e`) | 40,000 nodes, 43,200 for the old build | 1,406 | 518 / 459 / 429 | +22 ± 15 | Accepted | Seed 126. Played before BC-144 changed quiescence search. |
 | 2026-12-31 | The same on top of BC-144, not storing results where only taking back was tried (BC-125) | The same build without it (`3756bc9`) | 40,000 nodes, 43,600 for the old build | 2,206 | 747 / 777 / 682 | +10 ± 11 | Undecided | Seed 127, stopped after 20 minutes. At 40,000 nodes a move it needs 1.09 times the CPU time (median of 10 alternating runs from 1.04 to 1.41, other programs running). Median depth with 5,000 nodes: 7 on random positions, as before, and 7 instead of 6 on positions from games. |
+
+### 7.2 Rating Log
+
+One row per run of `scripts/rating.blood` (section 4.11). Margins are 95%, and do not cover how well the opponents' ratings fit our clock.
+
+| Date | Commit | Opponents | Clock, machine | Rated games | Rating | Stockfish nodes for 50% against our 100,000 | Notes |
+|---|---|---|---|---|---|---|---|
+| 2027-01-01 | `2f27faf` | Stockfish 17.1, `UCI_Elo` 2200, 2400, 2600 and 2800 | 2+0.02, Xeon at 2.30 GHz, cloud machine, 3 games at once | 400 | 2647 ± 79 | 1,448 (1,206 to 1,738), 69 times fewer, 200 games | Seed 1. By level, + = −: 88 / 4 / 8, 77 / 4 / 19, 63 / 10 / 27 and 16 / 13 / 71. Alone they would mean 2582, 2630, 2731 and 2585. No losses on time. No other engines with CCRL ratings were played. |
