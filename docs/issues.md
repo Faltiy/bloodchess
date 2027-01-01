@@ -61,7 +61,7 @@ flowchart LR
 | **Same Search, Less Time** | `BC-166` – `BC-170` | 5 | Honest `bench` timing, full link-time optimization, cheaper evaluation, legality and check tests, all with the same node count |
 | **Attribution** | `BC-171` | 1 | Credit Claude Code in the README, not as a contributor |
 | **Top-Engine Study, December 2026** | `BC-172` – `BC-181` | 10 | Longer test matches, matches that can be continued, training games with a net, hash table near the 50-move limit, mate distance, four search ideas, larger nets, Chess960, documents, overview |
-| **Measured Weaknesses, January 2027** | `BC-182` – `BC-184` | 3 | Winning simple endgames in fast games, tactics lost since BC-144, caution in endgames |
+| **Measured Weaknesses, January 2027** | `BC-182` – `BC-185` | 4 | Winning simple endgames in fast games, tactics lost since BC-144, caution in endgames, puzzles sorted by theme |
 
 ---
 
@@ -2214,7 +2214,7 @@ What the strongest engines share and we lack, from reading the source of many of
 
 ---
 
-## Measured Weaknesses, January 2027 (`BC-182`–`BC-184`)
+## Measured Weaknesses, January 2027 (`BC-182`–`BC-185`)
 
 Found by measuring the engine, not by reading about others.
 
@@ -2268,6 +2268,29 @@ Found by measuring the engine, not by reading about others.
 - **Acceptance Criteria:**
   - Section 7.3 has the same table for net 1.
   - Either the endgame bias is clearly smaller, or a follow-up issue says what to try.
+
+### BC-185 — Test every common tactic by name, with puzzles sorted by theme (`suites/` + `src/tactics.blood`) (#338)
+- **Priority:** `P2` | **Labels:** `testing`, `search` | **Depends on:** nothing
+- **Scope:**
+  - The engine has one mixed suite of 300 hard puzzles (`suites/lichess.epd`, BC-059, #59). It says how many are solved, not which kinds of tactics are missed.
+  - Build `suites/themes.epd` from the [Lichess puzzle database](https://database.lichess.org/#puzzles): over 6 million puzzles tagged by theme, released under CC0. Commit only the selection, and credit it in `THIRD_PARTY_NOTICES.md` like the first suite.
+  - 50 puzzles for each of these 27 themes, by their Lichess names:
+    - **Double threats and lines:** `fork`, `pin`, `skewer`, `xRayAttack`, `discoveredAttack`, `discoveredCheck`, `doubleCheck`
+    - **Against defenders:** `deflection`, `attraction`, `interference`, `clearance`, `capturingDefender`, `intermezzo`
+    - **Loose pieces:** `hangingPiece`, `trappedPiece`
+    - **Against the king:** `exposedKing`, `kingsideAttack`, `backRankMate`, `smotheredMate`, `sacrifice`
+    - **Pawns:** `advancedPawn`, `promotion`, `underPromotion`, `enPassant`
+    - **Hard to see:** `quietMove`, `defensiveMove`, `zugzwang`
+  - Choose them with a script in Blood, `scripts/puzzles.blood`, that reads the unpacked CSV from stdin. The same file and options must give the same suite. Filter on rating, rating deviation, popularity and plays, and use no puzzle twice or from `suites/lichess.epd`. A rare theme may have fewer than 50.
+  - Most puzzles have several themes. Store the one it was chosen for in an operation of the EPD line. `c0` may already have a meaning in `src/epd.blood`, so check first.
+  - The position is the one after the first move of the puzzle, and `bm` is the next move. Other mates in one count as solved too on Lichess, so leave out `mateIn1`.
+  - `bloodchess tactics` prints solved and total for each theme, worst first, when a file has themes. Its output for other files stays the same.
+- **Not in scope:** putting puzzles into the engine as a lookup table. Nearly every game leaves known puzzle positions, so it would not play better. The suite shows what to fix, and a match decides whether a fix is kept (section 4.13 of `docs/writeup.md`).
+- **Acceptance Criteria:**
+  - One command lists the score per theme, and the first result is in section 7.4 with the commit and the settings.
+  - Every `bm` is legal in its position, checked by a test.
+  - The weakest themes that are clearly below the rest have a follow-up issue, or a note in #322.
+  - No change to the search, so `bench.txt` stays the same.
 
 ---
 
