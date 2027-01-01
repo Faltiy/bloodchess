@@ -3,13 +3,16 @@
 
 # Makes training data with several copies of `bloodchess datagen`, each with its own seed and file.
 # Usage: powershell -ExecutionPolicy Bypass -File scripts/datagen.ps1 FOLDER -GamesPerFile N
-#            [-Seed N] [-Processes N] [-Nodes N] [-Engine PATH] [-NoteSeconds N]
+#            [-Seed N] [-Processes N] [-Nodes N] [-Engine PATH] [-Net PATH] [-Commit SHA]
+#            [-NoteSeconds N]
 #
 # File `seed-7.vf` holds the games of seed 7. Stop with Ctrl+C at any time and give the same
 # command to go on: each engine cuts an unfinished game off its file and plays the next one.
 #
 # The engine is copied into the folder the first time, and later runs use that copy, because a
 # rebuilt engine may play differently and cannot continue old files. Use a new folder for it.
+# The net is copied too, as `datagen.net`. A folder with that file always plays with it, also if
+# -Net is left out. Another net needs a new folder.
 
 param(
     [Parameter(Mandatory, Position = 0)][string]$Folder,
@@ -20,6 +23,10 @@ param(
     [ValidateRange(100, [int]::MaxValue)][int]$Nodes = 5000,
     # The one in the repository root if not given.
     [string]$Engine,
+    # A net file made by `pack-net`. The classical evaluation plays if not given.
+    [string]$Net,
+    # The full commit that the engine was built from, for the manifests. Later runs remember it.
+    [ValidatePattern('^[0-9a-fA-F]{40}$')][string]$Commit,
     [ValidateRange(1, 3600)][int]$NoteSeconds = 30
 )
 
@@ -56,6 +63,11 @@ if ($Folder -match '[\[\]]') {
     Write-Host 'FAILED: Start-Process cannot work in a folder with [ or ] in its name'
     exit 1
 }
+# An empty name, such as a variable that was never set, must not mean the classical evaluation.
+if ($PSBoundParameters.ContainsKey('Net') -and -not ($Net -and (Test-Path -LiteralPath $Net -PathType Leaf))) {
+    Write-Host "FAILED: there is no net file '$Net'"
+    exit 1
+}
 New-Item -ItemType Directory -Force -Path $Folder | Out-Null
 $Folder = (Resolve-Path -LiteralPath $Folder).ProviderPath
 $copy = Join-Path $Folder 'bloodchess.exe'
@@ -66,6 +78,27 @@ if (-not (Test-Path -LiteralPath $copy)) {
     }
     Copy-Item -LiteralPath $Engine -Destination $copy
 }
+$netCopy = Join-Path $Folder 'datagen.net'
+if ($Net) {
+    $same = (Test-Path -LiteralPath $netCopy) -and
+        (Get-FileHash -LiteralPath $Net).Hash -eq (Get-FileHash -LiteralPath $netCopy).Hash
+    if (-not $same) {
+        # A file without games may be left from a run that was stopped at once.
+        if (Get-ChildItem -LiteralPath $Folder -Filter 'seed-*.vf' | Where-Object Length -gt 0) {
+            Write-Host "FAILED: the games in $Folder were not made with this net. Use a new folder for it."
+            exit 1
+        }
+        Copy-Item -LiteralPath $Net -Destination $netCopy
+    }
+}
+$netOption = ''
+$judge = 'the classical evaluation'
+if (Test-Path -LiteralPath $netCopy) {
+    $netOption = ' --net datagen.net'
+    $judge = "the net datagen.net, SHA-256 $((Get-FileHash -LiteralPath $netCopy).Hash.ToLower())"
+}
+
+$commitOption = if ($Commit) { " --commit $($Commit.ToLower())" } else { '' }
 
 $jobs = @()
 for ($i = 0; $i -lt $Processes; $i++) {
@@ -92,7 +125,7 @@ try {
     foreach ($job in $jobs) {
         # Relative names: Start-Process does not quote arguments, and the folder may have spaces.
         $job.Process = Start-Process $copy -WorkingDirectory $Folder -NoNewWindow -PassThru `
-            -ArgumentList "datagen $($job.Name).vf --seed $($job.Name.Substring(5)) --games $GamesPerFile --nodes $Nodes" `
+            -ArgumentList "datagen $($job.Name).vf --seed $($job.Name.Substring(5)) --games $GamesPerFile --nodes $Nodes$netOption$commitOption" `
             -RedirectStandardError $job.Log
         # Windows PowerShell only reports ExitCode if the handle was read while the process was open.
         $null = $job.Process.Handle
@@ -100,6 +133,7 @@ try {
         try { $job.Process.PriorityClass = 'BelowNormal' } catch { if (-not $job.Process.HasExited) { throw } }
     }
     Write-Host "$Processes processes, $GamesPerFile games each, $Nodes nodes per move, in $Folder"
+    Write-Host "Playing with $judge"
     $next = $NoteSeconds
     while ($jobs | Where-Object { -not $_.Process.HasExited }) {
         Start-Sleep -Milliseconds 500
@@ -128,3 +162,6 @@ if ($failed) {
     exit 1
 }
 Write-Host 'All files are complete. Check each one with `bloodchess.exe check-data` before use.'
+# The engines say this too, but only in their logs. An engine from before the manifests writes none.
+$unnamed = $jobs | Where-Object { (Get-Content -Raw -LiteralPath "$($_.File).manifest.json" -ErrorAction SilentlyContinue) -match '"engine_commit":\s*null' }
+if ($unnamed) { Write-Host 'The manifests do not name the commit of the engine. Give the same command with -Commit to add it.' }

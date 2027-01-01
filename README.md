@@ -2,22 +2,38 @@
 
 A club-level UCI chess engine built from scratch in [Blood](https://github.com/anomalyco/blood) (`v0.0.27`).
 
-> **Status:** Playable over UCI (Milestone 2). It has a transposition table but no pruning yet, so it is not strong.
+> **Status:** Playable over UCI, and now being made stronger (Milestone 3). The search has a transposition table, null move pruning, futility pruning, late move pruning and late move reductions. The evaluation is classical. The engine can also run a neural net, but none is included yet.
+>
+> **Rating:** about 2647 ± 79 (95% margin), a rough estimate for commit `2f27faf`. It comes from 400 games at 2+0.02 (2 seconds plus 0.02 per move) on a 2.30 GHz Xeon cloud machine, and rests only on Stockfish 17.1 held to its own `UCI_Elo` levels from 2200 to 2800. No engines with CCRL ratings were played, and the margin does not cover how well those levels fit this fast clock. See the [rating log](docs/writeup.md#72-rating-log).
 
 ## Overview
 
 `bloodchess` explores building a fast, correct, zero-allocation classical chess engine using Blood's compile-time ownership (no GC, no lifetimes), hardware bit-manipulation intrinsics (`std/bits.blood`), typed effects (`needs` / `provide`), and built-in profiling/budget tools.
 
-See [`docs/writeup.md`](docs/writeup.md) for the full design document, architecture diagram, Blood-specific tradeoffs, testing strategy, and roadmap, and [`docs/issues.md`](docs/issues.md) for the complete 154-issue engineering backlog (`BC-001`–`BC-154`), and [`docs/training.md`](docs/training.md) for how the evaluation will be trained.
+See [`docs/writeup.md`](docs/writeup.md) for the full design document, architecture diagram, Blood-specific tradeoffs, testing strategy, and roadmap, and [`docs/issues.md`](docs/issues.md) for the engineering backlog, and [`docs/training.md`](docs/training.md) for how the evaluation will be trained.
 
-## Planned Features
+## Features
 
-- Bitboards + plain magic bitboards (avoiding `pdep`/`pext` for broad AMD/Intel performance)
-- Incremental Zobrist hashing with `@overflow(wrap)`
-- Verified move generator passing standard `perft` suites
-- Zero-allocation hot paths enforced with `@budget(max_heap_allocs: 0)`
-- UCI protocol with effect-mocked unit tests (`needs { std.sys.Stdio, std.sys.Clock }`)
-- Iterative deepening, Alpha-Beta/PVS, Quiescence search, Transposition Table, move ordering, NMP, LMR, and tapered PeSTO-style evaluation
+What works today:
+
+- **Board:** bitboards with plain magic bitboards (no `pdep`/`pext`, for broad AMD/Intel performance) and incremental Zobrist hashing
+- **Move generation:** legal moves, tested with the standard `perft` positions
+- **Search:** iterative deepening with aspiration windows, principal variation search, quiescence search and a transposition table
+- **Pruning and reductions:** null move, reverse futility, futility and late move pruning, razoring, static exchange evaluation, late move reductions
+- **Move ordering:** captures by value and history, killers, countermoves and quiet history
+- **Evaluation:** material and piece-square tables, mobility, passed and isolated pawns, rook files and king distance to passed pawns, tapered from middlegame to endgame
+- **Neural nets:** set the `EvalFile` option to a net made with the trainer in `trainer/`, see [`docs/training.md`](docs/training.md). Without one, the classical evaluation is used
+- **UCI:** time management, `stop` during a search, pondering, `searchmoves`, and the options `Hash`, `Clear Hash`, `Move Overhead`, `MultiPV`, `EvalFile` and `BookFile`
+- **Training games:** `bloodchess datagen` plays them and `bloodchess check-data` checks them
+- **Tests:** the UCI loop runs against fake input, output and clock, and `@budget(max_heap_allocs: 0)` tests keep the hot paths free of heap allocations
+
+Planned, among others:
+
+- A first trained net ([#168](https://github.com/Faltiy/bloodchess/issues/168))
+- Search on several threads ([#64](https://github.com/Faltiy/bloodchess/issues/64))
+- Endgame tablebases ([#67](https://github.com/Faltiy/bloodchess/issues/67))
+
+See the [open issues](https://github.com/Faltiy/bloodchess/issues) for the rest.
 
 ## Opening Book
 

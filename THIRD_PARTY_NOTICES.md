@@ -39,6 +39,7 @@ SOFTWARE.
 | PeSTO material values and piece-square tables | `src/eval.blood` | Ronald Friederich (RofChade), from the [Chess Programming Wiki](https://www.chessprogramming.org/PeSTO%27s_Evaluation_Function) | No license is stated for the tables. We use only the numbers, with credit, and none of the page's code. The wiki's own text is CC BY-SA 3.0 |
 | The 781 Polyglot keys | `src/polyglot_keys.blood` | The [description of the book format](http://hgm.nubati.net/book_format.html) | The page says that anyone may implement the format, including in closed source. The keys first appeared in Polyglot, which is GPL too; the page's author holds that a table of random numbers cannot be under copyright. Every program that reads these books needs the same numbers. We use no code from Polyglot |
 | Perft positions and counts | `src/movegen_tests.blood` and other tests | [Chess Programming Wiki](https://www.chessprogramming.org/Perft_Results) | Facts about chess positions. The wiki's text is CC BY-SA 3.0 |
+| 300 puzzles | `suites/lichess.epd` | The [Lichess puzzle database](https://database.lichess.org/#puzzles), file of 2026-12-24. The top of the file says how they were chosen | CC0 1.0 |
 | Three positions from "Win at Chess" (`WAC.001` to `WAC.003`) | `src/epd_tests.blood` | The WAC test suite, from Fred Reinfeld's book | No license is stated. Facts about chess positions |
 
 These are our own work, although such things are often copied:
@@ -47,6 +48,7 @@ These are our own work, although such things are often copied:
 - **Zobrist keys** in `src/zobrist.blood`: computed from our own seed with SplitMix64, a published algorithm.
 - **Viriformat** in `src/viriformat.blood`: our own code for a [published file format](https://github.com/cosmobobak/viriformat).
 - **Training data:** only games the engine plays against itself (#101). No outside games, scores or weights.
+- **Test openings:** `scripts/match.py` and `scripts/rating.blood` make them from a seed, as 8 random legal moves that an engine scores as roughly level. No opening suite is used.
 
 ## Programs we use but do not include
 

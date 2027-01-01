@@ -11,14 +11,22 @@ pub const ENGINE_VERSION: str = "0.0.1"
 
 /// `--version` prints the name and version and exits. `bench [depth]` prints the node count that
 /// identifies this version's search, `datagen` plays training games, `check-data FILE` checks a
-/// file of them, and `pack-net` makes a net file from the trainer's output. Other arguments are ignored, so a GUI that passes some still gets an engine.
+/// file of them, `eval-report FILE` shows where the evaluation is most wrong, `tune FILE` fits the
+/// evaluation to one, `pack-net` makes a net file from the trainer's output, `scale-net` puts a
+/// net's scores on the scale of another, `tactics` counts solved test positions, and `hidden`
+/// prints the nodes needed to find mates that pruning can hide.
+/// Other arguments are ignored, so a GUI that passes some still gets an engine.
 pub fn start(args: Vec<str>) -> u8
 needs { std.sys.Stdio, std.sys.Clock, std.sys.Process, std.sys.Fs, std.tasks.Tasks } {
     if args.len() > 0 {
         match args[0] {
             "check-data" => { return dataset.command(args.view_of()[1..args.len()]) }
             "datagen" => { return datagen.command(args.view_of()[1..args.len()]) }
+            "eval-report" => { return eval_report.command(args.view_of()[1..args.len()]) }
             "pack-net" => { return nnue.command(args.view_of()[1..args.len()]) }
+            "scale-net" => { return net_scale.command(args.view_of()[1..args.len()]) }
+            "tactics" => { return tactics.command(args.view_of()[1..args.len()]) }
+            "tune" => { return tuner.command(args.view_of()[1..args.len()]) }
             _ => {}
         }
     }
@@ -37,6 +45,16 @@ needs { std.sys.Stdio, std.sys.Clock, std.sys.Process, std.sys.Fs, std.tasks.Tas
         out.buf.push_str(text)
         let _ = out.send() catch { std.sys.IoError { .. } => { return 1 } }
         return 0
+    }
+    if !args.is_empty() && args[0] == "hidden" {
+        let (text, missed) = match try hidden.report(hidden.POSITIONS) {
+            .Ok(r) => r
+            .Err(e) => ("bad position: $e\n", 1u64)
+        }
+        let out = uci.Writer.new()
+        out.buf.push_str(text)
+        let _ = out.send() catch { std.sys.IoError { .. } => { return 1 } }
+        return if missed == 0 { 0 } else { 1 }
     }
     run()
 }

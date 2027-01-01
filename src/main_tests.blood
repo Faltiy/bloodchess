@@ -11,11 +11,11 @@ priv fn reply_to(input: str) -> str needs { FakeGui, std.test.Asserts } fails { 
     std.sys.Stdio.Capture.stdout_text()?
 }
 
-/// The last word that follows `bestmove`.
+/// The move after the last `bestmove`, without the one to ponder on.
 priv fn best_of(input: str) -> str needs { FakeGui, std.test.Asserts } fails { std.Malformed } {
     let best = ""
     for line in reply_to(input)?.lines() {
-        if line.starts_with("bestmove ") { best = line[9..line.len()].clone() }
+        if line.starts_with("bestmove ") { best = line.split(" ")[1].clone() }
     }
     best
 }
@@ -26,7 +26,7 @@ test "engine is silent without input" {
 
 test "handshake" {
     provide { FakeGui } {
-        let want = "id name bloodchess $ENGINE_VERSION\nid author Faltiy\noption name Hash type spin default 16 min 1 max 1024\noption name Clear Hash type button\noption name Move Overhead type spin default 30 min 0 max 5000\noption name EvalFile type string default <empty>\noption name BookFile type string default <empty>\nuciok\nreadyok\n"
+        let want = "id name bloodchess $ENGINE_VERSION\nid author Faltiy\noption name Hash type spin default 16 min 1 max 1024\noption name Clear Hash type button\noption name Threads type spin default 1 min 1 max 1\noption name Move Overhead type spin default 30 min 0 max 5000\noption name Ponder type check default false\noption name MultiPV type spin default 1 min 1 max 256\noption name EvalFile type string default <empty>\noption name BookFile type string default <empty>\nuciok\nreadyok\n"
         assert reply_to("uci\nisready\nquit\n")? == want
     }
 }
@@ -124,7 +124,7 @@ test "each depth gives one info line and then a move" {
                 }
             }
             let first = lines[depth - 1].split(" pv ")[1].split(" ")[0].clone()
-            assert lines[depth] == "bestmove $first"
+            assert lines[depth].split(" ")[1] == first && !lines[depth - 1].contains("multipv")
         }
     }
 }
@@ -210,6 +210,101 @@ test "stop, isready and quit during a search" {
     provide { FakeGui } {
         let reply = reply_to("go infinite\nd\nquit\n")?
         assert reply.contains("bestmove ") && !reply.contains("Fen: ")
+    }
+}
+
+test "a second go waits for the first, and each gives one move" {
+    provide { FakeGui } {
+        let reply = reply_to("go infinite\ngo depth 1 searchmoves a2a3\nstop\n")?
+        let parts = reply.split("bestmove ")
+        assert parts.len() == 3 && parts[2] == "a2a3\n"
+    }
+    provide { FakeGui } {
+        assert reply_to("go depth 1\ngo depth 1\n")?.split("bestmove ").len() == 3
+    }
+}
+
+test "stop without a search does not end the next one" {
+    provide { FakeGui } {
+        let reply = reply_to("stop\nstop\ngo depth 3\nstop\nisready\n")?
+        assert reply.split("bestmove ").len() == 2 && reply.ends_with("readyok\n")
+    }
+    provide { FakeGui } { assert reply_to("stop\nisready\nstop\n")? == "readyok\n" }
+}
+
+test "a position sent right after stop is set once the move is given" {
+    provide { FakeGui } {
+        let reply = reply_to("go infinite\nstop\nposition startpos moves e2e4\nd\ngo depth 1 searchmoves e7e5\n")?
+        let best = reply.find("bestmove ")?
+        assert best < reply.find("Fen: rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq e3 0 1\n")?
+        assert reply.ends_with("bestmove e7e5\n")
+    }
+}
+
+test "setoption around isready and during a search" {
+    // `EvalFile` is the option that answers, so it shows when an option is set.
+    let option = "setoption name EvalFile value <empty>"
+    let said = "info string EvalFile: no net, using the classical evaluation\n"
+    provide { FakeGui } { assert reply_to("$option\nisready\n$option\nisready\n")? == "${said}readyok\n${said}readyok\n" }
+    // During a search `isready` is answered at once, and the option waits for the search to end.
+    provide { FakeGui } {
+        let reply = reply_to("go infinite\n$option\nsetoption name Hash value 1\nsetoption name Clear Hash\nisready\nstop\ngo depth 1\n")?
+        let best = reply.find("bestmove ")?
+        assert reply.find("readyok\n")? < best && best < reply.find(said)?
+        assert reply.split("bestmove ").len() == 3
+    }
+}
+
+test "go mate" {
+    provide { FakeGui } {
+        let reply = reply_to("position fen 6k1/5ppp/8/8/8/8/8/R3K3 w - - 0 1\ngo mate 1\n")?
+        assert reply.contains(" score mate 1 ") && reply.ends_with("bestmove a1a8\n")
+    }
+    // Without a mate, or with a useless number, the search still ends with a move.
+    for command in ["go mate 1", "go mate 0", "go mate -3"] {
+        provide { FakeGui } { assert best_of("$command\n")? != "" }
+    }
+}
+
+test "clocks below zero and beyond a u64 still give a move" {
+    for clock in ["-1", "-9223372036854775808", "-99999999999999999999999"] {
+        provide { FakeGui } {
+            assert best_of("go wtime $clock btime $clock winc $clock binc $clock movestogo $clock\n")? != ""
+        }
+    }
+    provide { FakeGui } {
+        let most = "99999999999999999999999"
+        assert best_of("go wtime $most btime $most winc $most binc $most depth 2\n")? != ""
+    }
+}
+
+test "Threads is fixed at one" {
+    provide { FakeGui } {
+        let set = "setoption name Threads value 1\nsetoption name Threads value 8\nsetoption name Threads value x\n"
+        assert reply_to("${set}isready\n")? == "readyok\n"
+    }
+}
+
+test "Chess960 is refused, not misplayed" {
+    // Not offered, and ignored if a GUI sets it anyway.
+    provide { FakeGui } {
+        assert !reply_to("uci\nsetoption name UCI_Chess960 value true\n")?.contains("960")
+    }
+    // Castling rights by file, and the usual letters with a king or rook off its usual square.
+    for (fen, why) in [
+        ("4k3/8/8/8/8/8/8/R3K2R w HA - 0 1", "BadCastling"),
+        ("1k6/8/8/8/8/8/8/RK5R w KQ - 0 1", "CastlingImpossible"),
+        ("4k3/8/8/8/8/8/8/1R2K1R1 w KQ - 0 1", "CastlingImpossible"),
+    ] {
+        provide { FakeGui } {
+            assert reply_to("position fen $fen\n")? == "info string position ignored, bad FEN: FenError.$why\n"
+        }
+    }
+    // Castling written as the king taking its own rook.
+    provide { FakeGui } {
+        let reply = reply_to("position fen 4k3/8/8/8/8/8/8/R3K2R w KQ - 0 1 moves e1h1\nd\n")?
+        assert reply.starts_with("info string stopped before move e1h1: MoveError.Illegal\n")
+        assert reply.contains("Fen: 4k3/8/8/8/8/8/8/R3K2R w KQ - 0 1\n")
     }
 }
 
@@ -312,5 +407,137 @@ test "a book answers go, except when a search is asked for" {
             let reply = reply_to("setoption name BookFile value b.bin\n$go\n")?
             assert reply.contains("1 entries") && reply.contains("bestmove ") && !reply.contains("book move")
         }
+    }
+}
+
+test "a search with a node limit repeats exactly after ucinewgame" {
+    for fen in [
+        "r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1"
+        "r1bq1rk1/pp2ppbp/2np1np1/8/3NP3/2N1BP2/PPPQ2PP/R3KB1R w KQ - 3 9"
+        "8/2p5/3p4/KP5r/1R3p1k/8/4P1P1/8 w - - 0 1"
+    ] {
+        provide { FakeGui } {
+            let search = "ucinewgame\nposition fen $fen\ngo nodes 100000\n"
+            // The other game fills the table, killer moves and history with something else.
+            let other = "position startpos moves e2e4 e7e5\ngo nodes 30000\n"
+            let games: Vec<str> = []
+            let lines = ""
+            for line in reply_to("$search$search$other$search")?.lines() {
+                lines.push("$line\n")
+                if line.starts_with("bestmove ") {
+                    games.push(lines)
+                    lines = ""
+                }
+            }
+            // Every depth, score, node count and line, and the move. The clock stands still.
+            assert games.len() == 4 && games[0].contains(" depth 8 ") && games[0].contains(" pv ")
+            assert games[1] == games[0]
+            assert games[3] == games[0]
+        }
+    }
+}
+
+/// How many times `part` occurs in `text`.
+priv fn count(text: str, part: str) -> u64 { text.split(part).len() - 1 }
+
+test "no answer to go ponder before ponderhit or stop" {
+    // A search that ends by itself: out of depth, out of nodes, with a mate, without a legal move and
+    // without an allowed one. `isready` is answered while the engine waits, so its place shows the order.
+    for (position, limit) in [
+        ("startpos", "depth 1"), ("startpos", "nodes 50"), ("startpos", "depth 1 wtime 1 btime 1"),
+        ("startpos", "movetime 0 depth 3"), ("fen 6k1/5ppp/8/8/8/8/8/R3K3 w - - 0 1", "wtime 1000 btime 1000"),
+        ("fen R5k1/5ppp/8/8/8/8/8/4K3 b - - 0 1", "wtime 1000 btime 1000"),
+        ("startpos", "depth 1 searchmoves e2e5"),
+    ] {
+        for end in ["ponderhit", "stop", "ponderhit\nstop", "stop\nponderhit", "ponderhit\nponderhit"] {
+            provide { FakeGui } {
+                let reply = reply_to("position $position\ngo ponder $limit\nisready\n$end\nuci\n")?
+                assert count(reply, "bestmove ") == 1
+                let best = reply.find("bestmove ")?
+                assert reply.find("readyok")? < best && best < reply.find("uciok")?
+            }
+        }
+    }
+}
+
+test "after ponderhit the search goes on until its own limit" {
+    // The clock stands still, so only the depth can end it.
+    provide { FakeGui } {
+        let reply = reply_to("go ponder depth 5 wtime 60000 btime 60000\nponderhit\n")?
+        assert reply.contains("info depth 5 ") && count(reply, "bestmove ") == 1
+    }
+    // Without a limit it is `go infinite` from then on. There, `ponderhit` means nothing.
+    for go in ["go ponder", "go infinite", "go ponder infinite", "go infinite depth 1"] {
+        provide { FakeGui } {
+            let reply = reply_to("$go\nponderhit\nisready\nstop\n")?
+            assert count(reply, "bestmove ") == 1 && reply.find("readyok")? < reply.find("bestmove ")?
+        }
+    }
+}
+
+test "pondering leaves nothing behind for the next search" {
+    for end in ["stop", "ponderhit"] {
+        provide { FakeGui } {
+            // A search after it answers by itself, and another `go ponder` waits again.
+            let reply = reply_to("go ponder depth 1\n$end\ngo depth 1\nisready\ngo ponder depth 1\nd\n$end\n")?
+            assert count(reply, "bestmove ") == 3 && reply.find("Fen: ")? > reply.find("bestmove ")?
+        }
+    }
+    // The end of input ends it too, since no `ponderhit` can come.
+    provide { FakeGui } { assert best_of("go ponder wtime 1000 btime 1000\n")? != "" }
+}
+
+test "the move to ponder on is legal after the best one" {
+    for position in [
+        "startpos", "fen r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1",
+        "fen n1n5/PPPk4/8/8/8/8/4Kppp/5N1N b - - 0 1", "fen 8/2p5/3p4/KP5r/1R3p1k/8/4P1P1/8 w - - 0 1",
+    ] {
+        let words: Vec<str> = []
+        provide { FakeGui } {
+            let lines = reply_to("position $position\ngo depth 4\n")?.lines()
+            words = lines[lines.len() - 1].split(" ").map { w => w.clone() }
+        }
+        assert words.len() == 4 && words[2] == "ponder"
+        provide { FakeGui } {
+            assert reply_to("position $position moves ${words[1]} ${words[3]}\nisready\n")? == "readyok\n"
+        }
+    }
+    // Nothing follows mate.
+    provide { FakeGui } {
+        assert reply_to("position fen 6k1/5ppp/8/8/8/8/8/R3K3 w - - 0 1\ngo depth 3\n")?.ends_with("bestmove a1a8\n")
+    }
+}
+
+test "MultiPV shows as many lines as asked for, or as there are moves" {
+    // A king in the corner has 3 moves, and 2 of them are allowed by `searchmoves`.
+    let king = "position fen 7k/7p/8/8/8/8/8/K7 w - - 0 1\n"
+    for (setup, go, want) in [
+        ("", "go depth 3", 3u64), ("position fen k7/8/8/8/8/8/8/K6R w - - 0 1\n", "go depth 2 searchmoves h1h2 h1h3", 2),
+        (king, "go depth 3", 3), ("position fen k7/8/8/8/8/8/1r6/K7 w - - 0 1\n", "go depth 2", 1),
+    ] {
+        provide { FakeGui } {
+            let asked = if setup == "" { "3" } else { "256" }
+            let reply = reply_to("setoption name MultiPV value $asked\n$setup$go\n")?
+            let first: Vec<str> = []
+            for line in reply.lines() {
+                if !line.starts_with("info depth 2 ") { continue }
+                assert line.contains(" multipv ${first.len() + 1} score ")
+                let m = line.split(" pv ")[1].split(" ")[0].clone()
+                assert !first.contains(m)
+                first.push(m)
+            }
+            assert first.len() == want
+            assert reply.contains("bestmove ")
+        }
+    }
+    // Back to one, and values out of range.
+    for value in ["1", "0", "-4"] {
+        provide { FakeGui } {
+            let reply = reply_to("setoption name MultiPV value 3\nsetoption name multipv value $value\ngo depth 2\n")?
+            assert !reply.contains("multipv")
+        }
+    }
+    provide { FakeGui } {
+        assert reply_to("setoption name MultiPV value 5\nposition fen R5k1/5ppp/8/8/8/8/8/4K3 b - - 0 1\ngo depth 3\n")? == "bestmove 0000\n"
     }
 }

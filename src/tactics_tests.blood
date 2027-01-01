@@ -1,0 +1,40 @@
+// Copyright (C) 2026 Faltiy
+// SPDX-License-Identifier: GPL-3.0-only
+
+namespace tactics
+
+test "arguments" {
+    assert settings(["a.exe", "b.epd"]) is .Some(o) && o.engine == "a.exe" && o.suite == "b.epd" && o.limit == "nodes 100000" && o.hash.is_none()
+    assert settings(["a.exe", "b.epd", "--movetime", "50"]) is .Some(o) && o.limit == "movetime 50"
+    assert settings(["a.exe", "b.epd", "--hash", "1"]) is .Some(o) && o.limit == "nodes 100000" && o.hash == .Some(1)
+    assert settings(["a.exe", "b.epd", "--nodes", "10000", "--hash", "4"]) is .Some(o) && o.limit == "nodes 10000" && o.hash == .Some(4)
+    assert settings(["a.exe", "b.epd", "--hash", "4", "--nodes", "10000"]) is .Some(o) && o.limit == "nodes 10000" && o.hash == .Some(4)
+    assert settings(["a.exe", "b.epd", "--hash", "0"]).is_none()
+    assert settings(["a.exe", "b.epd", "--hash", "1", "--hash", "2"]).is_none()
+    assert settings(["a.exe", "b.epd", "--nodes", "1", "--depth", "2"]).is_none()
+    assert settings(["a.exe", "b.epd", "--nodes", "1", "--hash"]).is_none()
+    assert settings(["a.exe"]).is_none()
+    assert settings(["a.exe", "b.epd", "--nodes"]).is_none()
+    assert settings(["a.exe", "b.epd", "--nodes", "0"]).is_none()
+    assert settings(["a.exe", "b.epd", "--games", "5"]).is_none()
+    assert settings(["--nodes", "5", "a.exe", "b.epd"]).is_none()
+}
+
+test "best moves solve, moves to avoid do not" {
+    let start = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq -"
+    let best = epd.parse("$start bm e4 d4;")?
+    assert solves(best, "e2e4") && solves(best, "d2d4") && !solves(best, "g1f3") && !solves(best, "0000")
+    let avoid = epd.parse("$start am f3;")?
+    assert !solves(avoid, "f2f3") && solves(avoid, "e2e4") && !solves(avoid, "0000")
+    // Without either, nothing can be solved.
+    assert !solves(epd.parse(start)?, "e2e4")
+}
+
+test "the report names what was missed" {
+    let records = epd.parse_all("8/8/8/4k3/8/4K3/4P3/8 w - - bm Kd3; id \"one\";\n8/8/8/4k3/8/4K3/4P3/8 w - - bm Kd3;\n8/8/8/4k3/8/4K3/4P3/8 w - - bm Kd3;")?
+    let o = Settings { engine: "e", suite: "s" }
+    assert report(o, records, ["e3f3", "e3d3", "e3f3"])
+        == "missed one: e3f3\nmissed position 3: e3f3\nSolved 1 of 3 (33.3%) with go nodes 100000\n"
+    o.hash = .Some(1)
+    assert report(o, records, ["e3d3", "e3d3", "e3d3"]) == "Solved 3 of 3 (100.0%) with go nodes 100000 and Hash 1\n"
+}
