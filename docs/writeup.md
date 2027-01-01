@@ -468,7 +468,7 @@ Sizes and alignments in bytes, from `std.mem.size_of` and `align_of` on x86-64 L
 | A slot of `tt.Table` | 16 | 8 | Two `Atomic<u64>` (section 4.29). No `TTCluster`: a position has one slot, and four slots fill a line |
 | `tt.Table` | 32 | 8 | The slots are on the heap |
 | `ordering.Ordering` | 552 | 8 | 476 of it is a copy of `TuneParams`, which only a tuning build reads. Heap tables: counters 1,536, history 32,768, captures 18,432 |
-| `search.Searcher` | 4,944 | 8 | One per search, with two copies of `TuneParams` |
+| `search.Searcher` | 5,128 | 8 | One per search, with two copies of `TuneParams` |
 
 - **Padding:** Blood orders fields itself, so sorting them by hand saves nothing: `{ u8, u64, u8 }` takes 16 bytes, not the 24 of C.
 - **Alignment:** `@align(64)` works, also for the elements of a `Vec`. We do not use it.
