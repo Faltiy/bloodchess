@@ -1150,7 +1150,8 @@ test "a net can never claim a mate" {
                 // Each side thinks the same of itself, so the sign depends on the depth.
                 for depth in 1..=4 {
                     let value = s.run(mut b, Limits { depth }).score
-                    assert !score.is_proven(value) && value.abs() == score.PROVEN_BOUND
+                    // What the net says is cut off at the limit. Corrections can only take it back from there.
+                    assert !score.is_proven(value) && value.abs() >= score.PROVEN_BOUND - params.DEFAULT.correction_max
                 }
             }
         }
