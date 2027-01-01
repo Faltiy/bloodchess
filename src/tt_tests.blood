@@ -7,7 +7,8 @@ priv const HASH: u64 = 0x1234_5678_9ABC_DEF0
 
 priv fn a_move() -> Move { Move.new(Square.from_index(12), Square.from_index(28), FLAG_QUIET) }
 
-test "an entry takes 16 bytes" { assert std.mem.size_of<Entry>() == 16 }
+/// For `probe` in tests, where a missing entry should fail the next comparison.
+priv const EMPTY: Entry = Entry { best: MOVE_NONE, score: 0, depth: 0, bound: Bound.None, clocked: false }
 
 test "what is stored is found again, and nothing else" {
     let t = Table.new(1)
@@ -142,7 +143,7 @@ test "resizing empties the table each time" {
     let t = Table.new(1)
     for mb in [2u64, 1, 4, 1, 0, 3] {
         t.resize(mb)
-        assert t.entries.len() == slots(mb) && t.probe(std.u64.MAX).is_none()
+        assert t.words.len() == slots(mb) * 2 && t.probe(std.u64.MAX).is_none()
         t.store(std.u64.MAX, a_move(), 1, 1, Bound.Exact, 0)
         assert t.probe(std.u64.MAX).is_some()
     }
@@ -164,5 +165,87 @@ test "an entry remembers whether the 50-move rule shaped its score" {
     for clocked in [true, false] {
         t.store(HASH, a_move(), 0, 1, Bound.Exact, 0, clocked)
         assert (t.probe(HASH) ?? EMPTY).clocked == clocked
+    }
+}
+
+test "every field survives packing" {
+    for score in [-32_767i16, -1, 0, 1, 32_767] {
+        for depth in [0u8, 1, 127, 255] {
+            for bound in [Bound.Exact, Bound.Lower, Bound.Upper] {
+                for age in [0u8, 1, 255] {
+                    for best in [MOVE_NONE, a_move(), Move.from_bits(std.u16.MAX)] {
+                        for clocked in [false, true] {
+                            let data = pack(Entry { best, score, depth, bound, clocked }, age)
+                            let e = unpack(data)
+                            assert e.best == best && e.score == score && e.depth == depth
+                            assert e.bound == bound && e.clocked == clocked
+                            assert !is_empty(data) && age_of(data) == age && depth_of(data) == depth.to_u64()
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+test "an entry made of two results is never used" {
+    let t = Table.new(1)
+    let other = HASH ^ 1
+    let i = place(t, HASH)
+    assert i == place(t, other)
+    // The same position and another one, with a different result.
+    for second in [HASH, other] {
+        t.clear()
+        t.store(HASH, a_move(), 100, 5, Bound.Exact, 0)
+        let (data, check) = (load(t, i), load(t, i + 1))
+        t.store(second, MOVE_NONE, -7, 6, Bound.Upper, 0)
+        let (new_data, new_check) = (load(t, i), load(t, i + 1))
+        for (a, b) in [(data, new_check), (new_data, check), (0u64, check), (data, 0u64)] {
+            t.words[i].store(a, .Relaxed)
+            t.words[i + 1].store(b, .Relaxed)
+            assert t.probe(HASH).is_none() && t.probe(other).is_none()
+            // And it does not stand in the way of a new result.
+            t.store(HASH, a_move(), 3, 9, Bound.Exact, 0)
+            assert (t.probe(HASH) ?? EMPTY).score_at(0) == 3
+        }
+    }
+}
+
+/// Everything about a result follows from its number, so a mixed one gives itself away.
+priv fn numbered_store(t: Table, hash: u64, n: u64) {
+    t.store(hash, Move.from_bits((n % 65_535 + 1).to_u16()), (n % 20_000).to_i32(), n % 4, Bound.Exact, 0, n % 2 == 1)
+}
+
+/// Writes to one slot and reads from it, for two positions. Returns how often it found a result,
+/// and how many of those were wrong.
+priv fn hammer(t: Table, first: u64, rounds: u64) -> (u64, u64) {
+    let hits: u64 = 0
+    let wrong: u64 = 0
+    for i in 0..rounds {
+        // The lowest bit of the number says which of the two positions it is for.
+        let n = first + i * 7
+        numbered_store(t, HASH ^ n % 2, n)
+        for side in 0..2u64 {
+            if t.probe(HASH ^ side) is .Some(e) {
+                hits += 1
+                let m = e.best.bits().to_u64() - 1
+                let fits = m % 2 == side && e.score_at(0) == (m % 20_000).to_i32() && e.depth.to_u64() == m % 4
+                    && e.bound == Bound.Exact && e.clocked == (m % 2 == 1)
+                if !fits { wrong += 1 }
+            }
+        }
+    }
+    (hits, wrong)
+}
+
+test "threads that write to one slot at the same time never read a mixed result" {
+    provide { std.tasks.PoolTasks } {
+        let t = Table.new(1)
+        // Numbers stay below 65,535, where `numbered_store` starts again.
+        for round in 0..100u64 {
+            let ((hits_a, wrong_a), (hits_b, wrong_b)) = all { hammer(t, round, 9_000), hammer(t, round + 1_001, 9_000) }
+            assert hits_a > 0 && hits_b > 0
+            assert wrong_a == 0 && wrong_b == 0
+        }
     }
 }
