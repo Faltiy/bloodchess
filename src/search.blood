@@ -287,9 +287,10 @@ pub fn Searcher.use_net(mut s: Searcher, move net: Option<nnue.Net>) {
     }
 }
 
-/// What the net says about a position in centipawns, or `None` without one.
+/// What the net says about a position in centipawns, or `eval.bare_king_score` where that
+/// takes its place, or `None` without one.
 pub fn Searcher.net_score(s: Searcher, b: board.Board) -> Option<i32> {
-    if s.tracker.is_on() { .Some(s.tracker.net.evaluate(b)) } else { .None }
+    if s.tracker.is_on() { .Some(eval.bare_king_score(b) ?? s.tracker.net.evaluate(b)) } else { .None }
 }
 
 /// Searches until a limit is reached or `Control` asks to stop. Leaves the board as it was.
@@ -516,23 +517,23 @@ priv fn Searcher.make(mut s: Searcher, mut b: board.Board, ply: u64, m: Move) {
 }
 
 /// What the net thinks of the position at `ply`. Often it has been asked before.
-priv fn Searcher.net_evaluate(mut s: Searcher, b: board.Board, ply: u64) -> i32 {
+priv fn net_evaluate(mut s: Searcher, b: board.Board, ply: u64) -> i32 {
     // A test compares the two ways.
     if !s.tracker.rebuild && s.evals.net_score(b) is .Some(raw) { return eval.adjust(raw) }
-    let raw = s.tracker.evaluate(b, ply)
+    let raw = eval.bare_king_score(b) ?? s.tracker.evaluate(b, ply)
     s.evals.save_net_score(b, raw)
     eval.adjust(raw)
 }
 
 /// The static value of the position at `ply`. Never a mate score.
 priv fn Searcher.evaluate(mut s: Searcher, b: board.Board, ply: u64) -> i32 {
-    if s.tracker.is_on() { return s.net_evaluate(b, ply) }
+    if s.tracker.is_on() { return net_evaluate(mut s, b, ply) }
     s.evals.evaluate(b)
 }
 
 /// The same for a search that needs the exact value only between `alpha` and `beta`.
 priv fn Searcher.evaluate_within(mut s: Searcher, b: board.Board, ply: u64, alpha: i32, beta: i32) -> i32 {
-    if s.tracker.is_on() { return s.net_evaluate(b, ply) }
+    if s.tracker.is_on() { return net_evaluate(mut s, b, ply) }
     s.evals.evaluate_within(b, alpha, beta)
 }
 
