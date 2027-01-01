@@ -13,6 +13,7 @@ target/
 # Training data and its reports
 *.vf
 *.report.txt
+*.manifest.json
 seed-*.log
 
 # OS & editor files

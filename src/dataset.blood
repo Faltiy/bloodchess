@@ -165,6 +165,13 @@ priv fn add_game(mut r: Report, mut seen: Vec<u64>, g: viriformat.Game) -> Optio
 }
 
 /// Why the trainer will skip this position, as an index into `SKIP_REASONS`.
+/// The same reasons in words, for the manifest of a dataset.
+pub fn skip_reasons() -> Vec<str> {
+    let all: Vec<str> = Vec.new()
+    for r in SKIP_REASONS { all.push(r.clone()) }
+    all
+}
+
 priv fn skip_reason(b: board.Board, played: Move, value: i32) -> Option<u64> {
     let ply = (b.fullmove.to_u64() - 1) * 2 + b.side.index()
     if ply < MIN_PLY { return .Some(0) }

@@ -3,7 +3,8 @@
 
 # Makes training data with several copies of `bloodchess datagen`, each with its own seed and file.
 # Usage: powershell -ExecutionPolicy Bypass -File scripts/datagen.ps1 FOLDER -GamesPerFile N
-#            [-Seed N] [-Processes N] [-Nodes N] [-Engine PATH] [-Net PATH] [-NoteSeconds N]
+#            [-Seed N] [-Processes N] [-Nodes N] [-Engine PATH] [-Net PATH] [-Commit SHA]
+#            [-NoteSeconds N]
 #
 # File `seed-7.vf` holds the games of seed 7. Stop with Ctrl+C at any time and give the same
 # command to go on: each engine cuts an unfinished game off its file and plays the next one.
@@ -24,6 +25,8 @@ param(
     [string]$Engine,
     # A net file made by `pack-net`. The classical evaluation plays if not given.
     [string]$Net,
+    # The full commit that the engine was built from, for the manifests. Later runs remember it.
+    [ValidatePattern('^[0-9a-fA-F]{40}$')][string]$Commit,
     [ValidateRange(1, 3600)][int]$NoteSeconds = 30
 )
 
@@ -95,6 +98,8 @@ if (Test-Path -LiteralPath $netCopy) {
     $judge = "the net datagen.net, SHA-256 $((Get-FileHash -LiteralPath $netCopy).Hash.ToLower())"
 }
 
+$commitOption = if ($Commit) { " --commit $($Commit.ToLower())" } else { '' }
+
 $jobs = @()
 for ($i = 0; $i -lt $Processes; $i++) {
     $name = "seed-$($Seed + $i)"
@@ -120,7 +125,7 @@ try {
     foreach ($job in $jobs) {
         # Relative names: Start-Process does not quote arguments, and the folder may have spaces.
         $job.Process = Start-Process $copy -WorkingDirectory $Folder -NoNewWindow -PassThru `
-            -ArgumentList "datagen $($job.Name).vf --seed $($job.Name.Substring(5)) --games $GamesPerFile --nodes $Nodes$netOption" `
+            -ArgumentList "datagen $($job.Name).vf --seed $($job.Name.Substring(5)) --games $GamesPerFile --nodes $Nodes$netOption$commitOption" `
             -RedirectStandardError $job.Log
         # Windows PowerShell only reports ExitCode if the handle was read while the process was open.
         $null = $job.Process.Handle
