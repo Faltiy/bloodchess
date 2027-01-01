@@ -165,13 +165,16 @@ test "a pawn is passed when no enemy pawn is ahead on its file or beside it" {
     assert passed_of("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1", Color.White)? == 0
 }
 
+/// The bonus for the passed pawns of a color.
+priv fn paid_for(b: board.Board, color: Color) -> (i32, i32) { passed_score(b, color, passed_pawns(b, color)) }
+
 test "passed pawns pay by rank, and half when blocked" {
     let white = board.Board.from_fen("4k3/8/P7/8/8/8/8/4K3 w - - 0 1")?
-    assert passed_score(white, Color.White) == (35, 70) && passed_score(white, Color.Black) == (0, 0)
+    assert paid_for(white, Color.White) == (35, 70) && paid_for(white, Color.Black) == (0, 0)
     let black = board.Board.from_fen("4k3/8/8/8/8/p7/8/4K3 w - - 0 1")?
-    assert passed_score(black, Color.Black) == (35, 70)
-    assert passed_score(board.Board.from_fen("4k3/n7/P7/8/8/8/8/4K3 w - - 0 1")?, Color.White) == (17, 35)
-    assert passed_score(board.Board.from_fen("4k3/N7/P7/8/8/8/8/4K3 w - - 0 1")?, Color.White) == (17, 35)
+    assert paid_for(black, Color.Black) == (35, 70)
+    assert paid_for(board.Board.from_fen("4k3/n7/P7/8/8/8/8/4K3 w - - 0 1")?, Color.White) == (17, 35)
+    assert paid_for(board.Board.from_fen("4k3/N7/P7/8/8/8/8/4K3 w - - 0 1")?, Color.White) == (17, 35)
 }
 
 test "king steps are counted diagonally and stop at five" {
@@ -182,7 +185,8 @@ test "king steps are counted diagonally and stop at five" {
 }
 
 priv fn race_of(fen: str, color: Color) -> i32 fails { board.FenError } {
-    king_race(board.Board.from_fen(fen)?, color)
+    let b = board.Board.from_fen(fen)?
+    king_race(b, color, passed_pawns(b, color))
 }
 
 test "a passed pawn wants its own king near and the enemy's far away" {

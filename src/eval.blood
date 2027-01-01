@@ -255,11 +255,11 @@ priv fn passed_pawns(b: board.Board, color: Color) -> u64 {
     ours & ~stopped
 }
 
-/// The middlegame and endgame bonus for one color's passed pawns.
-priv fn passed_score(b: board.Board, color: Color) -> (i32, i32) {
+/// The middlegame and endgame bonus for one color's passed pawns, `passed`.
+priv fn passed_score(b: board.Board, color: Color, passed: u64) -> (i32, i32) {
     let mg: i32 = 0
     let eg: i32 = 0
-    let left = passed_pawns(b, color)
+    let left = passed
     while left != 0 {
         let s = bitboard.pop_lsb(mut left)
         let pawn = bitboard.of(s)
@@ -316,13 +316,15 @@ priv fn king_steps(a: Square, b: Square) -> i32 {
 }
 
 /// The endgame bonus for passed pawns whose next square is near their own king and far from the
-/// enemy's. The enemy king counts more: it is the one that can stop the pawn for good.
-priv fn king_race(b: board.Board, color: Color) -> i32 {
+/// enemy's. The enemy king counts more: it is the one that can stop the pawn for good. `passed`
+/// are the color's passed pawns.
+priv fn king_race(b: board.Board, color: Color, passed: u64) -> i32 {
     let eg: i32 = 0
-    let left = passed_pawns(b, color)
+    let left = passed
     while left != 0 {
         let s = bitboard.pop_lsb(mut left)
         let rank = if color == Color.White { s.rank() } else { 7 - s.rank() }
+        if KING_RACE[rank] == 0 { continue }
         let next = Square.new(s.file(), if color == Color.White { s.rank() + 1 } else { s.rank() - 1 })
         let ours = king_steps(b.king_square(color), next)
         let theirs = king_steps(b.king_square(color.flip()), next)
@@ -335,8 +337,10 @@ priv fn king_race(b: board.Board, color: Color) -> i32 {
 priv fn piece_score(b: board.Board) -> (i32, i32) {
     let mg = b.mg
     let eg = b.eg
-    let (white_mg, white_eg) = passed_score(b, Color.White)
-    let (black_mg, black_eg) = passed_score(b, Color.Black)
+    let white_passed = passed_pawns(b, Color.White)
+    let black_passed = passed_pawns(b, Color.Black)
+    let (white_mg, white_eg) = passed_score(b, Color.White, white_passed)
+    let (black_mg, black_eg) = passed_score(b, Color.Black, black_passed)
     mg += white_mg - black_mg
     eg += white_eg - black_eg
     let isolated = isolated_balance(b)
@@ -346,7 +350,7 @@ priv fn piece_score(b: board.Board) -> (i32, i32) {
     let half_open = white_half - black_half
     mg += MG_ISOLATED * isolated + MG_OPEN * open + MG_HALF_OPEN * half_open
     eg += EG_ISOLATED * isolated + EG_OPEN * open + EG_HALF_OPEN * half_open
-    eg += king_race(b, Color.White) - king_race(b, Color.Black)
+    eg += king_race(b, Color.White, white_passed) - king_race(b, Color.Black, black_passed)
     let white = taper(mg, eg, b.phase)
     (TEMPO + (if b.side == Color.White { white } else { -white }), b.phase)
 }
