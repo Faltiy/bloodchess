@@ -125,7 +125,7 @@ fails { Refused, std.sys.IoError, std.Malformed } {
     let hello = output(engine, [], "uci\nquit\n")?
     expect("uci, id name", after(hello, "id name "), version)?
     if !hello.lines().any({ line => line.trim() == "uciok" }) { fail Refused { why: "uci gives no uciok" } }
-    expect("perft 6", after(output(engine, [], "position startpos\nperft 6\nquit\n")?, "Nodes: "), PERFT_6)?
+    expect("perft 6", after(output(engine, [], "position startpos\nperft 6\n")?, "Nodes: "), PERFT_6)?
     let bench = after(output(engine, ["bench"])?, "Nodes searched  : ")
     expect("bench", bench, std.sys.Fs.read_text("bench.txt")?.trim())?
 
