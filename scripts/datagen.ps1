@@ -162,3 +162,6 @@ if ($failed) {
     exit 1
 }
 Write-Host 'All files are complete. Check each one with `bloodchess.exe check-data` before use.'
+# The engines say this too, but only in their logs. An engine from before the manifests writes none.
+$unnamed = $jobs | Where-Object { (Get-Content -Raw -LiteralPath "$($_.File).manifest.json" -ErrorAction SilentlyContinue) -match '"engine_commit":\s*null' }
+if ($unnamed) { Write-Host 'The manifests do not name the commit of the engine. Give the same command with -Commit to add it.' }
