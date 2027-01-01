@@ -56,8 +56,8 @@ test "a helper asks the endgame tables while another thread does, unless they ar
         syzygy.write_test_tables()?
         let s = Searcher.new(1)
         s.tables = syzygy.open("t").tables
-        // Taking the pawn leaves a position that is in the tables.
-        let b = board.Board.from_fen("8/8/8/3pP3/8/8/8/K6k w - d6 0 1")?
+        // A few captures lead to the tables, and there is far too much to search for a helper to finish.
+        let b = board.Board.from_fen("8/2p1p3/8/1P1P4/8/8/8/K6k w - - 0 1")?
         for use_tables in [true, false] {
             let crew = Crew.new(2)
             let team = std.sync.Mutex.new(s.make_helpers(2))
