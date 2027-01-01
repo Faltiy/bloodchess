@@ -23,7 +23,7 @@ pub struct Counts {
     pub table_upper: u64 = 0
     pub table_misses: u64 = 0
     pub table_cutoffs: u64 = 0
-    /// Quiet moves generated or remembered, and how many of them were played.
+    /// Quiet moves put in the move lists, remembered or generated, and how many of them were played.
     pub quiets_made: u64 = 0
     pub quiets_played: u64 = 0
     /// Positions of quiescence search.
@@ -34,8 +34,7 @@ pub struct Counts {
     /// Positions ended by reverse futility pruning and by razoring.
     pub standing_cutoffs: u64 = 0
     pub razor_cutoffs: u64 = 0
-    /// Moves skipped by futility pruning, by late move pruning, and for the material they lose. Not
-    /// counted if a cutoff came before they were generated.
+    /// Moves skipped by futility pruning, by late move pruning, and for the material they lose.
     pub futile_moves: u64 = 0
     pub late_moves: u64 = 0
     pub losing_moves: u64 = 0
