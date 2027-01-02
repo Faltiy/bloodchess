@@ -64,20 +64,42 @@ test "the score is for the side to move" {
     assert eval_of("$white_up b - - 0 1")? - TEMPO == -(eval_of("$white_up w - - 0 1")? - TEMPO)
 }
 
+/// The lead of White before `lead_share`, which would hide the numbers of the tables.
+priv fn lead_of(fen: str) -> i32 fails { board.FenError } { piece_lead(board.Board.from_fen(fen)?) }
+
 test "the tables are the right way up" {
     // Only kings and pawns, so these are endgame values. a7 against a2, for both colors: 153
     // from the table, 68 for a passed pawn and 45 because the kings are 5 and 4 steps from a8.
-    assert eval_of("4k3/P7/8/8/8/8/8/4K3 w - - 0 1")? == eval_of("4k3/8/8/8/8/8/P7/4K3 w - - 0 1")? + 153 + 68 + 45
-    assert eval_of("4k3/8/8/8/8/8/p7/4K3 b - - 0 1")? == eval_of("4k3/p7/8/8/8/8/8/4K3 b - - 0 1")? + 153 + 68 + 45
+    assert lead_of("4k3/P7/8/8/8/8/8/4K3 w - - 0 1")? == lead_of("4k3/8/8/8/8/8/P7/4K3 w - - 0 1")? + 153 + 68 + 45
+    assert lead_of("4k3/8/8/8/8/8/p7/4K3 b - - 0 1")? == lead_of("4k3/p7/8/8/8/8/8/4K3 b - - 0 1")? - 153 - 68 - 45
     // e1 is -28, g1 is -26 and e4 is 27.
-    assert eval_of("4k3/8/8/8/8/8/8/6K1 w - - 0 1")? == eval_of("4k3/8/8/8/8/8/8/4K3 w - - 0 1")? + 2
-    assert eval_of("4k3/8/8/8/4K3/8/8/8 w - - 0 1")? == eval_of("4k3/8/8/8/8/8/8/4K3 w - - 0 1")? + 55
+    assert lead_of("4k3/8/8/8/8/8/8/6K1 w - - 0 1")? == lead_of("4k3/8/8/8/8/8/8/4K3 w - - 0 1")? + 2
+    assert lead_of("4k3/8/8/8/4K3/8/8/8 w - - 0 1")? == lead_of("4k3/8/8/8/8/8/8/4K3 w - - 0 1")? + 55
+}
+
+test "a lead counts for more with more pawns of its own" {
+    // White is a rook up, and has one pawn more each time. The pawns of Black change nothing.
+    for (pawns, n) in [("8", 0u64), ("P7", 1), ("PP6", 2), ("PPPP4", 4), ("PPPPPPPP", 8)] {
+        for theirs in ["8", "ppp5"] {
+            let b = board.Board.from_fen("4k1n1/$theirs/8/8/8/8/$pawns/R3K1N1 w - - 0 1")?
+            let lead = piece_lead(b)
+            assert lead > 0 && lead_share(b, lead, 0) == PAWN_SHARE[n]
+            let t = trace(b)
+            assert t.share == PAWN_SHARE[n] && t.pieces_shared == lead * PAWN_SHARE[n] / FULL_SHARE
+        }
+    }
+    for n in 1..9u64 { assert PAWN_SHARE[n] >= PAWN_SHARE[n - 1] && PAWN_SHARE[n - 1] > 0 }
+    // Now Black leads, and only its own pawns count.
+    let b = board.Board.from_fen("r3k1n1/pp6/8/8/8/8/PPP5/4K1N1 w - - 0 1")?
+    assert piece_lead(b) < 0 && lead_share(b, piece_lead(b), 0) == PAWN_SHARE[2]
+    // A bare king can be mated without pawns, so the whole lead counts.
+    assert trace(board.Board.from_fen("k7/8/2K5/8/8/8/8/7R w - - 0 1")?).share == FULL_SHARE
 }
 
 test "the king hides in the middlegame and comes out in the endgame" {
     let all = "rnbqkbnr/pppppppp/8/8"
-    assert eval_of("$all/4K3/8/PPPPPPPP/RNBQ1BNR w - - 0 1")? < eval_of("$all/8/8/PPPPPPPP/RNBQKBNR w - - 0 1")?
-    assert eval_of("4k3/8/8/8/4K3/8/8/8 w - - 0 1")? > eval_of("4k3/8/8/8/8/8/8/4K3 w - - 0 1")?
+    assert lead_of("$all/4K3/8/PPPPPPPP/RNBQ1BNR w - - 0 1")? < lead_of("$all/8/8/PPPPPPPP/RNBQKBNR w - - 0 1")?
+    assert lead_of("4k3/8/8/8/4K3/8/8/8 w - - 0 1")? > lead_of("4k3/8/8/8/8/8/8/4K3 w - - 0 1")?
 }
 
 priv fn drive_of(fen: str) -> i32 fails { board.FenError } { mating_drive(board.Board.from_fen(fen)?) }
@@ -157,7 +179,7 @@ test "uneven material gets a sensible score" {
         ("$black/PPPPP1PP/RNBQKBNR w KQkq - 0 1", -200i32, 0i32),
         ("$black/PPPPPPPP/R1BQKBNR w KQkq - 0 1", -450, -200),
         ("$black/PPPPPPPP/1NBQKBNR w Kkq - 0 1", -650, -350),
-        ("$black/PPPPPPPP/RNB1KBNR w KQkq - 0 1", -1200, -800),
+        ("$black/PPPPPPPP/RNB1KBNR w KQkq - 0 1", -1300, -800),
         // A knight for three pawns.
         ("rnbqkbnr/ppppp3/8/8/8/8/PPPPPPPP/R1BQKBNR w KQkq - 0 1", -250, 150),
         // A queen for a rook, a bishop and a pawn.
