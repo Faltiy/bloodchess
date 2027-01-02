@@ -1444,6 +1444,30 @@ test "an obvious move is played sooner, and only if the time may be adapted" {
     assert time_taken(fen, Limits { soft_ms: 60, hard_ms: 180, lines: 2, adapt: true })? == several
 }
 
+test "the only legal move is played at once by the clock, but not in analysis" {
+    // White is in check and must take the queen.
+    let fen = "6k1/5ppp/8/8/8/8/5PqP/R6K w - - 0 1"
+    let limits = Limits { soft_ms: 60, hard_ms: 180, adapt: true }
+    let b = board.Board.from_fen(fen)?
+    provide { std.sys.Clock.Test, Control.Quiet } {
+        std.sys.Clock.Test.set_step(std.time.millis(1))
+        let s = Searcher.new(1)
+        let found = s.run(mut b, limits)
+        assert found.best.to_uci() == "h1g2" && !found.ponder.is_none()
+        assert found.depth == params.DEFAULT.time_only_depth.to_u64()
+    }
+    // An exact time, `go infinite` with a clock, and several lines.
+    for l in [Limits { adapt: false, ..limits }, Limits { stop_at_mate: false, ..limits }, Limits { lines: 2, ..limits }] {
+        assert time_taken(fen, l)? > 30
+    }
+    // While pondering it goes on, and stops after the depth in which the opponent moves.
+    provide { std.sys.Clock.Test, PonderFor(20) } {
+        std.sys.Clock.Test.set_step(std.time.millis(1))
+        let s = Searcher.new(1)
+        assert s.run(mut b, Limits { ponder: true, ..limits }).nodes > 20 * 1024
+    }
+}
+
 test "every position searched is counted for one root move" {
     provide { std.sys.Clock.Fixed, Control.Quiet } {
         let b = board.Board.from_fen(KIWIPETE)?

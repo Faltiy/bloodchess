@@ -389,6 +389,9 @@ needs { std.sys.Clock, Control } {
     if found.best.is_none() { return found }
     s.line.push(found.best)
 
+    // Thinking cannot change a forced move, so the clock is better spent on the next one. But `go infinite`
+    // is analysis, even with a clock, and then `stop_at_mate` is off.
+    let forced = legal.len() == 1 && limits.adapt && limits.stop_at_mate && limits.lines < 2
     let checked = b.in_check(b.side)
     let last = std.num.min(limits.depth, score.MAX_PLY - 1)
     for depth in 1..=last {
@@ -403,6 +406,7 @@ needs { std.sys.Clock, Control } {
         let time_ms = if limits.lines < 2 { s.report(shared, depth, found.score, tt.Bound.Exact, 0) } else { s.report_all(shared, depth) }
         // `is_late` changes `s.limits` when pondering ends.
         if !s.limits.ponder && time_ms.saturating_sub(s.pondered_ms) >= s.planned_ms(found.best) || s.nodes >= limits.soft_nodes { break }
+        if forced && !s.limits.ponder && depth >= s.tune().time_only_depth.to_u64() { break }
         if limits.lines < 2 {
             if is_settled(limits, found.score, depth) { break }
         } else if s.choices.all({ c => is_settled(limits, c.score, depth) }) { break }
