@@ -26,9 +26,6 @@ pub struct Trace {
     pub danger: Row
     pub phase: i32
     pub pieces_mixed: i32
-    /// What `lead_share` leaves of `pieces_mixed`, in 64ths, and the result.
-    pub share: i32
-    pub pieces_shared: i32
     pub mobility_mixed: i32
     pub mobility_limited: i32
     pub danger_mixed: i32
@@ -114,12 +111,10 @@ pub fn trace(b: board.Board) -> Trace {
     let tempo = if b.side == Color.White { TEMPO } else { -TEMPO }
     let drive = mating_drive(b)
     let drawish = is_drawish(b)
-    let share = lead_share(b, pieces_mixed, drive)
-    let pieces_shared = pieces_mixed * share / FULL_SHARE
     let white = if drawish {
-        (pieces_shared + tempo + drive) / BLOCKED_SHARE
+        (pieces_mixed + tempo + drive) / BLOCKED_SHARE
     } else {
-        pieces_shared + mobility_limited + danger_mixed + tempo + drive
+        pieces_mixed + mobility_limited + danger_mixed + tempo + drive
     }
     Trace {
         pieces
@@ -127,8 +122,6 @@ pub fn trace(b: board.Board) -> Trace {
         danger: threats
         phase
         pieces_mixed
-        share
-        pieces_shared
         mobility_mixed
         mobility_limited
         danger_mixed
@@ -183,7 +176,6 @@ pub fn Trace.to_text(t: Trace) -> str {
     out.push("\n")
     push_step(mut out, "Phase", "${std.num.min(t.phase, MAX_PHASE)} of $MAX_PHASE ($MAX_PHASE is all MG, 0 all EG)")
     push_step(mut out, "Pieces, pawns", "${t.pieces_mixed}")
-    push_step(mut out, "Own pawns", "${t.pieces_shared} (${t.share} / $FULL_SHARE of that)")
     let limit = if t.mobility_limited == t.mobility_mixed { "" } else { " (limited from ${t.mobility_mixed})" }
     push_step(mut out, "Mobility", "${t.mobility_limited}$limit")
     push_step(mut out, "King danger", "${t.danger_mixed}")

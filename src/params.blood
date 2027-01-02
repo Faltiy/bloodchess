@@ -139,15 +139,13 @@ pub struct TuneParams {
 pub struct EvalParams {
     // Indexed by `PieceType.index`.
     pub prices: [i32; 6] = [100, 320, 330, 500, 900, 0]
-    pub mg_values: [i32; 6] = [94, 373, 411, 504, 1030, 0]
-    pub eg_values: [i32; 6] = [77, 286, 297, 525, 916, 0]
+    pub mg_values: [i32; 6] = [93, 374, 413, 504, 1031, 0]
+    pub eg_values: [i32; 6] = [80, 280, 293, 522, 917, 0]
     pub tempo: i32 = 10
     pub usual_moves: [i32; 6] = [0, 4, 6, 7, 13, 0]
     pub mg_mobility: [i32; 6] = [0, 4, 5, 3, 1, 0]
-    pub eg_mobility: [i32; 6] = [0, 3, 5, 4, 1, 0]
+    pub eg_mobility: [i32; 6] = [0, 4, 5, 4, 2, 0]
     pub max_mobility: i32 = 100
-    // In 64ths: what the lead in pieces and pawns counts for in an endgame, by how many pawns the side with it has.
-    pub pawn_share: [i32; 9] = [36, 50, 61, 64, 64, 64, 64, 64, 64]
     // Danger to the enemy king, see `king_safety.blood`: quarters of units, which are then squared.
     pub near_king: [i32; 6] = [0, 9, 7, 10, 11, 0]
     pub weak_square: i32 = 3
@@ -157,8 +155,8 @@ pub struct EvalParams {
     // The most it may count for, in centipawns.
     pub max_danger: i32 = 150
     // Indexed by how many ranks the pawn is from its own back rank.
-    pub mg_passed: [i32; 8] = [0, 4, 8, 15, 17, 29, 43, 0]
-    pub eg_passed: [i32; 8] = [0, 21, 28, 44, 59, 58, 76, 0]
+    pub mg_passed: [i32; 8] = [0, 4, 8, 15, 18, 29, 43, 0]
+    pub eg_passed: [i32; 8] = [0, 20, 28, 44, 59, 57, 76, 0]
     pub king_race: [i32; 8] = [0, 0, 1, 3, 5, 6, 9, 0]
     // In halves: what each step of the enemy king and of the own king counts, times `king_race`.
     pub race_theirs: i32 = 5
@@ -168,7 +166,7 @@ pub struct EvalParams {
     pub mg_isolated: i32 = 13
     pub eg_isolated: i32 = 17
     pub mg_open: i32 = 26
-    pub eg_open: i32 = 7
+    pub eg_open: i32 = 6
     pub mg_half_open: i32 = 12
     pub eg_half_open: i32 = 14
     // Against a bare king: for each step it is from the center, or nearer to a corner where bishop

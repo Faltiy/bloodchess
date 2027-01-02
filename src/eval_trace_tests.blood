@@ -73,7 +73,6 @@ test "the printed table" {
         "",
         "Phase          | 10 of 24 (24 is all MG, 0 all EG)",
         "Pieces, pawns  | 3290",
-        "Own pawns      | 1645 (32 / 64 of that)",
         "Mobility       | 100 (limited from 112)",
         "King danger    | 0",
         "Side to move   | -10",
@@ -81,7 +80,7 @@ test "the printed table" {
         "Drawish        | no",
         "",
         "Score for the side to move:",
-        "cp -1735",
+        "cp -3380",
     ]
     let got = text.lines()
     assert got.len() == lines.len()
