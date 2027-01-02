@@ -110,7 +110,8 @@ Commit `7dac46b` of `main`. The project is still changing, and this is not a rel
 | `src/eval.blood` | Material, piece-square bonuses, mobility, passed and isolated pawns, rook files and king distance to passed pawns, tapered from middlegame to endgame, and the drive against a bare king | Pure `Copy` arithmetic |
 | `src/king_safety.blood` | What each side attacks, for mobility and for the danger to the kings (section 4.5) | Both are counted in one pass over the pieces |
 | `src/blocked.blood` | Whether a position is blocked for good, so that extra pieces do not help (section 4.31) | Tested against a solver that tries every move |
-| `src/endings.blood` | Whether the weaker side holds a known ending although it is a rook, a queen or two knights down (section 4.34) | Tested with known studies; compared with exact results |
+| `src/kpk.blood` | Exact results of king and pawn against king, worked out at compile time (section 4.34) | Equal to a second solution by playing every legal move, for every position and both colors |
+| `src/endings.blood` | Whether the weaker side holds a known ending although it is a rook, a queen, two knights or the last pawn down (section 4.34) | Tested with known studies; compared with exact results |
 | `src/evals.blood` | A small table of evaluations of recent positions, classical or by a net | Tested to match `evaluate`, and a net search without it, exactly |
 | `src/personality.blood` | What a `Personality` adds to the evaluation (section 4.32) | The normal engine skips it, so its weights stay constants |
 | `src/eval_trace.blood` | The `eval` command: every evaluation term as a table, for both sides | Never called by the search; tested to match `evaluate` exactly |
@@ -240,6 +241,7 @@ Add terms in this order, each measured before the next: tapered piece-square tab
 | Danger to the enemy king, 0 to 150 centipawns in the middlegame, from the square of what is counted: pieces that attack squares near the king, squares beside it that only the king guards, and safe checks, less the pawns right in front. Only with a queen | Several attackers together win games, one alone does not. Closest terms: mobility, which counts squares wherever they are, and the king's piece-square bonuses, which do not know what attacks it. `evaluate_within` allows for it only while there is a queen, and less as pieces go. How it was fitted is in `docs/training.md`. | +18 ± 13, see section 7.1 |
 | Blocked positions: 1/16 of the whole score, without mobility and king danger | Extra pieces are worth nothing if no pawn can ever move and nobody can get at one. Closest term: mobility, which counts a piece's squares but not whether they lead anywhere. Not for strength, but to know such draws: see section 4.31. | Nothing lost, because it never mattered in 1,000 games, see section 7.1 |
 | Endings that are held: 1/16 of the whole score, without mobility and king danger | Two knights never mate, and a rook rarely beats a minor piece whose king is well placed. Closest terms: the piece values, which say the opposite, and blocked positions, which need pawns. Not for strength, but to know such draws: see section 4.34. | Nothing lost, and +6 ± 5 from endings that lead there, see section 7.1 |
+| A pawn that wins against a bare king: 300 centipawns | Whether one tempo is enough takes a deep search to find out, and an exact table knows it. Closest term: king distance to passed pawns, which only guesses. Less than a new queen adds, so that promoting pays. Not for normal games, but to trade into the right ending: see section 4.34. | Nothing lost, and +6 ± 3 from endings that lead there, see section 7.1 |
 
 ### 4.6 Measuring Strength
 
@@ -508,8 +510,8 @@ Sizes and alignments in bytes, from `std.mem.size_of` and `align_of` on x86-64 L
 | `stack.SearchStack` | 3,264 | 8 | 136 frames, inside `Searcher` |
 | A slot of `tt.Table` | 16 | 8 | Two `Atomic<u64>` (section 4.29). No `TTCluster`: a position has one slot, and four slots fill a line |
 | `tt.Table` | 32 | 8 | The slots are on the heap |
-| `ordering.Ordering` | 704 | 8 | 632 of it is a copy of `TuneParams`, which only a tuning build reads. Heap tables: counters 1,536, history 131,072, captures 18,432 |
-| `search.Searcher` | 5,568 | 8 | One per search, with two copies of `TuneParams`. Correction history is on the heap: 196,608 |
+| `ordering.Ordering` | 688 | 8 | 612 of it is a copy of `TuneParams`, which only a tuning build reads. Heap tables: counters 1,536, history 131,072, captures 18,432 |
+| `search.Searcher` | 5,536 | 8 | One per search, with two copies of `TuneParams`. Correction history is on the heap: 196,608 |
 
 - **Padding:** Blood orders fields itself, so sorting them by hand saves nothing: `{ u8, u64, u8 }` takes 16 bytes, not the 24 of C.
 - **Alignment:** `@align(64)` works, also for the elements of a `Vec`. We do not use it.
@@ -625,6 +627,8 @@ bloodchess.exe spsa tune.exe --log spsa.csv --only RfpMargin,LmrBase,LmrScale --
 So far only a run of 6 iterations with 8 games of 1,000 nodes each was made, to test the command: it was stopped after 2 iterations and went on from its log. It says nothing about the values. So short a run learns in large jumps, here up to three steps at once, because the slow start is a tenth of the run. A real tuning run is still to be made.
 
 ### 4.22 Pondering and MultiPV
+
+Both were tried in real clients: see section 7.6.
 
 **Pondering** is thinking while the opponent does. The GUI sends the position after the move it expects, with `go ponder` and the clocks.
 
@@ -1100,6 +1104,13 @@ Each rule depends on where the kings are, not only on the pieces, so the stronge
 - **The neighbors are not covered:** a bishop or knight against pawns, and rook and minor piece against rook. An earlier change with broad factors for such endings lost its match (BC-088, section 7.1).
 - **Endgame tables** (section 4.30) know all of this exactly. The rules are for playing without them.
 
+**King and pawn against king** is exact (BC-088). `src/kpk.blood` works out all 196,608 positions, with the pawn on files a to d and the rest by mirroring, when the engine is compiled, and keeps one bit for each: 24 KB.
+
+- **In the search,** such a draw scores 0 at once, like too little material.
+- **In the evaluation,** a won one gets 300 centipawns more, which is less than the new queen adds, so that promoting still pays. A drawn one keeps 1/16, which matters only at the root. Both hold with a net too.
+- **What it gains:** from random endings one trade away, such as knight and pawn against knight, +6.4 ± 3.3 Elo over 1,364 games: 35 pairs of games better and 10 worse. In normal games it only has to lose nothing.
+- **Checked** against a second solution that plays every legal move, for every position and both colors.
+
 ---
 
 ## 5. Development Environment & Toolchain
@@ -1363,11 +1374,17 @@ One row per tested change, rejected ones included. All matches use `scripts/matc
 | 2027-01-02 | Danger to the kings: near attackers, weak squares, safe checks and the pawns in front, summed and squared, at most 150 centipawns, fitted to our own games (BC-107) | The same build without it (`b524748`) | 10,000 nodes, 10,800 for the old build | 2,098 | 808 / 581 / 709 | +16 ± 12 | Accepted | Seed 1070. First version, which skipped the term only where 250 centipawns could not matter. It took about 1.095 times the CPU time per node, so the old build got slightly too few nodes. Cloud machine with 4 cores. |
 | 2027-01-02 | The same, skipped more often: without a queen the limit stays at 100, and it falls with the phase (BC-107) | The same build without it (`b524748`) | 10,000 nodes, 10,900 for the old build | 1,968 | 765 / 539 / 664 | +18 ± 13 | Accepted | Seed 1071, the match that decides. 1.07 and 1.09 times the CPU time per node at depth 13 (two runs on one core each, medians of 21 alternating runs). `bench` goes from 194,091 to 195,873, and all 18 hidden mates are still found. The match ended early, which overstates a gain. Not tried on the clock or with the numbers tuned by games. Cloud machine with 4 cores. |
 | 2027-01-02 | The same, with longer searches (BC-107) | The same build without it (`b524748`) | 40,000 nodes, 43,600 for the old build | 814 | 303 / 259 / 252 | +22 ± 19 | Accepted | Seed 2071, with `--elo0 -10 --elo1 0`, a test that nothing is lost. It ended early too. |
+| 2027-01-02 | Bishop pair, 20 centipawns in the middlegame and 40 in the endgame (BC-106) | The same build without it (`14bca18`, before BC-107) | 10,000 nodes, 10,200 for the old build | 5,336 | 1921 / 1500 / 1915 | +0 ± 8 | Rejected | Seed 1061, seed and limits chosen before the first game. For a side with bishops on both colors of squares, all other weights unchanged. The values are the best of eight settings tried on 8,000 new games of our own (`datagen` seeds 1061 to 1064), one of them without the pair and six with a lower value for a single bishop. They lowered the error on the training games from 0.0812421 to 0.0811454, but not on the held-back ones, where it was 0.0812179 without the pair and 0.0812225 with it. 1.02 times the CPU time per node (median of 15 alternating runs of `bench 13`, from 0.95 to 1.09). `bench` would go from 194,091 to 185,659. The rest of the material table of BC-106 was not written or tried. The code is in commit `8eda4c2`. |
 | 2027-01-02 | Connected pawns: 5, 6, 3 and 3 centipawns in the middlegame and 5, 5, 6 and 2 in the endgame for each pawn on its ranks 2 to 5 that another one defends or stands beside (BC-055) | The same build without it (`14bca18`, before king danger) | 10,000 nodes each | 3,720 | 1309 / 1084 / 1327 | -2 ± 9 | Rejected | Seed 5510, limits and seed chosen before the first game. The weights were fitted with `tune`, all others fixed, to 10,400 new games of our own (`datagen` seeds 551 to 554), and came out as 0 on ranks 6 and 7. The error on the games held back from the fit fell from 0.0836822 to 0.0835938, as little as for the knight outposts above. A node takes the same CPU time (two runs on one core each, medians of 15 alternating runs of `bench 15`: 0.990 and 1.002, the middle halves from 0.966 to 1.014). `bench` would have gone from 194,091 to 195,805, and all 18 hidden mates were still found. Cloud machine with 4 cores. The code is in commit `4d83a24`. |
 | 2027-01-02 | Endings that are held keep 1/16 of their score: two knights, a rook against a minor piece or a far advanced pawn, and a queen against a pawn about to promote (BC-115) | The same build without it (`1a3b664`) | 10,000 nodes each | 186 | 68 / 49 / 69 | -2 ± 6 | Accepted | Seed 1150, with `--elo0 -10 --elo1 0`, a test that nothing is lost: it is there to know draws, as the blocked positions are. An earlier run without king danger (`14bca18`, seed 115) was accepted too, after 126 games. `bench` stays at 195,873, because none of its positions gets there. 1.002 times as fast by CPU cost (95% 0.989 to 1.010, 40 runs, idle cloud machine). |
 | 2027-01-02 | The same, to see how often it matters (BC-115) | The same build without it (`1a3b664`) | 10,000 nodes each | 2,000 | 696 / 615 / 689 | +1 ± 2 | Fixed length | Seed 1151, with `--elo0 0 --elo1 0.0001`, which never stops early. Nearly every pair ended level. Nothing is lost, and a gain is too small to see in normal games. |
 | 2027-01-02 | The same, from random endings one trade away (BC-115) | The same build without it (`1a3b664`) | 10,000 nodes each | 1,270 | 52 pairs better, 551 level, 32 worse | +5.5 ± 4.9 | Fixed time | Seed 116, 60 seconds, each start played twice with the colors swapped. Eight kinds of ending, from a script outside this repository. The first run, without king danger (`14bca18`, seed 115), gave +6.3 ± 4.8 over 1,662 games. |
+| 2027-01-02 | An exact table for king and pawn against king: its draws are draws in the search, and a pawn that wins counts 300 centipawns more (BC-088, one part of the change rejected with seed 881) | The same build without it (`6ad32ba`) | 10,000 nodes each | 272 | 80 / 113 / 79 | +1 ± 9 | Accepted | Seed 882, with `--elo0 -10 --elo1 0`, a test that nothing is lost, chosen before the first game: it is there to know the ending, like the other held endings. `bench` 195,873 -> 191,423. 1.004 times the CPU time per node (median of 16 alternating runs from 0.976 to 1.031, one core, idle cloud machine). |
+| 2027-01-02 | The same, from random endings one trade away (BC-088) | The same build without it (`6ad32ba`) | 10,000 nodes each | 1,364 | 35 pairs better, 637 level, 10 worse | +6.4 ± 3.3 | Fixed time | Seed 883, 60 seconds, each start played twice with the colors swapped. Nine kinds of ending, such as knight and pawn against knight, from a script outside this repository. |
 | 2027-01-02 | Seeing a repetition one move early, moved to a newer `main`, with longer searches (BC-078) | The same build without it (`1a3b664`) | 100,000 nodes each | 1,982 | 585 / 784 / 613 | -5 ± 11 | Rejected | Seed 7800, limits and seed chosen before the first game, with the bounds 0 and 10. At 10,000 nodes it had +4 ± 4. 0.98 and 1.00 times the CPU time per node at depth 13 (two runs on one core each, medians of 25 alternating runs). `bench` goes from 195,873 to 197,110, and all 18 hidden mates are still found. In quiescence search the answer depends on the window, because quiet moves are not searched there, so the test that compares mirrored positions needs it off there. Cloud machine with 4 cores. The code and its tests are in commit `707519c`. |
+| 2027-01-02 | The lead in pieces and pawns multiplied by a factor for the pawns of the side that has it: 32, 48, 60 and 68 64ths with none to three, 72 with more (BC-158) | The same build without it (`6ad32ba`) | 10,000 nodes each | 2,182 | 728 / 691 / 763 | -6 ± 12 | Rejected at 10,000 nodes | Seed 1911, seed and limits chosen before the first game. Meant to make the side ahead trade pieces and keep its pawns. Mobility, king danger and the drive against a bare king were not multiplied. The table was smoothed from a fit to 2,400 new games of our own, the first 600 of each of `datagen` seeds 1911 to 1914 at 5,000 nodes (SHA-256 `8feab5fb…2255`). It lowered the error a lot, and still lost: from 0.0776892 to 0.0747972 on the training games, and from 0.0769831 to 0.0730771 on the held-back ones, with `K` solved again. A factor for the phase alone gained at most a tenth of that, and was not played. 0.98 times the CPU time per node (median of 21 alternating runs of `bench 12`, from 0.96 to 1.01). `bench` would go from 195,873 to 188,737. One hidden mate, `k7/2K1RB2/8/2p5/1p6/3P2r1/8/8 w`, would need 42,619 nodes, above its limit of 24,000. One table was tried. The code is in commit `88dcb55`. Cloud machine with 4 cores. |
+| 2027-01-02 | With only bishops on opposite colors, 60% of the classical score (BC-088, another part of the change rejected with seed 881) | The same build without it (`1bb55f0`) | 10,000 nodes each | 378 | 121 / 136 / 121 | -0 ± 8 | Rejected at 10,000 nodes | Seed 885. 0.999 times as fast by CPU cost (95% 0.982 to 1.012, idle cloud machine), and `bench` stays at 191,423. The idea behind it holds: when `main` played itself from 582 random endings with one bishop each, those on opposite colors were drawn in 52% and those on the same color in 20%, and a lead was worth about 0.6 times as much. The search seems to gain nothing from knowing it. The code is in commit 36f4c02. |
+| 2027-01-02 | The same, from random endings with such bishops, a third each with nothing else, a rook each or a knight each (BC-088) | The same build without it (`1bb55f0`) | 10,000 nodes each | 414 | 23 pairs better, 163 level, 21 worse | -0 ± 12 | Fixed time | Seed 886, 50 seconds, each start played twice with the colors swapped, from a script outside this repository. |
 
 #### Gains of the accepted changes
 
@@ -1671,6 +1688,36 @@ fastchess -engine cmd=./bloodchess name=a -engine cmd=./bloodchess name=b -each 
   -rounds 10 -repeat -concurrency 2 -openings file=openings.epd format=epd \
   -pgnout file=games.pgn -log file=games.log level=trace engine=true
 ```
+
+**Pondering and analysis on Linux** (BC-068, section 4.22): engine `c877bf1`, built with Blood 0.0.28 and `--opt 3 --lto full`, on a cloud machine with 4 cores.
+
+*Pondering:* `cutechess-cli` 1.5.1, built from its source at `5e84232`, which checks every move with its own rules. 16 MB of hash, default `Move Overhead`, two games at a time, with a package install or a starting Scid beside some of them. The openings are the first positions of `suites/lichess.epd`, each played with both colors. Results are for the engine named first.
+
+| Date | Opponent | Who ponders | Clock | Games | + = − | Moves, both sides | `ponderhit` | `stop` while pondering | Early, missing or illegal answers | Losses on time |
+|---|---|---|---|---|---|---|---|---|---|---|
+| 2027-01-02 | Itself | Both | 1+0.01 | 20 | 10 / 3 / 7 | 1,721 | 886 | 365 | 0 | 0 |
+| 2027-01-02 | Itself | Only the first | 1+0.01 | 20 | 8 / 5 / 7 | 1,869 | 533 | 234 | 0 | 0 |
+| 2027-01-02 | Itself | Both | 10+0.1 | 6 | 3 / 0 / 3 | 407 | 228 | 71 | 0 | 0 |
+
+- **After `stop`** the answer came within 15 ms, and in half of the cases within 1 ms.
+- **This says nothing about strength:** 20 games are far too few to show what pondering gains.
+
+*Analysis with `MultiPV`:* Scid 4.7.4, the Ubuntu package, which has a board and analyzes with `go infinite`. It ran on a virtual screen, operated by a script and checked on screenshots.
+
+- With `MultiPV` 4 and 6 it lists that many lines, best first for the side to move, also for Black. With one legal move there is one line.
+- Stepping through the game and changing the number of lines during the analysis, from 4 to 6 and down to 1, both work. Scid writes the option as `MultiPv`.
+- **The record of one session**, checked with python-chess: 18 searches, each answered after `stop`, and 1,346 lines without an illegal move, a move listed twice at a depth, a missing line or a wrong order.
+
+To repeat the first set:
+
+```bash
+grep -v '^#' suites/lichess.epd > openings.epd
+cutechess-cli -engine name=a cmd=./bloodchess -engine name=b cmd=./bloodchess -each proto=uci tc=1+0.01 option.Hash=16 ponder \
+  -rounds 10 -games 2 -repeat -concurrency 2 -openings file=openings.epd format=epd order=sequential \
+  -pgnout games.pgn -debug all > games.log
+```
+
+**Not tested:** pondering in a client with a board, and either of these on Windows.
 
 ### 7.7 Mating Log
 

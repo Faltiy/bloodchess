@@ -134,7 +134,7 @@ The engine answers with an `info string`. If the file is missing, cut off, damag
 
 Files with weights larger than training can produce are refused too: 505 in the first layer, 127 in the second and 32,314 for the last bias. With these limits no sum can overflow, at any width up to 1,024.
 
-**A loaded net plays.** The search judges every position with it instead of the classical evaluation, except a bare king against enough to mate it (section 7.7 of `docs/writeup.md`), and `eval` also shows its score, as `Net: ` and centipawns for the side to move. Loading or removing a net clears the hash table, because the two kinds of score do not mix. `bench` still uses the classical evaluation, and so does `datagen` without `--net` (see [Playing with a net](#playing-with-a-net)).
+**A loaded net plays.** The search judges every position with it instead of the classical evaluation, except a bare king against enough to mate it (section 7.7 of `docs/writeup.md`) or against a single pawn that wins (section 4.34), and `eval` also shows its score, as `Net: ` and centipawns for the side to move. Loading or removing a net clears the hash table, because the two kinds of score do not mix. `bench` still uses the classical evaluation, and so does `datagen` without `--net` (see [Playing with a net](#playing-with-a-net)).
 
 ## Keeping one scale
 

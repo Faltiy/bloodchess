@@ -288,32 +288,24 @@ priv fn rook_files(b: board.Board, color: Color) -> (i32, i32) {
     ((free & ~theirs).popcount().to_i32(), (free & theirs).popcount().to_i32())
 }
 
-/// Unequal trades: how many more queens, rooks and minor pieces the side with the heavier piece has.
-/// A rook against one or two minor pieces, and a queen against two rooks, a rook and a minor piece,
-/// or three minor pieces.
-priv const TRADES: [(i32, i32, i32); 5] = [(0, 1, -1), (0, 1, -2), (1, -2, 0), (1, -1, -1), (1, 0, -3)]
-
-/// Centipawns for the side with the heavier piece, above or below what the piece values say.
-priv const MG_TRADE: [i32; 5] = params.DEFAULT.eval.mg_trade
-priv const EG_TRADE: [i32; 5] = params.DEFAULT.eval.eg_trade
+/// Centipawns for the side with the rook when it has one more rook and the other side one more minor
+/// piece, and when the other side has two more. Above or below what the piece values say.
+priv const MG_TRADE: [i32; 2] = params.DEFAULT.eval.mg_trade
+priv const EG_TRADE: [i32; 2] = params.DEFAULT.eval.eg_trade
 
 /// How many more pieces of a kind White has than Black.
 priv fn surplus(b: board.Board, kind: PieceType) -> i32 {
     b.pieces_of(Color.White, kind).popcount().to_i32() - b.pieces_of(Color.Black, kind).popcount().to_i32()
 }
 
-/// Which of `TRADES` has happened, and 1 if White has the heavier piece or -1 if Black has. The
-/// second number is 0 if the pieces are level or differ in any other way. Pawns do not matter.
+/// Whether a rook was traded for one minor piece (0) or two (1), and 1 if White has the rook or -1 if
+/// Black has. The second number is 0 if the pieces are level or differ in any other way. Pawns do
+/// not matter. A queen for other pieces is not counted: fitted to our games, it was worth nothing extra.
 priv fn unequal_trade(b: board.Board) -> (u64, i32) {
-    let queens = surplus(b, PieceType.Queen)
     let rooks = surplus(b, PieceType.Rook)
-    if queens == 0 && rooks == 0 { return (0, 0) }
-    let minors = surplus(b, PieceType.Knight) + surplus(b, PieceType.Bishop)
-    let sign: i32 = if queens > 0 || queens == 0 && rooks > 0 { 1 } else { -1 }
-    for i in 0..5 {
-        if TRADES[i] == (sign * queens, sign * rooks, sign * minors) { return (i, sign) }
-    }
-    (0, 0)
+    if rooks.abs() != 1 || surplus(b, PieceType.Queen) != 0 { return (0, 0) }
+    let minors = -rooks * (surplus(b, PieceType.Knight) + surplus(b, PieceType.Bishop))
+    if minors == 1 { (0, rooks) } else if minors == 2 { (1, rooks) } else { (0, 0) }
 }
 
 /// How much the distance of the kings to a passed pawn counts, by how many ranks the pawn is from
@@ -353,10 +345,12 @@ priv fn king_race(b: board.Board, color: Color, passed: u64) -> i32 {
 priv const MATE_EDGE: i32 = params.DEFAULT.eval.mate_edge
 priv const MATE_CORNER: i32 = params.DEFAULT.eval.mate_corner
 priv const MATE_CLOSE: i32 = params.DEFAULT.eval.mate_close
+priv const WON_PAWN: i32 = params.DEFAULT.eval.won_pawn
 priv const NET_MATE_BONUS: i32 = params.DEFAULT.eval.net_mate_bonus
 
 /// For White, and negative if Black is winning: how far a bare king has been driven towards a place
-/// where it can be mated. 0 if neither king is bare or the pieces cannot force mate. Otherwise the
+/// where it can be mated, or `WON_PAWN` if a single pawn is sure to promote. 0 if neither king is bare
+/// or the pieces cannot force mate. Otherwise the
 /// winning side never gets less than 0, so that taking the last piece always pays.
 priv fn mating_drive(b: board.Board) -> i32 {
     if b.color_mask(Color.Black).clear_lowest() == 0 { return drive_by(b, Color.White) ?? 0 }
@@ -367,6 +361,7 @@ priv fn mating_drive(b: board.Board) -> i32 {
 /// `mating_drive` for `strong`, when the other side has only its king, or `None` if it cannot
 /// force mate.
 priv fn drive_by(b: board.Board, strong: Color) -> Option<i32> {
+    if kpk.applies(b) { return if kpk.is_won(b) { .Some(WON_PAWN) } else { .None } }
     let bishops = b.pieces_of(strong, PieceType.Bishop)
     let dark = bishops & bitboard.DARK_SQUARES != 0
     let light = bishops & bitboard.LIGHT_SQUARES != 0
