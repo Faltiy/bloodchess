@@ -125,7 +125,7 @@ Commit `7dac46b` of `main`. The project is still changing, and this is not a rel
 | `src/stack.blood` | What the search remembers about each ply: move, killers, static value, check, counters | Empty frames on both sides, so looking back from the root needs no test and no bounds check |
 | `src/checks.blood` | Which quiet moves give check, told without making them | Tested against making every move |
 | `src/search.blood` | Iterative deepening, principal variation search with pruning and reductions, quiescence search | `needs { std.sys.Clock, Control }`, so tests can fake time and `stop` |
-| `src/timing.blood` | How much of the planned time a move gets, by the share of the work that went into it | Plain counting, so the tests need no clock |
+| `src/timing.blood` | How much of the planned time a move gets, by the share of the work that went into it and by how far the score fell | Plain counting, so the tests need no clock |
 | `src/helpers.blood` | Threads that search along and share the tables (section 4.29) | `scope` / `fork`, `std.tasks.par_for_chunks_mut`, `std.sync.Mutex` |
 | `src/mcts.blood` | The experimental option `Use MCTS`: a tree of positions, each judged by a shallow search (section 4.33) | Never used by the normal search |
 | `src/hidden.blood` | The `hidden` command: short mates and zugzwangs that pruning can hide, and the nodes to find each | Same count on every run and machine |
@@ -498,8 +498,8 @@ Sizes and alignments in bytes, from `std.mem.size_of` and `align_of` on x86-64 L
 | `stack.SearchStack` | 3,264 | 8 | 136 frames, inside `Searcher` |
 | A slot of `tt.Table` | 16 | 8 | Two `Atomic<u64>` (section 4.29). No `TTCluster`: a position has one slot, and four slots fill a line |
 | `tt.Table` | 32 | 8 | The slots are on the heap |
-| `ordering.Ordering` | 664 | 8 | 592 of it is a copy of `TuneParams`, which only a tuning build reads. Heap tables: counters 1,536, history 131,072, captures 18,432 |
-| `search.Searcher` | 5,488 | 8 | One per search, with two copies of `TuneParams`. Correction history is on the heap: 196,608 |
+| `ordering.Ordering` | 680 | 8 | 604 of it is a copy of `TuneParams`, which only a tuning build reads. Heap tables: counters 1,536, history 131,072, captures 18,432 |
+| `search.Searcher` | 5,536 | 8 | One per search, with two copies of `TuneParams`. Correction history is on the heap: 196,608 |
 
 - **Padding:** Blood orders fields itself, so sorting them by hand saves nothing: `{ u8, u64, u8 }` takes 16 bytes, not the 24 of C.
 - **Alignment:** `@align(64)` works, also for the elements of a `Vec`. We do not use it.

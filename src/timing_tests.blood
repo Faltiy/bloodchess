@@ -44,3 +44,40 @@ test "extreme numbers never give less than no time" {
         }
     }
 }
+
+/// The time in percent after the score fell by `fall`, without work on any move.
+priv fn after_fall(fall: i32) -> u64 {
+    let p = Pace.new()
+    p.judge(30)
+    p.judge(30 - fall)
+    p.percent(params.DEFAULT, A)
+}
+
+test "the further the score falls, the more time, up to a limit" {
+    let t = params.DEFAULT
+    let base = t.time_share_base
+    for fall in [-32_000i32, -50, 0, t.time_drop_usual] { assert after_fall(fall) == base.to_u64() }
+    let half = t.time_drop_most / 2
+    assert after_fall(t.time_drop_usual + half) == (base * (100 + half * t.time_drop_scale / 100) / 100).to_u64()
+    let most = (base * (100 + t.time_drop_most * t.time_drop_scale / 100) / 100).to_u64()
+    // Being mated is the largest fall there is.
+    for more in [0i32, 1, 32_000] { assert after_fall(t.time_drop_usual + t.time_drop_most + more) == most }
+}
+
+test "a fall counts less with each depth, and not in the next search" {
+    let t = params.DEFAULT
+    let p = Pace.new()
+    p.judge(0)
+    let calm = p.percent(t, A)
+    p.judge(-80)
+    let first = p.percent(t, A)
+    p.judge(-80)
+    let second = p.percent(t, A)
+    assert first > second && second > calm
+    for _ in 0..10 { p.judge(-80) }
+    assert p.percent(t, A) == calm
+    p.judge(-200)
+    p.start()
+    p.judge(-300)
+    assert p.percent(t, A) == calm
+}
