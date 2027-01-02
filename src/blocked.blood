@@ -3,14 +3,14 @@
 
 // Recognizes positions that are blocked for good: every pawn stands against another pawn, and no
 // piece of either side can ever get at an enemy pawn. Extra pieces do not help there, so the
-// evaluation leaves only a small part of the score.
+// evaluation leaves only a small part of the score, see `is_drawish` in `endings.blood`.
 //
 // Everything here errs towards "not blocked". The pieces are given squares that the enemy's pieces
 // guard, and a piece that could only give itself up for a pawn counts as a way through.
 
 namespace eval
 
-/// What is left of the score is one part in this many.
+/// What `unless_drawish` leaves of the score is one part in this many.
 priv const BLOCKED_SHARE: i32 = params.DEFAULT.eval.blocked_share
 
 /// Whether nothing can change the pawns any more, unless a side gives a piece away to a pawn.
@@ -60,6 +60,3 @@ priv fn gets_through(b: board.Board, color: Color, pawns: u64) -> bool {
     }
     false
 }
-
-/// The score that counts in a position: `raw`, or a small part of it if the position is blocked.
-pub fn unless_blocked(b: board.Board, raw: i32) -> i32 { if is_blocked(b) { raw / BLOCKED_SHARE } else { raw } }

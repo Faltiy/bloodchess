@@ -77,7 +77,7 @@ test "the printed table" {
         "King danger    | 0",
         "Side to move   | -10",
         "Mating drive   | 0",
-        "Blocked        | no",
+        "Drawish        | no",
         "",
         "Score for the side to move:",
         "cp -3380",

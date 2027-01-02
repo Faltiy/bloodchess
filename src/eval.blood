@@ -3,8 +3,10 @@
 
 // Static evaluation: material, a bonus for where each piece stands, mobility, pawns and rook files,
 // each with one value for the middlegame and one for the endgame, and how far the kings are from
-// passed pawns in the endgame. The danger to the kings is in `king_safety.blood`. Against a bare king, also how near it is to being mated. Next to
-// nothing is left of the score in a blocked position, see `blocked.blood`. Material
+// passed pawns in the endgame. The danger to the kings is in `king_safety.blood`. Against a bare
+// king, also how near it is to being mated. Next to nothing is left of the score in a blocked
+// position, see `blocked.blood`, and in endings that are drawn in spite of the material, see
+// `endings.blood`. Material
 // and bonuses began as Ronald Friederich's PeSTO tables, https://www.chessprogramming.org/PeSTO%27s_Evaluation_Function,
 // and were then fitted to our own games with `tune`, like most other weights (docs/training.md).
 //
@@ -379,13 +381,13 @@ priv fn piece_score(b: board.Board) -> (i32, i32) {
     eg += EG_ISOLATED * isolated + EG_OPEN * open + EG_HALF_OPEN * half_open
     eg += king_race(b, Color.White, white_passed) - king_race(b, Color.Black, black_passed)
     let white = taper(mg, eg, b.phase) + mating_drive(b)
-    (unless_blocked(b, TEMPO + (if b.side == Color.White { white } else { -white })), b.phase)
+    (unless_drawish(b, TEMPO + (if b.side == Color.White { white } else { -white })), b.phase)
 }
 
-/// How much better the side to move's mobility is, never more than `MAX_MOBILITY` either way. In a
-/// blocked position, room to move is worth nothing.
+/// How much better the side to move's mobility is, never more than `MAX_MOBILITY` either way. Where
+/// the score means little (`is_drawish`), room to move is worth nothing.
 priv fn mobility_score(b: board.Board, phase: i32) -> i32 {
-    if is_blocked(b) { return 0 }
+    if is_drawish(b) { return 0 }
     let (our_mg, our_eg) = mobility(b, b.side)
     let (their_mg, their_eg) = mobility(b, b.side.flip())
     std.num.clamp(taper(our_mg - their_mg, our_eg - their_eg, phase), -MAX_MOBILITY, MAX_MOBILITY)
@@ -398,9 +400,10 @@ priv fn most_activity(b: board.Board, color: Color) -> i32 {
 }
 
 /// How much better the side to move's pieces do: `mobility_score`, and how much more they threaten the
-/// enemy king. Never more than `most_activity` for either side, and nothing in a blocked position.
+/// enemy king. Never more than `most_activity` for either side, and nothing where the score means
+/// little (`is_drawish`).
 priv fn activity_score(b: board.Board, phase: i32) -> i32 {
-    if is_blocked(b) { return 0 }
+    if is_drawish(b) { return 0 }
     let ours = reach(b, b.side)
     let theirs = reach(b, b.side.flip())
     let moves = std.num.clamp(taper(ours.mg - theirs.mg, ours.eg - theirs.eg, phase), -MAX_MOBILITY, MAX_MOBILITY)
