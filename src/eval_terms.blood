@@ -11,10 +11,11 @@ priv const PASSED_AT: u64 = 389
 priv const ISOLATED_AT: u64 = 397
 priv const OPEN_AT: u64 = 398
 priv const HALF_OPEN_AT: u64 = 399
-priv const MOBILITY_AT: u64 = 400
-priv const RACE_AT: u64 = 404
+priv const SEVENTH_AT: u64 = 400
+priv const MOBILITY_AT: u64 = 401
+priv const RACE_AT: u64 = 405
 /// How many weights there are, each with a middlegame and an endgame value.
-pub const TERMS: u64 = 412
+pub const TERMS: u64 = 413
 
 priv const PIECE_NAMES: [str; 6] = ["pawn", "knight", "bishop", "rook", "queen", "king"]
 
@@ -26,7 +27,7 @@ pub fn term_name(i: u64) -> str requires i < TERMS {
         return "${PIECE_NAMES[n / 64]} on ${Square.from_index(n % 64 ^ 56).to_str()}"
     }
     if i < ISOLATED_AT { return "passed pawn, ${i - PASSED_AT} ranks on" }
-    if i < MOBILITY_AT { return ["isolated pawn", "rook on open file", "rook on half-open file"][i - ISOLATED_AT].clone() }
+    if i < MOBILITY_AT { return ["isolated pawn", "rook on open file", "rook on half-open file", "rook on 7th rank"][i - ISOLATED_AT].clone() }
     if i < RACE_AT { return "mobility of a ${PIECE_NAMES[i - MOBILITY_AT + 1]}" }
     "king distance, pawn ${i - RACE_AT} ranks on"
 }
@@ -40,6 +41,7 @@ pub fn term_weights() -> Vec<(f64, f64)> {
     out.push((MG_ISOLATED.to_f64(), EG_ISOLATED.to_f64()))
     out.push((MG_OPEN.to_f64(), EG_OPEN.to_f64()))
     out.push((MG_HALF_OPEN.to_f64(), EG_HALF_OPEN.to_f64()))
+    out.push((MG_SEVENTH.to_f64(), EG_SEVENTH.to_f64()))
     for k in 1..5 { out.push((MG_MOBILITY[k].to_f64(), EG_MOBILITY[k].to_f64())) }
     for r in 0..8 { out.push((0.0, KING_RACE[r].to_f64())) }
     out
@@ -79,7 +81,7 @@ pub fn push_terms(b: board.Board, mut out: Vec<Term>) -> f64 {
     if is_drawish(b) { return (if b.side == Color.White { evaluate(b) } else { -evaluate(b) }).to_f64() }
     let phase = std.num.min(b.phase, MAX_PHASE)
     let fixed: f64 = ((if b.side == Color.White { TEMPO } else { -TEMPO }) + mating_drive(b) + king_danger(b, phase)).to_f64()
-    let counts: [f64; 23] = [0.0; 23]
+    let counts: [f64; 24] = [0.0; 24]
     let material: [f64; 6] = [0.0; 6]
     for color in [Color.White, Color.Black] {
         let sign: f64 = if color == Color.White { 1.0 } else { -1.0 }
@@ -106,6 +108,7 @@ pub fn push_terms(b: board.Board, mut out: Vec<Term>) -> f64 {
         let (open, half) = rook_files(b, color)
         counts[OPEN_AT - PASSED_AT] += sign * open.to_f64()
         counts[HALF_OPEN_AT - PASSED_AT] += sign * half.to_f64()
+        counts[SEVENTH_AT - PASSED_AT] += sign * seventh_rank_rooks(b, color).to_f64()
     }
     for k in 0..5 { push_term(mut out, k, material[k], phase) }
 

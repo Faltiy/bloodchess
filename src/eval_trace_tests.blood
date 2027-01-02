@@ -12,6 +12,8 @@ test "the trace adds up to exactly what evaluate returns" {
         "8/2p5/3p4/KP5r/1R3p1k/8/4P1P1/8 w - - 0 1",
         "r3k2r/Pppp1ppp/1b3nbN/nP6/BBP1P3/q4N2/Pp1P2PP/R2Q1RK1 w kq - 0 1",
         "rnbq1k1r/pp1Pbppp/2p5/8/2B5/8/PPP1NnPP/RNBQK2R w KQ - 1 8",
+        // Rooks on the 7th rank, one on each side.
+        "4r1k1/1R3ppp/8/8/8/8/r4PPP/4R1K1 w - - 0 1",
         // Mobility is limited here, and the phase is past its maximum in the last one.
         "7k/8/2N2N2/8/2NNNN2/2NNNN2/8/7K b - - 0 1",
         // A king in danger, and one that is not quite as badly off.
@@ -50,11 +52,18 @@ test "each term is in its own row, for its own side" {
     assert t.pieces[2] == row("Passed pawns", (34, 66), (4, 17))
     assert t.pieces[3] == row("Isolated pawns", (-9, -13), (-9, -13))
     assert t.pieces[4] == row("Rook files", (25, 8), (0, 0))
+    assert t.pieces[5] == row("Rooks on 7th", (0, 0), (0, 0))
     // The kings are 5 and 4 steps from a7: (20 - 10) * 6 / 2. The d-pawn has not moved yet.
-    assert t.pieces[5] == row("King distance", (0, 30), (0, 0))
+    assert t.pieces[6] == row("King distance", (0, 30), (0, 0))
     // The rook has 7 squares up the file, and g1 and f1: two more than usual.
     assert t.mobility == row("Mobility", (6, 8), (0, 0))
     assert t.phase == 2 && t.tempo == -TEMPO
+}
+
+test "rooks on the 7th rank have their own row" {
+    // White has two there and Black has one, which finds neither pawns nor the king.
+    let t = trace_of("6k1/RR6/8/8/8/4K3/7r/8 w - - 0 1")?
+    assert t.pieces[5] == row("Rooks on 7th", (2 * MG_SEVENTH, 2 * EG_SEVENTH), (0, 0))
 }
 
 test "the printed table" {
@@ -67,6 +76,7 @@ test "the printed table" {
         "Passed pawns   |     0     0 |     0     0 |     0     0",
         "Isolated pawns |     0     0 |     0     0 |     0     0",
         "Rook files     |     0     0 |     0     0 |     0     0",
+        "Rooks on 7th   |     0     0 |     0     0 |     0     0",
         "King distance  |     0     0 |     0     0 |     0     0",
         "Mobility       |   112   112 |     0     0 |   112   112",
         "King danger    |     0     0 |     0     0 |     0     0",

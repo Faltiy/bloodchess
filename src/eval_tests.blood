@@ -46,6 +46,8 @@ test "a mirrored position scores exactly the same" {
         "8/8/4R2K/8/8/8/8/k7 w - - 0 1",
         "8/8/B7/8/8/4B3/k7/6K1 b - - 0 1",
         "8/3B4/8/3N4/8/8/3K1k2/8 w - - 0 1",
+        // Rooks on the 7th rank: two against one.
+        "6k1/RR3ppp/8/8/8/8/r4PPP/6K1 w - - 0 1",
         // Kings in danger.
         "r1b2r1k/ppp2p1p/2n2p1Q/3p4/3P4/2PBP1R1/PP3PPP/1q4K1 w - - 0 1",
         // Blocked for good.
@@ -330,6 +332,21 @@ test "rooks count by the pawns on their file" {
     let behind = board.Board.from_fen("4k3/8/8/r7/R7/8/P6p/4K3 w - - 0 1")?
     assert both_rook_files(behind) == (0, 0, 0, 1)
     assert both_rook_files(board.Board.startpos()) == (0, 0, 0, 0)
+}
+
+priv fn seventh_of(fen: str, color: Color) -> i32 fails { board.FenError } {
+    seventh_rank_rooks(board.Board.from_fen(fen)?, color)
+}
+
+test "a rook on the 7th counts when a pawn or the king is there to attack" {
+    // The king on the 8th, then only a pawn on the 7th, then neither.
+    assert seventh_of("6k1/RR6/8/8/8/8/8/4K3 w - - 0 1", Color.White)? == 2
+    assert seventh_of("8/R5p1/6k1/8/8/8/8/4K3 w - - 0 1", Color.White)? == 1
+    assert seventh_of("8/R7/6k1/8/8/8/8/4K3 w - - 0 1", Color.White)? == 0
+    assert seventh_of("6k1/8/R7/8/8/8/8/4K3 w - - 0 1", Color.White)? == 0
+    // For Black it is the 2nd rank.
+    assert seventh_of("4k3/8/8/8/8/8/r7/6K1 w - - 0 1", Color.Black)? == 1
+    assert seventh_of("4k3/r7/8/8/8/8/8/6K1 w - - 0 1", Color.Black)? == 0
 }
 
 test "mobility is limited" {
