@@ -407,12 +407,13 @@ A match says whether a change helps, not what the evaluation misunderstands. Thi
 ./bloodchess.exe eval-report report.vf
 ```
 
-Searches stop at 50,000 nodes (`--nodes`) and start with an empty table, so the same engine, file and options always give the same report. It takes 2,000 positions (`--positions`) and 500 even trades (`--trades`), spread evenly over the file.
+Searches stop at 50,000 nodes (`--nodes`) and start with an empty table, so the same engine, file, net and options always give the same report. It takes 2,000 positions (`--positions`) and 500 even trades (`--trades`), spread evenly over the file.
 
 - **Quiet** means not in check, no promotion, and no capture that wins at least half a pawn. Positions before move 9, and those the game's own search scored beyond 600 centipawns, are left out. Both scores are limited to 1,000.
 - **Error** is the average distance between the two scores, with a 95% margin that counts games, because positions of one game are alike. **Bias** is the average of evaluation minus search, seen from the side the evaluation prefers, or from the side with the exposed king or the exchange.
 - **Too few to judge** marks groups with fewer than 100 positions or 30 games. They are never listed among the worst.
 - **An exposed king** has at most one own pawn in the two ranks ahead of it, on its file or beside it, while the enemy has a queen. **An extra exchange** is a rook for a knight or bishop, with no other difference in pieces.
+- **A net:** `--net net1.net` judges the positions with a net from `pack-net` instead of the classical evaluation. The report names the net and its SHA-256. If the net is missing or damaged, there is no report and the exit code is 2. The search uses the net too, so each report measures an evaluation against its own search, not both against one truth. Run `scale-net` on the net first (`docs/training.md`), or the errors are in other units.
 - **Jumps** compare how far the evaluation and the search move across a capture and a recapture of equal worth. Output buckets (BC-154) must not make these worse.
 
 Use it to choose the next term. A smaller error is a hint, not a reason to accept a change: the search uses the same evaluation at its leaves, so both can be wrong together. Compare two engines only on the same file. Log the result in section 7.3.
