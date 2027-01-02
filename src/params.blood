@@ -72,6 +72,8 @@ pub struct TuneParams {
 
     /// Delta pruning: what a capture may win besides the piece it takes.
     pub delta_margin: i32 = 120
+    /// It starts after this many plies of quiescence search, so that the first captures are all tried.
+    pub delta_start: i32 = 1
     /// After this many plies, quiescence search only takes back on the square of the last move. Else
     /// a position full of hanging pieces can use up the whole search before depth 1 is done.
     pub free_captures: i32 = 4
