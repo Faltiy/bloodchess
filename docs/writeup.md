@@ -899,16 +899,19 @@ For the speed, send `setoption name Threads value N`, `position startpos` and `g
 - **At the root:** with DTZ, only the moves that win fastest, or lose slowest, are left, and the search chooses among them without looking anything up, so that it finds mates as usual. The halfmove clock counts. With WDL only, the moves that keep the result are left. With `MultiPV` above 1 or `go mate` all moves stay.
 - **`d`** prints the WDL and DTZ values of the position.
 
-**Checked** on 2027-01-01 with the real files of all 35 materials with 3 and 4 men:
+**Checked** on 2027-01-01 with the real files, first of all 35 materials with 3 and 4 men, then of all 145 with up to 5 (#357). The 290 files match the SHA-256 sums that Lichess publishes.
 
-| Check | Result |
-|---|---|
-| WDL and DTZ of 63,000 random positions, 810 of them with en passant, against python-chess 1.0.0 | No difference |
-| 1,200 endings played out at 1,000 nodes a move, the wins with a random halfmove clock that still allows the win | All 550 wins ended in mate, none of the 650 draws was lost |
-| 2,358 files cut off, lengthened or with changed bytes | No crash or hang; the slowest run took 0.11 s |
-| Speed without `SyzygyPath` (section 4.9), on a busy computer | 0.986x by CPU cost (0.969 to 1.005); `bench` unchanged |
+| Check | 3 and 4 men | Up to 5 men |
+|---|---|---|
+| WDL and DTZ of random positions against python-chess (1.0.0, then 2.1.0) | 63,000 positions, 810 of them with en passant: no difference | 165,700 positions, 137,600 of them with 5 men and 11,448 with en passant: no difference |
+| Endings played out at 1,000 nodes a move, the wins with a random halfmove clock that still allows the win | 1,200 endings: all 550 wins ended in mate, none of the 650 draws was lost | 2,224 endings, all with 5 men: all 599 wins ended in mate, and none of the other 1,625 was lost |
+| Files cut off, lengthened or with changed bytes | 2,358 files: no crash or hang, the slowest run took 0.11 s | 1,197 files with 5 men, each under 4 MB: no crash or hang, the slowest run took 0.37 s |
+| Speed without `SyzygyPath` (section 4.9), on a busy computer | 0.986x by CPU cost (0.969 to 1.005); `bench` unchanged | Same code |
 
-**Not checked:** files with 5 men, which are supported but were not downloaded, and the gain in strength.
+- **Positions:** at least 660 of every material. The five materials with 5 men and pawns on both sides got 5,000 more each, and ten others 4,000 more, among them three pawns against a king, three equal pieces, and those where the 50-move rule often spoils a win.
+- **Endings that were not wins:** 771 draws, 720 losses that the halfmove clock already saved, and 134 where the 50-move rule spoils the win for either side.
+- **Cost of all 145 WDL files:** 396 MB on disk. Setting the option took 0.21 to 0.32 s in five runs on a Ryzen 5 3500 with an NVMe SSD, with the files already in the cache of Windows; the first time after a restart was not measured. The memory of the engine grew from 23 to 431 MB, and to 448 MB with the DTZ file of KQPvKQ. All DTZ files together are 588 MB, but only one is in memory at a time.
+- **Strength:** STRENGTHLINE
 
 ### 4.31 Blocked Positions
 
@@ -1218,6 +1221,8 @@ xychart-beta horizontal
 | 2027-01-01 | Three results in each 32-byte cluster of the table, where a position had one slot of 16 bytes (BC-077), safe for threads, 1 MB table | The same build without it (`c41e69b`) | 40,000 nodes, 40,600 for the old one | 4,084 | 1,392 / 1,417 / 1,275 | +10 ± 8 | Accepted | Seed 771, `--hash 1`. Commit `19abd26`. The old engine got 1.5% more nodes, because a node seemed to cost that much more (1.013 times, 95% 0.972 to 1.048). `bench` goes from 189,549 to 189,534. |
 | 2027-01-01 | The same, 16 MB table | The same build without it (`c41e69b`) | 40,000 nodes, 40,600 for the old one | 4,730 | 1,462 / 1,677 / 1,591 | -9 ± 8 | Rejected at 40,000 nodes | Seed 7710, with `--elo0 -10 --elo1 0`. So the clusters help a table that is too small and seem to cost strength at the normal size. Why is not known. |
 | 2027-01-01 | The same, 16 MB table, longer searches | The same build without it (`c41e69b`) | 100,000 nodes, 101,500 for the old one | 3,376 | 1,027 / 1,314 / 1,035 | -1 ± 9 | Rejected | Seed 7711. Not added: no gain at the normal size, whatever it does for a small one. The code is in commit `19abd26`. Its test runs showed that the slow test for high 50-move clocks was close to failing by chance: at depth 12 `main` (`c41e69b`) reached 9.7 times the nodes, with a limit of 10. It now uses depth 11 and more clocks, where that was 5 at most, and over 50 without BC-175. |
+| 2027-01-01 | Endgame tables with up to 5 men, `SyzygyPath` set (BC-191) | The same build without them (`b104beb`) | 10,000 nodes | 336 | 124 / 100 / 112 | +12 ± 9 | Accepted | Seed 3571. All 145 WDL and DTZ files. No engine change: the tables stay off unless the option is set. A node limit does not count the time of the lookups. |
+CLOCKROW
 
 - **What it shows:** which changes won clearly, and by roughly how much, each in its own match.
 - **What it does not show:** a rating, or a total. Every match had another opponent and often another limit, and a match that stops early overstates the gain, so the bars do not add up. The same change can also differ by limit: late move reductions alone gained 57 at 10,000 nodes and 101 at 100,000.
