@@ -628,6 +628,8 @@ So far only a run of 6 iterations with 8 games of 1,000 nodes each was made, to 
 
 ### 4.22 Pondering and MultiPV
 
+Both were tried in real clients: see section 7.6.
+
 **Pondering** is thinking while the opponent does. The GUI sends the position after the move it expects, with `go ponder` and the clocks.
 
 - **No early answer:** nothing may be played before `ponderhit` or `stop`. A search that ends by itself, for example at its last depth or with a mate, holds its `bestmove` back until one of them comes.
@@ -1392,6 +1394,7 @@ One row per tested change, rejected ones included. All matches use `scripts/matc
 | 2027-01-02 | An exact table for king and pawn against king: its draws are draws in the search, and a pawn that wins counts 300 centipawns more (BC-088, one part of the change rejected with seed 881) | The same build without it (`6ad32ba`) | 10,000 nodes each | 272 | 80 / 113 / 79 | +1 ± 9 | Accepted | Seed 882, with `--elo0 -10 --elo1 0`, a test that nothing is lost, chosen before the first game: it is there to know the ending, like the other held endings. `bench` 195,873 -> 191,423. 1.004 times the CPU time per node (median of 16 alternating runs from 0.976 to 1.031, one core, idle cloud machine). |
 | 2027-01-02 | The same, from random endings one trade away (BC-088) | The same build without it (`6ad32ba`) | 10,000 nodes each | 1,364 | 35 pairs better, 637 level, 10 worse | +6.4 ± 3.3 | Fixed time | Seed 883, 60 seconds, each start played twice with the colors swapped. Nine kinds of ending, such as knight and pawn against knight, from a script outside this repository. |
 | 2027-01-02 | Seeing a repetition one move early, moved to a newer `main`, with longer searches (BC-078) | The same build without it (`1a3b664`) | 100,000 nodes each | 1,982 | 585 / 784 / 613 | -5 ± 11 | Rejected | Seed 7800, limits and seed chosen before the first game, with the bounds 0 and 10. At 10,000 nodes it had +4 ± 4. 0.98 and 1.00 times the CPU time per node at depth 13 (two runs on one core each, medians of 25 alternating runs). `bench` goes from 195,873 to 197,110, and all 18 hidden mates are still found. In quiescence search the answer depends on the window, because quiet moves are not searched there, so the test that compares mirrored positions needs it off there. Cloud machine with 4 cores. The code and its tests are in commit `707519c`. |
+| 2027-01-02 | The lead in pieces and pawns multiplied by a factor for the pawns of the side that has it: 32, 48, 60 and 68 64ths with none to three, 72 with more (BC-158) | The same build without it (`6ad32ba`) | 10,000 nodes each | 2,182 | 728 / 691 / 763 | -6 ± 12 | Rejected at 10,000 nodes | Seed 1911, seed and limits chosen before the first game. Meant to make the side ahead trade pieces and keep its pawns. Mobility, king danger and the drive against a bare king were not multiplied. The table was smoothed from a fit to 2,400 new games of our own, the first 600 of each of `datagen` seeds 1911 to 1914 at 5,000 nodes (SHA-256 `8feab5fb…2255`). It lowered the error a lot, and still lost: from 0.0776892 to 0.0747972 on the training games, and from 0.0769831 to 0.0730771 on the held-back ones, with `K` solved again. A factor for the phase alone gained at most a tenth of that, and was not played. 0.98 times the CPU time per node (median of 21 alternating runs of `bench 12`, from 0.96 to 1.01). `bench` would go from 195,873 to 188,737. One hidden mate, `k7/2K1RB2/8/2p5/1p6/3P2r1/8/8 w`, would need 42,619 nodes, above its limit of 24,000. One table was tried. The code is in commit `88dcb55`. Cloud machine with 4 cores. |
 
 #### Gains of the accepted changes
 
@@ -1695,6 +1698,36 @@ fastchess -engine cmd=./bloodchess name=a -engine cmd=./bloodchess name=b -each 
   -rounds 10 -repeat -concurrency 2 -openings file=openings.epd format=epd \
   -pgnout file=games.pgn -log file=games.log level=trace engine=true
 ```
+
+**Pondering and analysis on Linux** (BC-068, section 4.22): engine `c877bf1`, built with Blood 0.0.28 and `--opt 3 --lto full`, on a cloud machine with 4 cores.
+
+*Pondering:* `cutechess-cli` 1.5.1, built from its source at `5e84232`, which checks every move with its own rules. 16 MB of hash, default `Move Overhead`, two games at a time, with a package install or a starting Scid beside some of them. The openings are the first positions of `suites/lichess.epd`, each played with both colors. Results are for the engine named first.
+
+| Date | Opponent | Who ponders | Clock | Games | + = − | Moves, both sides | `ponderhit` | `stop` while pondering | Early, missing or illegal answers | Losses on time |
+|---|---|---|---|---|---|---|---|---|---|---|
+| 2027-01-02 | Itself | Both | 1+0.01 | 20 | 10 / 3 / 7 | 1,721 | 886 | 365 | 0 | 0 |
+| 2027-01-02 | Itself | Only the first | 1+0.01 | 20 | 8 / 5 / 7 | 1,869 | 533 | 234 | 0 | 0 |
+| 2027-01-02 | Itself | Both | 10+0.1 | 6 | 3 / 0 / 3 | 407 | 228 | 71 | 0 | 0 |
+
+- **After `stop`** the answer came within 15 ms, and in half of the cases within 1 ms.
+- **This says nothing about strength:** 20 games are far too few to show what pondering gains.
+
+*Analysis with `MultiPV`:* Scid 4.7.4, the Ubuntu package, which has a board and analyzes with `go infinite`. It ran on a virtual screen, operated by a script and checked on screenshots.
+
+- With `MultiPV` 4 and 6 it lists that many lines, best first for the side to move, also for Black. With one legal move there is one line.
+- Stepping through the game and changing the number of lines during the analysis, from 4 to 6 and down to 1, both work. Scid writes the option as `MultiPv`.
+- **The record of one session**, checked with python-chess: 18 searches, each answered after `stop`, and 1,346 lines without an illegal move, a move listed twice at a depth, a missing line or a wrong order.
+
+To repeat the first set:
+
+```bash
+grep -v '^#' suites/lichess.epd > openings.epd
+cutechess-cli -engine name=a cmd=./bloodchess -engine name=b cmd=./bloodchess -each proto=uci tc=1+0.01 option.Hash=16 ponder \
+  -rounds 10 -games 2 -repeat -concurrency 2 -openings file=openings.epd format=epd order=sequential \
+  -pgnout games.pgn -debug all > games.log
+```
+
+**Not tested:** pondering in a client with a board, and either of these on Windows.
 
 ### 7.7 Mating Log
 
