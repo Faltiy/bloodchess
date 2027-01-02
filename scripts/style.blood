@@ -1,0 +1,193 @@
+// Copyright (C) 2026 Faltiy
+// SPDX-License-Identifier: GPL-3.0-only
+
+// Describes the style of the games in files saved by `scripts/match.py --save` (section 4.32 of
+// docs/writeup.md):
+//
+//     blood run --release scripts/style.blood -- aggressive.jsonl solid.jsonl
+//
+//   draws       the share of games that were drawn
+//   moves       how many moves a game took on average, opening included
+//   queens off  the share of games in which both queens were gone after 30 moves
+//   sacrifices  the share of games in which that side was a pawn or more behind for 5 moves in a
+//               row without losing the game: first NEW, then OLD
+//
+// It only follows the moves and does not check them: `match.py` has, and ends a match at the first
+// illegal one. Exits with 1 if a file cannot be used, 2 without any.
+// Self-contained, because a script cannot use the package.
+namespace style
+
+priv struct Broken { why: str }
+
+/// Two games from one opening. NEW is White in the first and Black in the second.
+@derive(std.Json)
+priv struct Pair {
+    opening: Vec<str>
+    moves: Vec<Vec<str>>
+    reasons: Vec<str>
+}
+
+/// The letter on each square from a1 to h8, `.` for none. Capitals are White.
+priv struct Position { at: Vec<u8> }
+
+priv fn start() -> Position {
+    let at: Vec<u8> = []
+    for row in ["RNBQKBNR", "PPPPPPPP", "........", "........", "........", "........", "pppppppp", "rnbqkbnr"] {
+        for c in std.bytes.of_str(row) { at.push(c) }
+    }
+    Position { at }
+}
+
+priv const NONE: u8 = 46
+/// What to add to a capital letter to make it small.
+priv const SMALL: u8 = 32
+
+priv fn is_white(c: u8) -> bool { c < 97 }
+
+priv fn capital(c: u8) -> u8 { if c >= 97 { c - SMALL } else { c } }
+
+/// Plays a move such as `e7e8q`. `false` if it does not look like one.
+priv fn Position.play(mut p: Position, text: str) -> bool {
+    let m = std.bytes.of_str(text)
+    if m.len() != 4 && m.len() != 5 { return false }
+    for i in 0..2u64 {
+        if m[2 * i] < 97 || m[2 * i] > 104 || m[2 * i + 1] < 49 || m[2 * i + 1] > 56 { return false }
+    }
+    let from = (m[0] - 97).to_u64() + 8 * (m[1] - 49).to_u64()
+    let to = (m[2] - 97).to_u64() + 8 * (m[3] - 49).to_u64()
+    let piece = p.at[from]
+    if piece == NONE { return false }
+    // En passant: a pawn changes its file without taking anything on its new square.
+    if capital(piece) == 80 && from % 8 != to % 8 && p.at[to] == NONE { p.at[from / 8 * 8 + to % 8] = NONE }
+    // Castling: the king goes two files, and the rook jumps over it.
+    if capital(piece) == 75 && (from + 2 == to || to + 2 == from) {
+        let rook = if to > from { to + 1 } else { to - 2 }
+        p.at[(from + to) / 2] = p.at[rook]
+        p.at[rook] = NONE
+    }
+    p.at[from] = NONE
+    p.at[to] = if m.len() == 4 { piece } else if is_white(piece) { m[4] - SMALL } else { m[4] }
+    true
+}
+
+/// White's pieces minus Black's, in pawns.
+priv fn Position.balance(p: Position) -> i64 {
+    let sum: i64 = 0
+    for c in p.at {
+        let worth: i64 = match capital(c) {
+            80 => 1
+            78 | 66 => 3
+            82 => 5
+            81 => 9
+            _ => 0
+        }
+        sum += if is_white(c) { worth } else { -worth }
+    }
+    sum
+}
+
+/// Half-moves behind in material that make a sacrifice. Shorter ones are mostly exchanges.
+priv const LASTING: u64 = 10
+/// Half-moves after which the queens are looked for.
+priv const MIDDLE: u64 = 60
+
+/// Sums over games.
+priv struct Totals {
+    games: u64 = 0
+    draws: u64 = 0
+    plies: u64 = 0
+    /// Games that got as far as `MIDDLE`, and how many of them had no queens then.
+    long: u64 = 0
+    queenless: u64 = 0
+    /// By NEW and by OLD.
+    sacrifices: [u64; 2] = [0, 0]
+}
+
+priv fn add(mut t: Totals, opening: [str], moves: [str], reason: str, new_is_white: bool) fails { Broken } {
+    let p = start()
+    let plies: u64 = 0
+    // For White and for Black: how long that side has been behind, and the longest it was.
+    let now: [u64; 2] = [0, 0]
+    let most: [u64; 2] = [0, 0]
+    for part in [opening, moves] {
+        for m in part {
+            if !p.play(m) { fail Broken { why: "has the impossible move '$m'" } }
+            plies += 1
+            let lead = p.balance()
+            for side in 0..2u64 {
+                let behind = if side == 0 { lead < 0 } else { lead > 0 }
+                now[side] = if behind { now[side] + 1 } else { 0 }
+                most[side] = std.num.max(most[side], now[side])
+            }
+            if plies == MIDDLE {
+                t.long += 1
+                let queens = false
+                for c in p.at { if capital(c) == 81 { queens = true } }
+                if !queens { t.queenless += 1 }
+            }
+        }
+    }
+    t.games += 1
+    t.plies += plies
+    let decided = reason == "mate" || reason == "time forfeit"
+    if !decided { t.draws += 1 }
+    for side in 0..2u64 {
+        // The side to move at the end is the one that lost.
+        if most[side] >= LASTING && !(decided && plies % 2 == side) {
+            t.sacrifices[if (side == 0) == new_is_white { 0 } else { 1 }] += 1
+        }
+    }
+}
+
+priv fn totals(text: str) -> Totals fails { Broken } {
+    let t = Totals {}
+    let first = true
+    for line in text.lines() {
+        // The first line holds the settings of the match.
+        if first {
+            first = false
+            continue
+        }
+        let p: Pair = std.json.decode<Pair>(line) catch {
+            std.json.Bad { .. } => { fail Broken { why: "is not a whole match" } }
+        }
+        if p.moves.len() != 2 || p.reasons.len() != 2 { fail Broken { why: "has a pair without two games" } }
+        for i in 0..2u64 { add(mut t, p.opening, p.moves[i], p.reasons[i], i == 0)? }
+    }
+    if t.games == 0 { fail Broken { why: "has no games" } }
+    t
+}
+
+/// `part` of `all` as a percentage with one decimal.
+priv fn percent(part: u64, all: u64) -> str {
+    if all == 0 { return "-" }
+    let tenths = (part * 1000 + all / 2) / all
+    "${tenths / 10}.${tenths % 10}%"
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let files = std.os.args()
+        if files.is_empty() {
+            std.sys.Stdio.eprintln("usage: blood run --release scripts/style.blood -- SAVED.jsonl ...")
+            return 2
+        }
+        for path in files {
+            let text = std.sys.Fs.read_text(path) catch {
+                std.sys.IoError { .. } | std.Malformed { .. } => {
+                    std.sys.Stdio.eprintln("style: cannot read $path")
+                    return 1
+                }
+            }
+            let t = totals(text) catch {
+                Broken { why } => {
+                    std.sys.Stdio.eprintln("style: $path $why")
+                    return 1
+                }
+            }
+            let out = "$path: ${t.games} games, draws ${percent(t.draws, t.games)}, moves ${t.plies / t.games / 2}, queens off ${percent(t.queenless, t.long)}, sacrifices ${percent(t.sacrifices[0], t.games)} against ${percent(t.sacrifices[1], t.games)}\n"
+            std.sys.Stdio.write_out(std.bytes.of_str(out)) catch { std.sys.IoError { .. } => { return 1 } }
+        }
+        0
+    }
+}

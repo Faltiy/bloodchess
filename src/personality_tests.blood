@@ -1,0 +1,43 @@
+// Copyright (C) 2026 Faltiy
+// SPDX-License-Identifier: GPL-3.0-only
+
+namespace eval
+
+priv fn style_of(fen: str, style: params.Style) -> i32 fails { board.FenError } { style_score(board.Board.from_fen(fen)?, style) }
+
+test "a personality adds what its numbers say, for the side to move" {
+    // The rook attacks two squares beside the king: 200 in the middlegame, of which 2/24 are left.
+    let attack = params.Style { king_attack: [0, 100, 100, 100, 100, 0], most: 1000 }
+    assert style_of("7k/R7/8/8/8/8/p6P/K7 w - - 0 1", attack)? == 16
+    assert style_of("7k/R7/8/8/8/8/p6P/K7 b - - 0 1", attack)? == -16
+    assert style_of("7k/R7/8/8/8/8/p6P/K7 w - - 0 1", params.Style { most: 5, ..attack })? == 5
+    assert style_of("7k/R7/8/8/8/8/p6P/K7 b - - 0 1", params.Style { most: 5, ..attack })? == -5
+    // Passed pawns bring White 51 + 17 and Black 17, and White has one more isolated pawn: -13.
+    let pawns = "4k3/p7/8/4P3/8/8/7P/4K3 w - - 0 1"
+    assert style_of(pawns, params.Style { pawns: 100 })? == 38
+    assert style_of(pawns, params.Style { pawns: -100 })? == -38
+    let b = board.Board.from_fen("r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1")?
+    assert style_score(b, params.Style { mobility: 100 }) == mobility_score(b, b.phase)
+}
+
+test "a mirrored position gets the same from every personality" {
+    for fen in [
+        "r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1"
+        "rnbq1k1r/pp1Pbppp/2p5/8/2B5/8/PPP1NnPP/RNBQK2R w KQ - 1 8"
+        "r1bq1rk1/pp3ppp/2n1pn2/3p4/1b1P4/2NBPN2/PP3PPP/R1BQ1RK1 w - - 0 9"
+        "8/2p5/3p4/KP5r/1R3p1k/8/4P1P1/8 w - - 0 1"
+    ] {
+        for p in params.PERSONALITIES {
+            let value = style_of(fen, p.style)?
+            assert style_of(mirror(fen), p.style)? == value
+            assert value.abs() <= p.style.most
+            if p.style == params.STANDARD { assert value == 0 }
+        }
+    }
+}
+
+test "no personality changes a blocked position or a bare king" {
+    for fen in ["4k3/8/1p1p1p1p/pPpPpPpP/P1P1P1P1/8/8/R3K3 w - - 0 1", "k7/8/1K6/8/8/8/7Q/8 w - - 0 1", "8/8/8/8/8/5k2/6q1/7K w - - 0 1"] {
+        for p in params.PERSONALITIES { assert style_of(fen, p.style)? == 0 }
+    }
+}

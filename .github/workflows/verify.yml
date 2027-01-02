@@ -145,6 +145,8 @@ jobs:
           grep -x 'going on after 6 saved games' cut.txt
           test "$(grep '^12 games' cut.txt)" = "$(grep '^12 games' whole.txt)"
           cmp <(sort whole.jsonl) <(sort cut.jsonl)
+          blood run scripts/style.blood -- whole.jsonl | tee style.txt
+          grep '^whole.jsonl: 12 games, draws ' style.txt
           match --games 12 --save cut.jsonl --seed 2
           test $code = 3
           code=0
