@@ -181,6 +181,8 @@ pub struct EvalParams {
     pub net_mate_bonus: i32 = 2_000
     // In a position that is blocked for good, the score is divided by this.
     pub blocked_share: i32 = 16
+    // With bishops on opposite colors and no other pieces, what is left of the score in percent.
+    pub opposite_share: i32 = 60
 }
 
 /// How a personality plays differently from the normal engine, for the option `Personality`. Its score
