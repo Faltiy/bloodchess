@@ -1250,7 +1250,8 @@ One row per tested change, rejected ones included. All matches use `scripts/matc
 | 2027-01-02 | 4 threads against 1 (BC-064) | The same build (`79d9057`) with `Threads` at 1 | 3+0.03 | 100 | 67 / 27 / 6 | +246 ± 57 | Accepted | Seed 64, `--hash 64`, one game at a time. Seeds and limits of both matches were chosen before the first game. 7.96 million nodes per second against 2.08. No game was lost on time. The match ended early, which overstates a gain. Idle cloud machine with 4 cores, Xeon at 2.60 GHz. Section 4.29 has the speed by position. |
 | 2027-01-02 | 2 threads against 1 (BC-064) | The same build (`79d9057`) with `Threads` at 1 | 3+0.03 | 162 | 78 / 58 / 26 | +116 ± 41 | Accepted | Seed 642, `--hash 64`, two games at a time on the same 4 cores. 3.65 million nodes per second against 1.95. No game was lost on time. This match ended early too. |
 | 2027-01-02 | The evaluation weights fitted to 10,262 of our own games with `tune` (BC-063, `docs/training.md`) | The same build with the old weights (`8a2f5e7`) | 10,000 nodes each | 732 | 303 / 207 / 222 | +39 ± 21 | Accepted | Seed 63. Seed and limits were chosen before the first game. The match ended early, which overstates a gain. `bench` goes from 182,348 to 194,091, and all 18 hidden mates are still found. Cloud machine with 4 cores, Xeon at 2.60 GHz. |
-| 2027-01-02 | The same, with longer searches (BC-063) | The same build with the old weights (`8a2f5e7`) | 40,000 nodes each | 484 | 189 / 160 / 135 | +39 ± 24 | Accepted | Seed 630, with `--elo0 -10 --elo1 0`, a test that nothing is lost. It ended early too. A node costs about 1.08 times the CPU time at depth 13 (median of 15 alternating runs, 1.02 to 1.30, with another program on one core), which neither match makes up for. |
+| 2027-01-02 | The same, with longer searches (BC-063) | The same build with the old weights (`8a2f5e7`) | 40,000 nodes each | 484 | 189 / 160 / 135 | +39 ± 24 | Accepted | Seed 630, with `--elo0 -10 --elo1 0`, a test that nothing is lost. It ended early too. A node costs about 1.08 times the CPU time at depth 13 (median of 15 alternating runs, 1.02 to 1.30, with another program on one core), which neither match makes up for; the next row does. |
+| 2027-01-02 | The same, with the CPU time per node made up for (BC-063) | The same build with the old weights (`8a2f5e7`) | 10,000 nodes, 10,800 for the old build | 6,042 | 2302 / 1599 / 2141 | +9 ± 7 | Accepted | Seed 6300. The fairest and longest of the three, so this is the size of the gain to expect. Added after the other two, when the time per node was known, and stopped once after 3,944 games to go on with more games at once, as one test. Not tried on the clock. |
 
 #### Gains of the accepted changes
 
@@ -1262,7 +1263,7 @@ xychart-beta horizontal
     title "Elo of each change against the build without it (do not add up)"
     x-axis ["1 Tapered tables", "2 Side to move", "3 Killers, history", "4 Mobility", "5 Losing captures", "6 Passed pawns", "7 PVS", "8 Isolated pawns", "9 Rook files", "10 Four prunings", "11 Check extensions", "12 Aspiration", "13 King distance", "14 Use of the clock", "15 More depth", "16 SEE, captures", "17 Table in QS", "18 Attacked squares", "19 Time by work", "20 Corrections", "21 Shared corrections", "22 Fitted weights"]
     y-axis "Elo" 0 --> 320
-    bar [148, 40, 147, 35, 45, 19, 25, 15, 27, 315, 23, 39, 12, 30, 62, 57, 29, 43, 16, 21, 27, 39]
+    bar [148, 40, 147, 35, 45, 19, 25, 15, 27, 315, 23, 39, 12, 30, 62, 57, 29, 43, 16, 21, 27, 9]
 ```
 
 | Bar | Change | Elo | Limit, new / old build |
@@ -1288,7 +1289,7 @@ xychart-beta horizontal
 | 19 | More time where the best move took little of the work, less where it took most (BC-086) | +16 ± 12 | 3+0.03 |
 | 20 | Correction history (BC-083), tested for no loss; +78 ± 32 at 100,000 nodes, before bar 18 was merged | +21 ± 18 | 40,000 / 42,900 nodes |
 | 21 | One correction history for all threads (BC-100), 4 threads on both sides | +27 ± 17 | 1+0.01 |
-| 22 | Evaluation weights fitted to our own games (BC-063); the same +39 at 40,000 nodes | +39 ± 21 | 10,000 nodes |
+| 22 | Evaluation weights fitted to our own games (BC-063); +39 ± 21 and +39 ± 24 in two short matches with equal nodes | +9 ± 7 | 10,000 / 10,800 nodes |
 | 2027-01-01 | Three results of 10 bytes in each 32-byte cluster of the table, where a position had one slot of 16 bytes (BC-077), first version, 1 MB table | The same build without it (`2c243fc`) | 40,000 nodes each | 10,002 | 3,335 / 3,537 / 3,130 | +7 ± 5 | Accepted, not added | Seed 77, `--hash 1`. Commit `41d9037`. Not safe once several threads share the table (#64), so it was written again. |
 | 2027-01-01 | The same, 16 MB table | The same build without it (`2c243fc`) | 40,000 nodes each | 3,900 | 1,234 / 1,382 / 1,284 | -4 ± 8 | Undecided | Seed 770, with `--elo0 -10 --elo1 0`. Stopped because the code could no longer be merged. |
 | 2027-01-01 | Three results in each 32-byte cluster of the table, where a position had one slot of 16 bytes (BC-077), safe for threads, 1 MB table | The same build without it (`c41e69b`) | 40,000 nodes, 40,600 for the old one | 4,084 | 1,392 / 1,417 / 1,275 | +10 ± 8 | Accepted | Seed 771, `--hash 1`. Commit `19abd26`. The old engine got 1.5% more nodes, because a node seemed to cost that much more (1.013 times, 95% 0.972 to 1.048). `bench` goes from 189,549 to 189,534. |

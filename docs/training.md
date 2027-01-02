@@ -339,11 +339,11 @@ With a tenth of the penalty the best validation error was 0.0925602, so the pena
 
 - No weight reached the end of its range. Knights and bishops gained most, 19 and 29 centipawns in the middlegame, and passed pawns now count more in the endgame on the first ranks and less on the last.
 - The weight for having the move, the prices in `VALUES` and what drives a bare king are not fitted.
-- Both matches are in section 7.1 of `docs/writeup.md`.
+- The three matches are in section 7.1 of `docs/writeup.md`.
 
 ## Why not something else
 
-- **More tuning of the classical evaluation (Texel, #63):** done once, with a clear gain, see [above](#tuning-the-classical-evaluation). More of it is useful only if the net fails. The new terms in #55, #106, #107, #115 and #136 would mostly be replaced by net 1.
+- **More tuning of the classical evaluation (Texel, #63):** done once, for about 9 Elo, see [above](#tuning-the-classical-evaluation). More of it is useful only if the net fails. The new terms in #55, #106, #107, #115 and #136 would mostly be replaced by net 1.
 - **Stockfish's trainer (`nnue-pytorch`):** GPL-3.0, a 30 to 60 GB container, and built around far larger nets and datasets.
 - **AlphaZero-style learning with tree search:** needs far more games and GPU time than one PC has, and a different search.
 - **Public Stockfish or Lc0 data:** a faster start, but it breaks the own-data rule in #101.
