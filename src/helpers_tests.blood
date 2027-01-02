@@ -107,6 +107,16 @@ test "a helper values draws as the main thread does" {
     }
 }
 
+test "a helper has the personality of the main thread" {
+    let s = Searcher.new(1)
+    let style = params.PERSONALITIES[1].style
+    s.set_style(style)
+    let helpers = s.make_helpers(1)
+    assert helpers[0].get_style() == style && helpers[0].styled
+    s.set_style(params.STANDARD)
+    assert !s.styled && !s.make_helpers(1)[0].styled
+}
+
 test "what a helper learns is there for the main thread, until a new game" {
     provide { std.sys.Clock.Fixed } {
         let b = board.Board.from_fen("r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1")?

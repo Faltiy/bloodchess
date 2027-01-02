@@ -161,6 +161,40 @@ pub struct EvalParams {
     pub blocked_share: i32 = 16
 }
 
+/// How a personality plays differently from the normal engine, for the option `Personality`. Its score
+/// is added to the evaluation, so `EvalParams` stays constant and the normal engine loses no speed.
+/// See `eval.style_score` and section 4.32 of docs/writeup.md.
+@derive(Copy, Eq, Show)
+pub struct Style {
+    /// Centipawns in the middlegame for each square on or beside the enemy king that a piece attacks.
+    /// Indexed by `PieceType.index`. It counts for both sides, so it also keeps our own king safe.
+    pub king_attack: [i32; 6] = [0; 6]
+    /// How many percent more passed and isolated pawns count, or less if below 0.
+    pub pawns: i32 = 0
+    /// The same for mobility.
+    pub mobility: i32 = 0
+    /// The most all of this may add or take away.
+    pub most: i32 = 150
+    /// Added to `ContemptElo`: above 0 it avoids draws, below 0 it seeks them.
+    pub lead_elo: i32 = 0
+}
+
+/// The normal engine.
+pub const STANDARD: Style = Style {}
+
+pub struct Personality {
+    pub name: str
+    pub style: Style
+}
+
+/// The first one is the normal engine and the default. Chosen for style, not for strength.
+pub const PERSONALITIES: [Personality; 4] = [
+    Personality { name: "Standard", style: STANDARD }
+    Personality { name: "Aggressive", style: Style { king_attack: [0, 8, 8, 8, 10, 0], pawns: -50, lead_elo: 150 } }
+    Personality { name: "Positional", style: Style { pawns: 75, mobility: 75 } }
+    Personality { name: "Solid", style: Style { mobility: -50, lead_elo: -150 } }
+]
+
 /// The numbers to use: `p` in a tuning build, and constants in a normal one. Call this where a number
 /// is needed and not further out, or the compiler may no longer see that it is constant.
 @inline
