@@ -440,6 +440,7 @@ Counts the positions of an EPD file in which the engine plays a best move, and l
 
 - **`suites/lichess.epd`** has 300 hard puzzles from Lichess, which are free to use (CC0). Only the first move of the solution counts.
 - **`suites/themes.epd`** has 1,325 other Lichess puzzles, rated 2000 to 2600: 50 for each of 27 themes such as `fork`, `pin` and `quietMove`, but only 25 for `smotheredMate`, because no more pass the limits. For a file with themes, the command also prints the score of each, the worst first. Most puzzles have several themes and count only for the one they were chosen for, in the operation `theme`. With 50 puzzles, a theme's score can be off by 8 points or more, so small differences between themes mean nothing.
+- **`suites/misjudged.epd`** has positions from our own lost games in which more nodes do not help: after 5,000,000 nodes the engine still chose a move that costs at least 10% of expected score, by Stockfish at 10,000,000 nodes (BC-194). The other suites test what the search can find; this one looks for mistakes that more nodes do not cure, which often means that the evaluation misunderstands something. The file names moves to avoid, and any other move counts as solved, even if it is bad too. The engine that made the suite fails every position at 5,000,000 nodes by construction, and almost any change, even another table size, solves some. So compare later engines with each other, or see section 7.4 for how much is chance. Run it with `--nodes 5000000` before and after a change to the evaluation.
 - **"Win at Chess" (WAC) is not in the repository.** The positions come from a book by Fred Reinfeld, and we found no license for the usual file. For the Strategic Test Suite we found no terms from its authors, only an MIT license on someone else's copy. Anyone who has such a file can run it.
 - **A better score does not prove a stronger engine.** Use the suite to notice lost tactics, and a match (section 4.6) to accept a change.
 
@@ -451,7 +452,14 @@ To make the theme suite again, or another one with other limits (`--each`, `--mi
 zstd -dc lichess_db_puzzle.csv.zst | blood run --release scripts/puzzles.blood -- --skip suites/lichess.epd > suites/themes.epd
 ```
 
-The same file and options always give the same suite. A newer file gives another one, because ratings change, so scores before and after that cannot be compared.
+To make the suite of misjudged positions again from other games, play some against Stockfish and go through those we lost. It takes about an hour on four cores:
+
+```bash
+blood run --release scripts/rating.blood -- ./bloodchess --rated 3600:stockfish --games 200 --tc 2+0.02 --seed 387 --lost lost.txt
+blood run --release scripts/misjudged.blood -- ./bloodchess stockfish lost.txt > suites/misjudged.epd
+```
+
+For the puzzles, the same file and options always give the same suite. A newer file gives another one, because ratings change, so scores before and after that cannot be compared.
 
 ### 4.14 Design Notes
 
@@ -1493,6 +1501,24 @@ Solved positions with 100,000 nodes each (section 4.13).
 | 2027-01-01 | `7dac46b` | 258 of 300 | 248 of 300 | The same WAC file. Fewer than the baseline on both suites, mostly because of BC-144 (see below). A match, not this, says which engine is stronger. |
 | 2027-01-01 | `8dcc509` | 262 of 300 | not measured | Quiet history by attacked squares (BC-098), against 258 for the build without it, `098cd70`. |
 | 2027-01-01 | `8cc1f7f` | 267 of 300 | not measured | `main` with correction history (BC-083), as many as before BC-144. What raised the score was not tested. `suites/themes.epd`: 1,238 of 1,325. |
+
+#### Misjudged positions (BC-194)
+
+`suites/misjudged.epd`, 162 positions, the default table, by the engine that made the suite (`b524748`, 2027-01-02):
+
+| Nodes | Baseline | With king danger (BC-107, `1a3b664`) |
+|---|---|---|
+| 100,000 | 32 of 162 (19.7%) | 54 (33.3%) |
+| 1,000,000 | 28 of 162 (17.2%) | 60 (37.0%) |
+| 5,000,000 | 0 of 162, as the suite was chosen | 61 (37.7%) |
+
+- **Do not read the last row as 61 gained.** The positions were chosen because this one search failed them, so any difference solves some. The baseline engine itself solves 16 with 4,000,000 nodes, 19 with 6,000,000, and 44 with 5,000,000 and a table of 64 MB. King danger solves more than each of these, which fits the match it won, but how much of the 61 it caused is not known.
+- **Compare with those numbers,** or compare two later engines, neither of which the suite was chosen with.
+
+- **Where they come from:** 200 games at 2+0.02 against Stockfish 18, seed 387, of which we lost 195 and drew 5. In those 195, 620 of our moves cost about 8% or more of expected score by a quick search. 162 of these positions, from 115 games, passed every later check. The worst of the moves to avoid costs a median of 25% by Stockfish's odds.
+- **Mostly early in the game:** half of them are at move 12 or before, after 8 random plies, so openings that nobody would choose weigh heavily. Positions of one game can be alike, and count separately.
+- **Not every one is a fault of the evaluation alone.** In some, pruning may hide the answer even from 5,000,000 nodes. This was not looked into.
+- **To run again** before and after net 1 (#168). It is a hint only: a change is still accepted by its match.
 
 #### By theme (BC-185)
 

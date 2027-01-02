@@ -1,0 +1,332 @@
+// Copyright (C) 2026 Faltiy
+// SPDX-License-Identifier: GPL-3.0-only
+
+// Collects positions from lost games that the engine misjudges even with many nodes:
+//
+//     blood run --release scripts/misjudged.blood -- ENGINE STOCKFISH lost.txt > misjudged.epd
+//
+//   --workers N   games looked at together (4)
+//   --games N     only the first N games
+//
+// `lost.txt` is from `scripts/rating.blood --lost`. Chances are Stockfish's own win, draw and loss
+// chances, as the expected score. For each move that ENGINE played after the opening:
+//
+//   1. Stockfish searches the position before and after it. The move must cost `COST` or nearly so.
+//   2. ENGINE searches again with `OURS` nodes. Its move must still cost `COST`, by a longer search.
+//   3. Stockfish checks with `FINAL` nodes the best move and each move that ENGINE chose, in the game
+//      or with one of `TRIES` nodes. Those that cost `COST` are the moves to avoid, `am`. The one with
+//      the most nodes must be among them, or the position is left out.
+//
+// Every search starts with an empty table and one thread, so the same games, engines and numbers
+// always give the same suite. Needs ENGINE's debug command `d` for the positions.
+// Self-contained, because a script cannot use the package.
+namespace misjudged
+
+/// Long enough for any answer on a busy machine.
+priv const PATIENCE_NS: u64 = 300_000_000_000
+
+/// The random moves that `rating.blood` starts each game with.
+priv const OPENING_PLIES: u64 = 8
+/// Nodes for Stockfish in step 1, step 2 and step 3.
+priv const SCREEN: u64 = 50_000
+priv const CHECK: u64 = 1_000_000
+priv const FINAL: u64 = 10_000_000
+/// Nodes for ENGINE. The last is the one that must be wrong.
+priv const TRIES: [u64; 3] = [100_000, 1_000_000, 5_000_000]
+priv const OURS: u64 = TRIES[2]
+/// How much expected score a move must cost, in thousandths, and in step 1, which is less exact.
+priv const COST: i64 = 100
+priv const NEARLY: i64 = 80
+priv const USAGE: str = "usage: misjudged.blood ENGINE STOCKFISH LOST.txt [--workers N] [--games N]"
+
+/// What went wrong, in words.
+priv struct Bad { why: str }
+
+// Engines
+
+priv struct Engine {
+    child: std.sys.IoChild
+    path: str
+    unread: std.bytes.Bytes
+}
+
+priv fn start(path: str, setup: str) -> Engine needs { std.sys.Process } fails { Bad } {
+    let options = std.sys.SpawnOptions { stdin: .Pipe, stdout: .Capture, stderr: .Inherit, own_group: false, reset_sigpipe: false, detached: false }
+    let child = std.sys.spawn_io(std.sys.command(path), options) catch {
+        std.sys.IoError { .. } => fail Bad { why: "$path could not be started" }
+    }
+    let e = Engine { child: move child, path: path.clone(), unread: std.bytes.Bytes.new() }
+    let ready: Result<Vec<str>, Bad> = try ask(mut e, "uci\n${setup}isready\n", "readyok")
+    if ready is .Err(bad) {
+        let why = bad.why.clone()
+        stop(move e)
+        fail Bad { why }
+    }
+    e
+}
+
+priv fn stop(move e: Engine) needs { std.sys.Process } {
+    let Engine { child, .. } = move e
+    std.sys.IoChild.abort(move child)
+}
+
+/// Sends `text` and returns all lines up to and including the first that starts with `last`.
+priv fn ask(mut e: Engine, text: str, last: str) -> Vec<str> fails { Bad } {
+    e.unread.clear()
+    let answer: Result<Vec<str>, std.sys.IoError> = try exchange(mut e, text, last)
+    match answer {
+        .Ok(lines) => lines
+        .Err(_) => fail Bad { why: "${e.path} did not answer with '$last'" }
+    }
+}
+
+priv fn exchange(mut e: Engine, text: str, last: str) -> Vec<str> fails { std.sys.IoError } {
+    e.child.write_all(std.bytes.of_str(text))?
+    let lines: Vec<str> = []
+    loop {
+        if e.child.read_stdout_within(mut e.unread, PATIENCE_NS)? == 0 {
+            fail std.sys.io(std.sys.IoKind.UnexpectedEof, "engine")
+        }
+        // Only whole lines. Names of authors may not be UTF-8, and nobody needs them.
+        let whole = (try e.unread.to_str()).ok() ?? ""
+        if !whole.ends_with("\n") { continue }
+        for line in whole.lines() {
+            lines.push(line.trim().clone())
+            if line.starts_with(last) { return lines }
+        }
+        e.unread.clear()
+    }
+}
+
+/// A search from nothing, so that no earlier one matters.
+priv fn search(mut e: Engine, fen: str, go: str) -> Vec<str> fails { Bad } {
+    let _ = ask(mut e, "ucinewgame\nisready\n", "readyok")?
+    ask(mut e, "position fen $fen\ngo $go\n", "bestmove")?
+}
+
+priv fn word(text: str, at: u64) -> str {
+    let words = text.split(" ")
+    if at < words.len() { words[at].clone() } else { "" }
+}
+
+priv fn best_move(said: [str]) -> str { word(said[said.len - 1], 1) }
+
+/// The expected score in the last exact score, in thousandths. A search that its node limit stopped
+/// often ends with a bound, which counts only if there is nothing else.
+priv fn expected(said: [str]) -> i64 fails { Bad } {
+    let found: Option<i64> = .None
+    let exact = false
+    for line in said {
+        if !line.starts_with("info ") { continue }
+        let bound = line.contains(" lowerbound") || line.contains(" upperbound")
+        if bound && exact { continue }
+        let parts = line.split(" wdl ")
+        if parts.len() < 2 { continue }
+        let win = (try std.num.parse_i64(word(parts[1], 0))).ok()
+        let draw = (try std.num.parse_i64(word(parts[1], 1))).ok()
+        match (win, draw) {
+            (.Some(w), .Some(d)) => {
+                found = .Some(w + d / 2)
+                exact = !bound
+            }
+            _ => {}
+        }
+    }
+    match found {
+        .Some(x) => x
+        .None => fail Bad { why: "no win, draw and loss chances" }
+    }
+}
+
+// Games
+
+/// The positions of a game as FEN, the last one included.
+priv fn fens_of(mut e: Engine, moves: [str]) -> Vec<str> fails { Bad } {
+    let out: Vec<str> = []
+    let text = "position startpos"
+    for i in 0..moves.len + 1 {
+        if i > 0 { text.push("${if i == 1 { " moves" } else { "" }} ${moves[i - 1]}") }
+        let fen = ""
+        for line in ask(mut e, "$text\nd\n", "Key:")? {
+            if line.starts_with("Fen: ") { fen = line.split("Fen: ")[1].clone() }
+        }
+        if fen.is_empty() { fail Bad { why: "${e.path} did not show the position" } }
+        out.push(fen)
+    }
+    out
+}
+
+/// A move for EPD, with the whole starting square: `Ng1f3`, `e7e8Q`, `O-O`.
+priv fn spell(fen: str, m: str) -> str fails { Bad } {
+    if m.len() < 4 { fail Bad { why: "not a move: $m" } }
+    let file = (m.byte(0) - 'a').to_u64()
+    let row = word(fen, 0).split("/")[('8' - m.byte(1)).to_u64()].clone()
+    let at: u64 = 0
+    let piece: u8 = '.'
+    for i in 0..row.len() {
+        let c = row.byte(i)
+        if c >= '1' && c <= '8' { at += (c - '0').to_u64() } else {
+            if at == file { piece = c }
+            at += 1
+        }
+    }
+    if piece == '.' { fail Bad { why: "no piece to move for $m in $fen" } }
+    if piece == 'K' || piece == 'k' {
+        let castling = m[0..4].clone()
+        if castling == "e1g1" || castling == "e8g8" { return "O-O" }
+        if castling == "e1c1" || castling == "e8c8" { return "O-O-O" }
+    }
+    let out = ""
+    if piece != 'P' && piece != 'p' { out.push_byte(if piece >= 'a' { piece - 32 } else { piece }) }
+    out.push(m[0..4])
+    if m.len() == 5 { out.push_byte(m.byte(4) - 32) }
+    out
+}
+
+priv fn percent(thousandths: i64) -> str { "${thousandths / 10}.${thousandths % 10}%" }
+
+/// A number with commas, such as `5,000,000`.
+priv fn commas(n: u64) -> str {
+    let digits = "$n"
+    let out = ""
+    for i in 0..digits.len() {
+        if i > 0 && (digits.len() - i) % 3 == 0 { out.push(",") }
+        out.push_byte(digits.byte(i))
+    }
+    out
+}
+
+/// What the engine at `path` calls itself.
+priv fn name_of(path: str) -> str needs { std.sys.Process } fails { Bad } {
+    let e = start(path, "")?
+    defer stop(move e)
+    for line in ask(mut e, "uci\n", "uciok")? { if line.starts_with("id name ") { return line[8..line.len()].clone() } }
+    fail Bad { why: "$path gave no name" }
+}
+
+/// Steps 2 and 3 for one position. Returns its line of the suite, or nothing.
+priv fn judged(mut us: Engine, mut them: Engine, fen: str, played: str, id: str) -> str fails { Bad } {
+    let ours = best_move(search(mut us, fen, "nodes $OURS")?)
+    let before = expected(search(mut them, fen, "nodes $CHECK")?)?
+    let after = expected(search(mut them, fen, "nodes $CHECK searchmoves $ours")?)?
+    if before - after < COST { return "" }
+
+    let choices: Vec<str> = [ours.clone()]
+    if !choices.contains(played) { choices.push(played.clone()) }
+    for nodes in TRIES {
+        if nodes == OURS { continue }
+        let m = best_move(search(mut us, fen, "nodes $nodes")?)
+        if !choices.contains(m) { choices.push(m) }
+    }
+    let said = search(mut them, fen, "nodes $FINAL")?
+    let best = expected(said)?
+    let avoid = ""
+    let note = "best ${spell(fen, best_move(said))?} ${percent(best)}"
+    for i in 0..choices.len() {
+        let value = expected(search(mut them, fen, "nodes $FINAL searchmoves ${choices[i]}")?)?
+        if best - value >= COST {
+            avoid.push(" ${spell(fen, choices[i])?}")
+            note.push(", ${spell(fen, choices[i])?} ${percent(value)}")
+        } else if i == 0 { return "" }
+    }
+    "$fen am$avoid; id \"$id\"; c0 \"$note\";\n"
+}
+
+/// The lines for one lost game.
+priv fn look(o: Settings, moves: [str], number: u64) -> str
+needs { std.sys.Process, std.sys.Stdio } fails { Bad } {
+    let us = start(o.engine, "")?
+    defer stop(move us)
+    let them = start(o.stockfish, "setoption name Threads value 1\nsetoption name Hash value 128\nsetoption name UCI_ShowWDL value true\n")?
+    defer stop(move them)
+    let fens = fens_of(mut us, moves)?
+    let out = ""
+    let tried: u64 = 0
+    let kept: u64 = 0
+    // We lost, so we were to move at the end, mated or out of time.
+    let ply = moves.len % 2
+    while ply < moves.len {
+        let at = ply
+        ply += 2
+        if at < OPENING_PLIES { continue }
+        let before = expected(search(mut them, fens[at], "nodes $SCREEN")?)?
+        if before < NEARLY { continue }
+        // Mate or stalemate ends the game, and we lost, so there is always an answer to our move.
+        let after = 1000 - expected(search(mut them, fens[at + 1], "nodes $SCREEN")?)?
+        if before - after < NEARLY { continue }
+        tried += 1
+        let line = judged(mut us, mut them, fens[at], moves[at], "game$number-${word(fens[at], 1)}${word(fens[at], 5)}")?
+        if !line.is_empty() { kept += 1 }
+        out.push(line)
+    }
+    std.sys.Stdio.eprintln("game $number: kept $kept of $tried")
+    out
+}
+
+// Settings
+
+priv struct Settings {
+    engine: str
+    stockfish: str
+    lost: str
+    workers: u64 = 4
+    games: u64 = 1_000_000
+}
+
+priv fn settings(args: [str]) -> Option<Settings> {
+    if args.len < 3 || args.len % 2 == 0 { return .None }
+    let o = Settings { engine: args[0].clone(), stockfish: args[1].clone(), lost: args[2].clone() }
+    for i in 1..args.len / 2 {
+        let n = (try std.num.parse_u64(args[2 * i + 2])).ok() ?? 0
+        if n == 0 { return .None }
+        match args[2 * i + 1] {
+            "--workers" => { o.workers = n }
+            "--games" => { o.games = n }
+            _ => { return .None }
+        }
+    }
+    .Some(o)
+}
+
+priv fn run(o: Settings) -> str
+needs { std.sys.Process, std.sys.Stdio, std.sys.Fs, std.tasks.Tasks } fails { Bad, std.sys.IoError, std.Malformed } {
+    let games: Vec<Vec<str>> = []
+    for line in std.sys.Fs.read_text(o.lost)?.lines() {
+        let prefix = "position startpos moves "
+        if !line.starts_with(prefix) || games.len() == o.games { continue }
+        let moves: Vec<str> = []
+        for m in line[prefix.len()..line.len()].trim().split(" ") { moves.push(m.clone()) }
+        games.push(moves)
+    }
+    let found = std.tasks.all_n(games.len(), o.workers) { i => try look(o, games[i], i + 1) }?
+    let judge = name_of(o.stockfish)?
+    let out = "# Positions from our own lost games in which the engine still chooses a bad move after\n"
+    out.push("# ${commas(OURS)} nodes. Made by scripts/misjudged.blood from ${games.len()} games against $judge.\n")
+    out.push("# `am` are the moves the engine chose, in the game or with ${commas(TRIES[0])}, ${commas(TRIES[1])} or ${commas(TRIES[2])} nodes,\n")
+    out.push("# that cost at least ${percent(COST)} of expected score, by $judge at ${commas(FINAL)} nodes for the position\n")
+    out.push("# and for each of these moves. Any other move counts as solved, even if it is bad too. `c0` has\n")
+    out.push("# $judge's best move, and the expected score after each move. The id is the game, the side and the move.\n")
+    for text in found { out.push(text) }
+    out
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let .Some(o) = settings(std.os.args()) else {
+            std.sys.Stdio.eprintln(USAGE)
+            return 2
+        }
+        let text = run(o) catch {
+            Bad { why } => {
+                std.sys.Stdio.eprintln("misjudged: $why")
+                return 3
+            }
+            std.sys.IoError { .. } | std.Malformed { .. } => {
+                std.sys.Stdio.eprintln("misjudged: cannot read ${o.lost}")
+                return 3
+            }
+        }
+        if (try std.sys.Stdio.write_out(text)).is_err() { return 3 }
+        0
+    }
+}
