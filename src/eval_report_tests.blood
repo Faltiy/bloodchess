@@ -92,7 +92,7 @@ test "the same file gives the same report, and a damaged one none" {
     let all = collect(data)?
     assert all.positions.len() == 3 && all.trades.len() == 1
     assert all.positions[0].fen.ends_with(" w - - 0 1")
-    provide { std.sys.Stdio.Capture, std.sys.Clock.Test, std.sys.MemFs } {
+    provide { std.sys.Stdio.Capture, std.sys.Clock.Test, std.sys.MemFs, std.sys.Process.Test } {
         std.sys.Fs.write("a.vf", data.view_of().to_vec())?
         assert command(["a.vf", "--nodes", "2000"]) == 0
         let once = std.sys.Stdio.Capture.stdout_text()?
@@ -114,7 +114,7 @@ test "a net is judged in place of the classical evaluation, and a bad one gives 
     assert static_score(s, b) == limited(eval.evaluate(b))
     s.use_net(.Some(nnue.test_net()))
     assert static_score(s, b) == limited(s.net_score(b) ?? 0) && static_score(s, b) != limited(eval.evaluate(b))
-    provide { std.sys.Stdio.Capture, std.sys.Clock.Test, std.sys.MemFs } {
+    provide { std.sys.Stdio.Capture, std.sys.Clock.Test, std.sys.MemFs, std.sys.Process.Test } {
         std.sys.Fs.write("a.vf", data.view_of().to_vec())?
         let file = nnue.file_of(nnue.test_net())?.view_of().to_vec()
         std.sys.Fs.write("a.net", file.clone())?
@@ -133,5 +133,69 @@ test "a net is judged in place of the classical evaluation, and a bad one gives 
         assert command(["a.vf", "--net", "none.net"]) == 2 && command(["a.vf", "--net", "cut.net"]) == 2
         assert command(["a.vf", "--net"]) == 2
         assert std.sys.Stdio.Capture.stdout_text()? == both
+    }
+}
+
+test "a judge's last exact score counts, and a bound only without one" {
+    let wdl = "info depth 9 seldepth 20 multipv 1 score cp 31 wdl 91 880 29 nodes 10 pv e2e4 e7e5"
+    let v = Verdict { score: 31, depth: 9, points: .Some(531) }
+    assert read_verdict(wdl) == .Some(v)
+    let bound = "info depth 10 score cp 60 lowerbound wdl 200 790 10 nodes 12 pv d2d4"
+    let end = "bestmove e2e4 ponder e7e5"
+    assert last_verdict([wdl.clone(), bound.clone(), "info string score cp 5", end.clone()]) == .Some(v)
+    assert last_verdict([bound.clone(), end.clone()]) == .Some(Verdict { score: 60, depth: 10, points: .Some(595) })
+    assert last_verdict(["info depth 1 currmove e2e4 currmovenumber 1", end.clone()]).is_none() && last_verdict([end]).is_none()
+}
+
+test "a judge's scores are limited, and its chances are optional" {
+    assert read_verdict("info depth 3 score cp -4000 nodes 5") == .Some(Verdict { score: -1_000, depth: 3, points: .None })
+    assert read_verdict("info depth 3 score mate 2 wdl 1000 0 0") == .Some(Verdict { score: 1_000, depth: 3, points: .Some(1_000) })
+    assert read_verdict("info depth 3 score mate -2 wdl 0 0 1000") == .Some(Verdict { score: -1_000, depth: 3, points: .Some(0) })
+    for bad in ["info depth 3 score cp", "info depth 3 score", "info depth x score cp 5", "info depth 3 nodes 5"] {
+        assert read_verdict(bad).is_none()
+    }
+}
+
+test "the report with a judge compares with its scores and chances" {
+    let data = std.bytes.Bytes.new()
+    game(mut data, "4k2r/2p2ppp/3n4/8/5B2/8/5PPP/4K2R w - - 40 30", "f4d6 c7d6 e1e2 e8e7")?
+    assert parse(["a.vf", "--judge", "other"]) is .Some(p) && p.judge == .Some("other") && parse(["a.vf", "--judge"]).is_none()
+    let o = Settings { path: "a.vf", nodes: 1, positions: 10, trades: 10, net: .None, judge: .Some("other") }
+    let s = search.Searcher.new(1)
+    let all = collect(data)?
+    let picked = choose(all, o)
+    let fens = fens_of(picked)
+    assert fens.len() == 5 && fens[3] == picked.trades[0].after && fens[4] == picked.trades[0].before
+
+    // A judge that agrees with the evaluation in all but the first position.
+    let verdicts: Vec<Verdict> = []
+    for fen in fens {
+        let b = at(fen)?
+        let value = static_score(s, b)
+        verdicts.push(Verdict { score: value, depth: 7, points: .Some(static_points(value, b)) })
+    }
+    let agreed = report(s, all, picked, verdicts, o)?
+    assert agreed.contains("median depth 7") && agreed.contains("expected points")
+    assert agreed.split("All positions")[1].contains(" 0.0    0.0     0.0")
+    // 30 centipawns in one of three positions are 10 on average, and 60 thousandths are 2 percent.
+    verdicts[0].score += 30
+    verdicts[0].points = .Some((verdicts[0].points ?? 0) + 60)
+    let differs = report(s, all, picked, verdicts, o)?
+    assert differs.split("All positions")[1].contains(" 10.0 ") && differs.split("All positions")[2].contains(" 2.0 ")
+    verdicts[1].points = .None
+    assert report(s, all, picked, verdicts, o)?.contains("No expected points")
+    o.judge = .None
+    assert !report(s, all, picked, verdicts, o)?.contains("expected points")
+}
+
+test "even chances for a level score, and more for the side that is ahead" {
+    let b = board.Board.startpos()
+    assert static_points(0, b) == 500 && static_points(100, b) + static_points(-100, b) == 1_000
+    assert static_points(100, b) > 550
+}
+
+test "without a judge that starts there is no report" {
+    provide { std.sys.Host } {
+        assert (try ask_judge("./no-such-engine", ["8/8/8/8/8/8/8/K1k5 w - - 0 1"], 100)).is_err()
     }
 }

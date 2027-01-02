@@ -64,6 +64,7 @@ flowchart LR
 | **Measured Weaknesses, January 2027** | `BC-182` – `BC-185` | 4 | Winning simple endgames in fast games, tactics lost since BC-144, caution in endgames, puzzles sorted by theme |
 | **Full Review, January 2027** | `BC-186` – `BC-191` | 6 | Correction keys in Chess960, fuzzing Chess960, slow tests and Windows in CI, interrupting `perft`, refused FENs, endgame tables with 5 men |
 | **More Nodes per Second** | `BC-192` | 1 | Less avoidable work in the search, with the same node count |
+| **Judged by Stockfish, January 2027** | `BC-193` | 1 | The evaluation error report with another engine's scores |
 
 ---
 
@@ -2391,6 +2392,22 @@ Found by reading the engine at `3f69073` and running its tests, the fuzz test an
   - `bench.txt` does not change.
   - Each idea that stays has a CPU-cost range of `scripts/speed.py` wholly above 1, in a second run too, and a commit of its own.
   - `docs/writeup.md` has the measured gain of each idea that stays, and the ideas that failed.
+
+---
+
+## Judged by Stockfish, January 2027 (`BC-193`)
+
+### BC-193 — Let `eval-report` use Stockfish as the judge (`src/eval_report.blood`) (#386)
+- **Priority:** `P2` | **Labels:** `eval`, `testing` | **Depends on:** nothing. Follows BC-162 (#195)
+- **Scope:**
+  - `eval-report` compares the evaluation with our own deeper search, so both can be wrong together. In 36 lost games against Stockfish 18 they often were.
+  - Add `--judge PATH` to take the deep scores from a UCI engine instead. Keep the groups and the margins.
+  - Ask the judge for win, draw and loss chances too, so that the report does not depend on the scale of its centipawns.
+  - Only for measuring. Never train or tune on these scores (#101).
+- **Acceptance Criteria:**
+  - Without `--judge` the report does not change.
+  - Section 7.3 of `docs/writeup.md` has the same file judged both ways, and says which groups look fine to our own search but not to Stockfish.
+  - If one group is clearly worst, its issue (#55, #106, #107, #136 or #323) gets the number.
 
 ---
 
