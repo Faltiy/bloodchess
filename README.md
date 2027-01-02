@@ -73,7 +73,7 @@ With [Syzygy](https://syzygy-tables.info) files the engine plays endings with up
 setoption name SyzygyPath value C:\path\to\syzygy
 ```
 
-All `.rtbw` files are kept in memory. Files with 5 men are not tested yet, see section 4.30 of [`docs/writeup.md`](docs/writeup.md).
+All `.rtbw` files are kept in memory, about 410 MB for all with up to 5 men. How they were tested, and what they gain, is in section 4.30 of [`docs/writeup.md`](docs/writeup.md).
 
 ## Play in a Browser
 
