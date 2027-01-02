@@ -146,6 +146,8 @@ pub struct EvalParams {
     pub mg_mobility: [i32; 6] = [0, 4, 5, 3, 2, 0]
     pub eg_mobility: [i32; 6] = [0, 4, 5, 4, 2, 0]
     pub max_mobility: i32 = 100
+    // In 64ths: what the lead in pieces and pawns counts for in an endgame, by how many pawns the side with it has.
+    pub pawn_share: [i32; 9] = [36, 50, 60, 64, 64, 64, 64, 64, 64]
     // Danger to the enemy king, see `king_safety.blood`: quarters of units, which are then squared.
     pub near_king: [i32; 6] = [0, 9, 7, 10, 11, 0]
     pub weak_square: i32 = 3
