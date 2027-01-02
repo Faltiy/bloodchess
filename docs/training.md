@@ -223,7 +223,7 @@ Speed for one middlegame position at width 128, from `blood bench` on the dev PC
 
 **The bootstrap loop** (optional after the first net):
 
-1. The classical evaluation, which starts from the PeSTO tables (`THIRD_PARTY_NOTICES.md`), plays data set 1.
+1. The classical evaluation, which starts from the PeSTO tables (`THIRD_PARTY_NOTICES.md`), plays data set 1. That set is from `d782ae4`, before the weights were fitted (BC-063).
 2. Data set 1 trains net 1. It must pass "Accepting a net".
 3. Net 1 plays data set 2, with `--net`. The manifests name its SHA-256, so the chain can be followed back to step 1.
 4. Data set 2 trains net 2. It must beat net 1 in the same test. If it does not, keep net 1 and stop.
@@ -329,9 +329,21 @@ The exit code is 0 if the weights fit the held-back games better, 1 if not, and 
 
 With a tenth of the penalty the best validation error was 0.0925602, so the penalty stays. No match was played and no weight was changed.
 
+**The weights in the engine** (BC-063) are from 2027-01-02: 10,262 games at 5,000 nodes per move, played by `8a2f5e7` with seeds 631 to 634 in 15 minutes on 4 cores. The SHA-256 of the four files joined in that order is `51ab3664…a42d`. The fit took 5 s.
+
+| | Training | Validation |
+|---|---|---|
+| Games, positions | 8,200, 724,537 | 2,062, 179,226 |
+| Error with the old weights, `K` 2.4710 | 0.0839462 | 0.0820583 |
+| Best epoch, 35 | | 0.0815085, and 0.0815415 in whole centipawns |
+
+- No weight reached the end of its range. Knights and bishops gained most, 19 and 29 centipawns in the middlegame, and passed pawns now count more in the endgame on the first ranks and less on the last.
+- The weight for having the move, the prices in `VALUES` and what drives a bare king are not fitted.
+- The three matches are in section 7.1 of `docs/writeup.md`.
+
 ## Why not something else
 
-- **Hand-tuning the classical evaluation (Texel, #63):** useful only if the net fails. The [tuner](#tuning-the-classical-evaluation) is ready for that. The new terms in #55, #106, #107, #115 and #136 would mostly be replaced by net 1.
+- **More tuning of the classical evaluation (Texel, #63):** done once, for about 9 Elo, see [above](#tuning-the-classical-evaluation). More of it is useful only if the net fails. The new terms in #55, #106, #107, #115 and #136 would mostly be replaced by net 1.
 - **Stockfish's trainer (`nnue-pytorch`):** GPL-3.0, a 30 to 60 GB container, and built around far larger nets and datasets.
 - **AlphaZero-style learning with tree search:** needs far more games and GPU time than one PC has, and a different search.
 - **Public Stockfish or Lc0 data:** a faster start, but it breaks the own-data rule in #101.
