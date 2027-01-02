@@ -1,0 +1,197 @@
+// Copyright (C) 2026 Faltiy
+// SPDX-License-Identifier: GPL-3.0-only
+
+// Shows whether a net has learned chess or only its training games. bullet cannot measure the loss
+// on games it does not train on, so `split-data` holds some back and `net-loss` measures it there.
+// See "Held-back games" in docs/training.md.
+
+namespace held_back
+
+/// One game in this many is held back: 5%.
+priv const ONE_IN: u64 = 20
+/// Changes which games are held back.
+priv const SPLIT_SEED: u64 = 151
+/// The trainer's `SCALE`: a score of this much is one unit before the sigmoid.
+priv const SCALE: f64 = 400.0
+/// The trainer's default.
+priv const RESULT_WEIGHT: f64 = 0.75
+
+/// Whether a game is held back. It depends on the start position alone, so games from the same
+/// opening stay together, however many files they come from and in whatever order.
+pub fn is_held_back(start: board.Board) -> bool {
+    std.rand.splitmix_word(SPLIT_SEED, start.hash) % ONE_IN == 0
+}
+
+pub struct Halves {
+    pub train: std.bytes.Bytes
+    pub held: std.bytes.Bytes
+    /// Games in each.
+    pub counts: [u64; 2]
+}
+
+/// Copies every game, byte for byte, to one of the two sides.
+pub fn split(data: [u8]) -> Halves fails { viriformat.ReadError } {
+    let out = Halves { train: std.bytes.Bytes.with_capacity(data.len), held: std.bytes.Bytes.new(), counts: [0; 2] }
+    let at: u64 = 0
+    while true {
+        let from = at
+        let .Some(g) = viriformat.read_game(data, mut at)? else { break }
+        if is_held_back(g.start) {
+            out.held.push_bytes(data[from..at])
+            out.counts[1] += 1
+        } else {
+            out.train.push_bytes(data[from..at])
+            out.counts[0] += 1
+        }
+    }
+    out
+}
+
+/// Sums of squared errors of a judge over positions.
+@derive(Copy)
+pub struct Loss {
+    pub positions: u64
+    /// Against the mix that the net was trained on, then the game result alone, then the search
+    /// score alone.
+    sums: [f64; 3]
+}
+
+pub fn Loss.new() -> Loss { Loss { positions: 0, sums: [0.0; 3] } }
+
+pub fn Loss.mean(l: Loss, i: u64) -> f64 { l.sums[i] / std.num.max(l.positions, 1).to_f64() }
+
+priv fn sigmoid(centipawns: i32) -> f64 { 1.0 / (1.0 + std.f64.exp(-centipawns.to_f64() / SCALE)) }
+
+/// The loss of the classical evaluation, then of each net, on the positions that the trainer would
+/// keep. It is bullet's: the squared difference between the sigmoid of the score and the target.
+/// That is the same from either side of the board, so all of it is White's here.
+pub fn measure(data: [u8], nets: [nnue.Net], result_weight: f64) -> Vec<Loss> fails { viriformat.ReadError } {
+    let out: Vec<Loss> = Vec.filled(nets.len + 1, Loss.new())
+    let at: u64 = 0
+    while viriformat.read_game(data, mut at)? is .Some(g) {
+        let result: f64 = match g.outcome {
+            .BlackWins => 0.0
+            .Draw => 0.5
+            .WhiteWins => 1.0
+        }
+        let b = g.start.clone()
+        for s in g.steps {
+            let value = s.score.to_i32()
+            if dataset.skip_reason(b, s.played, value).is_none() {
+                let searched = sigmoid(value)
+                let targets = [result_weight * result + (1.0 - result_weight) * searched, result, searched]
+                for i in 0..out.len() {
+                    let own = if i == 0 { eval.evaluate(b) } else { nets[i - 1].evaluate(b) }
+                    let guess = sigmoid(if b.side == Color.White { own } else { -own })
+                    let l = out[i]
+                    l.positions += 1
+                    for t in 0..3 { l.sums[t] += (guess - targets[t]) * (guess - targets[t]) }
+                    out[i] = l
+                }
+            }
+            b.make_move(s.played)
+            b.compact_history()
+        }
+    }
+    out
+}
+
+priv fn read(path: str) -> Result<std.bytes.Bytes, str> needs { std.sys.Fs } {
+    let data = std.bytes.Bytes.new()
+    std.sys.Fs.read_into(path, mut data) catch { std.sys.IoError { .. } => { return .Err("cannot read $path") } }
+    .Ok(data)
+}
+
+priv fn save(path: str, data: std.bytes.Bytes) -> Result<u64, str> needs { std.sys.Fs } {
+    std.sys.Fs.write(path, data.view_of().to_vec()) catch { std.sys.IoError { .. } => { return .Err("cannot write $path") } }
+    .Ok(data.len())
+}
+
+/// Prints the text or the reason there is none, and returns the exit code.
+priv fn finish(done: Result<str, str>) -> u8 needs { std.sys.Stdio } {
+    match done {
+        .Ok(text) => if (try std.sys.Stdio.write_out(text)).is_err() { 2 } else { 0 }
+        .Err(why) => {
+            std.sys.Stdio.eprintln("bloodchess: $why")
+            2
+        }
+    }
+}
+
+priv fn split_file(path: str, train: str, held: str) -> Result<str, str> needs { std.sys.Fs } {
+    let data = match read(path) {
+        .Ok(d) => d
+        .Err(why) => { return .Err(why) }
+    }
+    let parts = match try split(data) {
+        .Ok(p) => p
+        .Err(_) => { return .Err("$path is damaged, see check-data") }
+    }
+    let text = ""
+    for (name, bytes, count) in [(train.clone(), parts.train, parts.counts[0]), (held.clone(), parts.held, parts.counts[1])] {
+        if save(name, bytes) is .Err(why) { return .Err(why) }
+        text.push("$name: $count games, SHA-256 ${std.enc.hex_str(std.crypto.sha256(bytes))}\n")
+    }
+    .Ok(text)
+}
+
+/// `split-data FILE TRAIN HELD`. Returns 0 if both files were written and 2 if not.
+pub fn split_command(args: [str]) -> u8 needs { std.sys.Stdio, std.sys.Fs } {
+    if args.len != 3 || args[0] == args[1] || args[0] == args[2] || args[1] == args[2] {
+        std.sys.Stdio.eprintln("usage: bloodchess split-data FILE TRAIN HELD")
+        std.sys.Stdio.eprintln("Copies one game in $ONE_IN of FILE to HELD and the others to TRAIN: three different files")
+        return 2
+    }
+    finish(split_file(args[0], args[1], args[2]))
+}
+
+priv fn loss_text(path: str, names: [str], result_weight: f64) -> Result<str, str> needs { std.sys.Fs } {
+    let nets: Vec<nnue.Net> = []
+    for name in names {
+        match nnue.load(name) {
+            .Ok(n) => nets.push(n)
+            .Err(why) => { return .Err("cannot use $name: $why") }
+        }
+    }
+    let data = match read(path) {
+        .Ok(d) => d
+        .Err(why) => { return .Err(why) }
+    }
+    let losses = match try measure(data, nets, result_weight) {
+        .Ok(l) => l
+        .Err(_) => { return .Err("$path is damaged, see check-data") }
+    }
+    if losses[0].positions == 0 { return .Err("$path has no positions that the trainer would keep") }
+    let out = "Positions: ${losses[0].positions}\nResult weight: ${std.text.fmt_f64_fixed(result_weight, 2)}\n\n"
+    out.push("  Training loss   Result only    Score only\n")
+    for i in 0..losses.len() {
+        for t in 0..3 { std.text.push_pad_start(mut out, std.text.fmt_f64_fixed(losses[i].mean(t), 6), if t == 0 { 15 } else { 14 }, std.text.Char(32)) }
+        out.push("  ${if i == 0 { "classical evaluation" } else { names[i - 1] }}\n")
+    }
+    .Ok(out)
+}
+
+/// `net-loss FILE NET... [--result-weight X]`. Returns 0 if the table was printed and 2 if not.
+pub fn loss_command(args: [str]) -> u8 needs { std.sys.Stdio, std.sys.Fs } {
+    let words: Vec<str> = []
+    let weight: Option<f64> = .Some(RESULT_WEIGHT)
+    let i: u64 = 0
+    while i < args.len {
+        if args[i] == "--result-weight" {
+            weight = if i + 1 < args.len { try std.num.parse_f64(args[i + 1]) } else { .None }
+            i += 1
+        } else if args[i].starts_with("--") {
+            weight = .None
+        } else {
+            words.push(args[i].clone())
+        }
+        i += 1
+    }
+    let x = weight ?? -1.0
+    if words.len() < 2 || !(x >= 0.0 && x <= 1.0) {
+        std.sys.Stdio.eprintln("usage: bloodchess net-loss FILE NET... [--result-weight X]")
+        std.sys.Stdio.eprintln("FILE is from split-data, the nets are from pack-net, and X is what they were trained with, from 0 to 1 ($RESULT_WEIGHT if not given)")
+        return 2
+    }
+    finish(loss_text(words[0], words.view_of()[1..words.len()], x))
+}

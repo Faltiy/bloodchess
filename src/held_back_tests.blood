@@ -1,0 +1,109 @@
+// Copyright (C) 2026 Faltiy
+// SPDX-License-Identifier: GPL-3.0-only
+
+namespace held_back
+
+/// Appends a game of two king moves, each with a score of `value` for White.
+priv fn add(mut out: std.bytes.Bytes, fen: str, value: i32, won: viriformat.Outcome) fails { board.FenError, movegen.MoveError } {
+    let b = board.Board.from_fen(fen)?
+    let r = viriformat.Recorder.new(b)
+    for text in ["e1f1", "e8f8"] {
+        let m = movegen.parse_uci(b, text)?
+        r.add(Color.White, m, value)
+        b.make_move(m)
+    }
+    viriformat.Recorder.finish(move r, won, mut out)
+}
+
+/// 240 games from different positions.
+priv fn games() -> std.bytes.Bytes fails { board.FenError, movegen.MoveError } {
+    let out = std.bytes.Bytes.new()
+    for i in 0..256 {
+        // A white and a black pawn on any two of 16 squares.
+        let rows: Vec<str> = []
+        for r in 0..4 {
+            let row = ""
+            let gap: u64 = 0
+            for file in 0..4 {
+                let here = r * 4 + file
+                let pawn = if here == i % 16 { "P" } else if here == (i / 16 + i % 16 + 1) % 16 { "p" } else { "" }
+                gap += 1
+                if pawn.is_empty() { continue }
+                if gap > 1 { row.push("${gap - 1}") }
+                row.push(pawn)
+                gap = 0
+            }
+            rows.push("$row${gap + 4}")
+        }
+        if i / 16 == 15 { continue } // Both pawns on one square.
+        add(mut out, "4k3/8/${rows[0]}/${rows[1]}/${rows[2]}/${rows[3]}/8/4K3 w - - 0 20", 0, .Draw)?
+    }
+    out
+}
+
+test "every game goes to one side, unchanged, and follows its opening" {
+    let data = games()?
+    let parts = split(data)?
+    assert parts.counts[0] + parts.counts[1] == 240
+    // 5% is 12.
+    assert parts.counts[1] >= 2 && parts.counts[1] <= 28
+    assert parts.train.len() + parts.held.len() == data.len()
+    assert split(parts.train)?.counts == [parts.counts[0], 0]
+    assert split(parts.held)?.counts == [0, parts.counts[1]]
+    let twice = data.clone()
+    twice.push_bytes(data)
+    assert split(twice)?.counts == [2 * parts.counts[0], 2 * parts.counts[1]]
+}
+
+test "a cut-off file is not split" {
+    let data = games()?
+    assert (try split(data.view_of()[0..data.len() - 3])).is_err()
+}
+
+/// A net that gives every position the same score for the side to move.
+priv fn flat_net(centipawns: i32) -> nnue.Net {
+    let weights: Vec<i16> = Vec.filled(771 * 16 + 1, 0i16)
+    // The score is bias * 400 / (255 * 64), and this rounds up.
+    weights[771 * 16] = ((centipawns * 255 * 64 + 399) / 400).to_i16()
+    nnue.Net { width: 16, weights }
+}
+
+test "the loss is the squared distance from the mixed target" {
+    let data = std.bytes.Bytes.new()
+    add(mut data, "4k3/3p4/8/8/8/8/3P4/4K3 w - - 0 20", 400, .WhiteWins)?
+    let net = flat_net(200)
+    assert net.evaluate(board.Board.startpos()) == 200
+    let all = measure(data, [net], 0.25)?
+    assert all.len() == 2 && all[1].positions == 2
+    // sigmoid(1) is 0.731059 and sigmoid(0.5) is 0.622459. With Black to move the net's 200 is
+    // for Black, so White expects 0.377541.
+    let want: [f64; 3] = [0.25 + 0.75 * 0.731_058_6, 1.0, 0.731_058_6]
+    for t in 0..3 {
+        let (a, b) = (0.622_459_3 - want[t], 0.377_540_7 - want[t])
+        assert (all[1].mean(t) - (a * a + b * b) / 2.0).abs() < 0.000_001
+    }
+}
+
+test "positions that the trainer skips do not count" {
+    let data = std.bytes.Bytes.new()
+    add(mut data, "4k3/3p4/8/8/8/8/3P4/4K3 w - - 0 2", 0, .Draw)?
+    assert measure(data, [], 0.5)?[0].positions == 0
+}
+
+test "the commands split a file and measure nets on it" {
+    provide { std.sys.Stdio.Capture, std.sys.MemFs } {
+        std.sys.Fs.write("all.vf", games()?.view_of().to_vec())?
+        std.sys.Fs.write("flat.net", nnue.file_of(flat_net(0))?.view_of().to_vec())?
+        assert split_command(["all.vf", "train.vf", "held.vf"]) == 0
+        assert loss_command(["held.vf", "flat.net", "--result-weight", "0.5"]) == 0
+        let text = std.sys.Stdio.Capture.stdout_text()?
+        // Draws scored 0 by a net that always says 0.
+        assert text.contains("0.000000      0.000000      0.000000  flat.net")
+        assert split_command(["all.vf", "all.vf", "held.vf"]) == 2
+        assert split_command(["none.vf", "train.vf", "held.vf"]) == 2
+        assert loss_command(["held.vf"]) == 2
+        assert loss_command(["held.vf", "flat.net", "--result-weight", "1.5"]) == 2
+        assert loss_command(["held.vf", "flat.net", "--result-weight"]) == 2
+        assert loss_command(["held.vf", "none.net"]) == 2
+    }
+}

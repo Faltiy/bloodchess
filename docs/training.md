@@ -89,7 +89,20 @@ cargo install --locked --git https://github.com/jw1912/bullet --rev 43e36092f8d6
 .\tools\bin\bullet-utils.exe viribinpack count D:\data\set1\seed-1.vf
 ```
 
-**bullet cannot measure the loss on held-back games.** At this commit its `test_set` setting only prints a warning. Until that is solved (#168), the loss it shows is on the training data and cannot reveal overfitting.
+### Held-back games
+
+bullet cannot measure the loss on games it does not train on: at this commit its `test_set` setting only prints a warning. The loss it shows is on the training data and cannot reveal overfitting. So our own engine does it:
+
+```powershell
+.\bloodchess.exe split-data seed-1.vf seed-1-train.vf seed-1-held.vf
+.\bloodchess.exe net-loss held.vf net1-10.net net1-20.net --result-weight 0.75
+```
+
+- **`split-data`** copies 5% of the games to the second file and the rest to the first, byte for byte. The start position decides, so games from the same opening stay together, in any file and any order. Train only on the first. Files of games can be joined with `copy /b`.
+- **`net-loss`** has one row for the classical evaluation and one for each net from `pack-net`. Give the result weight that the net was trained with. The first column is bullet's loss, on the positions that the trainer keeps. The others compare with the game result alone and the search score alone, and only these can be compared between nets with different result weights.
+- **When to stop:** compare the checkpoints of one training. If the loss on the held-back games rises while bullet's own falls, the net is learning its games by heart: take the earlier checkpoint.
+
+A lower loss still does not mean stronger play. Only games decide, see [Accepting a net](#accepting-a-net).
 
 **Smoke test** on 2026-12-31, RTX 3060, other programs running: 900 games at 1,000 nodes per move, 113,625 positions of which 70,036 are kept. bullet counted the same games and positions as `check-data`.
 
@@ -134,7 +147,7 @@ The engine answers with an `info string`. If the file is missing, cut off, damag
 
 Files with weights larger than training can produce are refused too: 505 in the first layer, 127 in the second and 32,314 for the last bias. With these limits no sum can overflow, at any width up to 1,024.
 
-**A loaded net plays.** The search judges every position with it instead of the classical evaluation, except a bare king against enough to mate it (section 7.7 of `docs/writeup.md`), and `eval` also shows its score, as `Net: ` and centipawns for the side to move. Loading or removing a net clears the hash table, because the two kinds of score do not mix. `bench` still uses the classical evaluation, and so does `datagen` without `--net` (see [Playing with a net](#playing-with-a-net)).
+**A loaded net plays.** The search judges every position with it instead of the classical evaluation, except a bare king against enough to mate it (section 7.7 of `docs/writeup.md`), and `eval` also shows its score, as `Net: ` and centipawns for the side to move. `Raw net: ` is the same without our own rules for bare kings and blocked positions, and is what `net_check.py` compares. Loading or removing a net clears the hash table, because the two kinds of score do not mix. `bench` still uses the classical evaluation, and so does `datagen` without `--net` (see [Playing with a net](#playing-with-a-net)).
 
 ## Keeping one scale
 
