@@ -1061,7 +1061,7 @@ needs { std.sys.Clock, Control } {
         } else {
             if ply >= s.leaf + s.tune().free_captures.to_u64() && m.to() != s.last_move(ply).to() { continue }
             // Even winning the piece for nothing would not be enough (delta pruning).
-            if may_guess && ply >= s.leaf + s.tune().delta_start.to_u64() && !m.is_promotion() {
+            if may_guess && !m.is_promotion() {
                 let taken = if m.is_en_passant() { PieceType.Pawn } else { b.piece_at(m.to()).kind() }
                 let most = static_eval + eval.VALUES[taken.index()] + s.tune().delta_margin
                 if most <= low {
