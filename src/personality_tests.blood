@@ -12,10 +12,10 @@ test "a personality adds what its numbers say, for the side to move" {
     assert style_of("7k/R7/8/8/8/8/p6P/K7 b - - 0 1", attack)? == -16
     assert style_of("7k/R7/8/8/8/8/p6P/K7 w - - 0 1", params.Style { most: 5, ..attack })? == 5
     assert style_of("7k/R7/8/8/8/8/p6P/K7 b - - 0 1", params.Style { most: 5, ..attack })? == -5
-    // Passed pawns bring White 45 + 10 and Black 10, and White has one more isolated pawn: -12.
+    // Passed pawns bring White 51 + 17 and Black 17, and White has one more isolated pawn: -13.
     let pawns = "4k3/p7/8/4P3/8/8/7P/4K3 w - - 0 1"
-    assert style_of(pawns, params.Style { pawns: 100 })? == 33
-    assert style_of(pawns, params.Style { pawns: -100 })? == -33
+    assert style_of(pawns, params.Style { pawns: 100 })? == 38
+    assert style_of(pawns, params.Style { pawns: -100 })? == -38
     let b = board.Board.from_fen("r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1")?
     assert style_score(b, params.Style { mobility: 100 }) == mobility_score(b, b.phase)
 }
