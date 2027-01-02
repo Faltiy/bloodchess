@@ -14,8 +14,6 @@
 
 namespace tactics
 
-/// Long enough for any answer on a busy machine.
-priv const PATIENCE_NS: u64 = 120_000_000_000
 priv const USAGE: str = "usage: bloodchess tactics ENGINE FILE.epd [--nodes N | --depth N | --movetime MS] [--hash MB] [--option NAME=VALUE].."
 
 priv struct Settings {
@@ -64,54 +62,18 @@ priv fn solves(r: epd.Record, answer: str) -> bool {
     r.best.is_empty() && !r.avoid.is_empty() && answer != "0000"
 }
 
-/// The engine ended, hung or wrote something that is not text.
-@derive(Show)
-priv struct Broken { why: str }
-
-/// A running engine and the output not looked at yet.
-priv struct Engine {
-    child: std.sys.IoChild
-    unread: std.bytes.Bytes
-}
-
-priv fn start(path: str) -> Engine needs { std.sys.Process } fails { std.sys.IoError } {
-    let options = std.sys.SpawnOptions { stdin: .Pipe, stdout: .Capture, stderr: .Inherit, own_group: false, reset_sigpipe: false, detached: false }
-    Engine { child: std.sys.spawn_io(std.sys.command(path), options)?, unread: std.bytes.Bytes.new() }
-}
-
-/// Sends `text` and returns the first line that starts with `last`, after which the engine is silent.
-priv fn ask(mut e: Engine, text: str, last: str) -> str fails { Broken } {
-    exchange(mut e, text, last) catch {
-        std.sys.IoError { .. } => { fail Broken { why: "no answer with '$last'" } }
-        std.Malformed { .. } => { fail Broken { why: "its output is not valid text" } }
-    }
-}
-
-priv fn exchange(mut e: Engine, text: str, last: str) -> str fails { std.sys.IoError, std.Malformed } {
-    e.child.write_all(std.bytes.of_str(text))?
-    e.unread.clear()
-    loop {
-        if e.child.read_stdout_within(mut e.unread, PATIENCE_NS)? == 0 {
-            fail std.sys.io(std.sys.IoKind.UnexpectedEof, "engine")
-        }
-        let got = e.unread.to_str()?
-        if !got.ends_with("\n") { continue }
-        for line in got.lines() { if line.starts_with(last) { return line.trim().clone() } }
-    }
-}
-
 /// The engine's move in each position. Each is a new game, so the order does not matter.
-priv fn answers(mut e: Engine, o: Settings, records: [epd.Record]) -> Vec<str> fails { Broken } {
-    let _ = ask(mut e, "uci\n", "uciok")?
-    if o.hash is .Some(mb) { let _ = ask(mut e, "setoption name Hash value $mb\nisready\n", "readyok")? }
+priv fn answers(mut e: uci_engine.Engine, o: Settings, records: [epd.Record]) -> Vec<str> fails { uci_engine.Broken } {
+    let _ = uci_engine.ask(mut e, "uci\n", "uciok")?
+    if o.hash is .Some(mb) { let _ = uci_engine.ask(mut e, "setoption name Hash value $mb\nisready\n", "readyok")? }
     for pair in o.options {
-        let _ = ask(mut e, "setoption name ${std.text.join(std.text.splitn(pair, "=", 2), " value ")}\nisready\n", "readyok")?
+        let _ = uci_engine.ask(mut e, "setoption name ${std.text.join(std.text.splitn(pair, "=", 2), " value ")}\nisready\n", "readyok")?
     }
     let out: Vec<str> = []
     for r in records {
-        let _ = ask(mut e, "ucinewgame\nisready\n", "readyok")?
-        let line = ask(mut e, "position fen ${r.board.to_fen()}\ngo ${o.limit}\n", "bestmove ")?
-        out.push(line.split(" ")[1].clone())
+        let _ = uci_engine.ask(mut e, "ucinewgame\nisready\n", "readyok")?
+        let lines = uci_engine.ask(mut e, "position fen ${r.board.to_fen()}\ngo ${o.limit}\n", "bestmove ")?
+        out.push(lines[lines.len() - 1].split(" ")[1].clone())
     }
     out
 }
@@ -165,7 +127,7 @@ priv fn by_theme(records: [epd.Record], given: [str]) -> str {
 }
 
 priv fn run(o: Settings) -> u8
-needs { std.sys.Process, std.sys.Stdio, std.sys.Fs } fails { std.sys.IoError, std.Malformed, epd.LineError, Broken } {
+needs { std.sys.Process, std.sys.Stdio, std.sys.Fs } fails { std.sys.IoError, std.Malformed, epd.LineError, uci_engine.Broken } {
     let records = epd.parse_all(std.sys.Fs.read_text(o.suite)?)?
     for i in 0..records.len() {
         if records[i].best.is_empty() && records[i].avoid.is_empty() {
@@ -177,11 +139,9 @@ needs { std.sys.Process, std.sys.Stdio, std.sys.Fs } fails { std.sys.IoError, st
         std.sys.Stdio.eprintln("tactics: ${o.suite} has no positions")
         return 1
     }
-    let e = start(o.engine)?
-    let given: Result<Vec<str>, Broken> = try answers(mut e, o, records)
-    // Also after a failure, so that no engine is left running.
-    let Engine { child, .. } = move e
-    std.sys.IoChild.abort(move child)
+    let e = uci_engine.start(o.engine)?
+    let given: Result<Vec<str>, uci_engine.Broken> = try answers(mut e, o, records)
+    uci_engine.stop(move e)
     std.sys.Stdio.write_out(std.bytes.of_str(report(o, records, given?)))?
     0
 }
@@ -202,7 +162,7 @@ needs { std.sys.Stdio, std.sys.Process, std.sys.Fs } {
             std.sys.Stdio.eprintln("tactics: ${o.suite} is not valid text")
             1
         }
-        Broken { why } => {
+        uci_engine.Broken { why } => {
             std.sys.Stdio.eprintln("tactics: ${o.engine}: $why")
             1
         }

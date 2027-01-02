@@ -1,0 +1,58 @@
+// Copyright (C) 2026 Faltiy
+// SPDX-License-Identifier: GPL-3.0-only
+
+// Talks to another UCI engine that runs as a child process, for the commands that measure.
+
+namespace uci_engine
+
+/// Long enough for any answer on a busy machine.
+priv const PATIENCE_NS: u64 = 120_000_000_000
+
+/// The engine ended, hung or wrote something that is not text.
+@derive(Show)
+pub struct Broken { pub why: str }
+
+/// A running engine and the output not looked at yet. End it with `stop`, also after a failure, so
+/// that no engine is left running.
+pub struct Engine {
+    priv child: std.sys.IoChild
+    priv unread: std.bytes.Bytes
+}
+
+pub fn start(path: str) -> Engine needs { std.sys.Process } fails { std.sys.IoError } {
+    let options = std.sys.SpawnOptions { stdin: .Pipe, stdout: .Capture, stderr: .Inherit, own_group: false, reset_sigpipe: false, detached: false }
+    Engine { child: std.sys.spawn_io(std.sys.command(path), options)?, unread: std.bytes.Bytes.new() }
+}
+
+pub fn stop(move e: Engine) needs { std.sys.Process } {
+    let Engine { child, .. } = move e
+    std.sys.IoChild.abort(move child)
+}
+
+/// Sends `text` and returns the lines up to the first that starts with `last`, which is the last one
+/// returned. The engine must be silent after it.
+pub fn ask(mut e: Engine, text: str, last: str) -> Vec<str> fails { Broken } {
+    exchange(mut e, text, last) catch {
+        std.sys.IoError { .. } => { fail Broken { why: "no answer with '$last'" } }
+        std.Malformed { .. } => { fail Broken { why: "its output is not valid text" } }
+    }
+}
+
+priv fn exchange(mut e: Engine, text: str, last: str) -> Vec<str> fails { std.sys.IoError, std.Malformed } {
+    e.child.write_all(std.bytes.of_str(text))?
+    let lines: Vec<str> = []
+    e.unread.clear()
+    loop {
+        if e.child.read_stdout_within(mut e.unread, PATIENCE_NS)? == 0 {
+            fail std.sys.io(std.sys.IoKind.UnexpectedEof, "engine")
+        }
+        // Only whole lines. Anything else may end in the middle of a letter.
+        let bytes = e.unread.view_of()
+        if bytes[bytes.len() - 1] != 10 { continue }
+        for line in e.unread.to_str()?.lines() {
+            lines.push(line.trim().clone())
+            if line.starts_with(last) { return lines }
+        }
+        e.unread.clear()
+    }
+}
