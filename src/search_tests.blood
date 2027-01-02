@@ -537,7 +537,7 @@ test "a score outside the window is reported as a bound, and then exactly" {
     for (fen, kind) in [
         ("1r3rk1/p1qpn2p/2pb1p1P/n5p1/P2NPPQ1/2PB2PR/2P5/R1B1K3 b Q - 1 19", "upper"),
         ("4rrk1/ppp1qppp/8/1N1p1p2/1nPPn3/3QPN2/PP3PPP/3R1RK1 w - - 1 14", "upper"),
-        ("rnb1kbnr/1p3ppp/8/q2p4/pp6/3P4/P1PNPPPP/R2QKBNR b KQkq - 1 10", "lower"),
+        ("r1bq1bnr/2ppk1pp/ppn2p2/4p3/1P3PP1/P7/2PPP1BP/RNBQK1NR w KQ - 0 7", "lower"),
         ("7r/1p2k3/1bp1p2p/p2pP1p1/P2P4/1P1Q2P1/5B1P/6K1 w - - 1 28", "lower"),
     ] {
         provide { std.sys.Clock.Fixed, Kinds } {

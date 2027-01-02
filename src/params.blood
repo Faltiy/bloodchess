@@ -158,8 +158,8 @@ pub struct EvalParams {
     pub mg_isolated: i32 = 9
     pub eg_isolated: i32 = 13
     // Indexed by how many ranks the pawn is from its own back rank.
-    pub mg_connected: [i32; 8] = [0, 0, 0, 0, 0, 0, 0, 0]
-    pub eg_connected: [i32; 8] = [0, 0, 0, 0, 0, 0, 0, 0]
+    pub mg_connected: [i32; 8] = [0, 5, 6, 3, 3, 0, 0, 0]
+    pub eg_connected: [i32; 8] = [0, 5, 5, 6, 2, 0, 0, 0]
     pub mg_open: i32 = 25
     pub eg_open: i32 = 8
     pub mg_half_open: i32 = 12
