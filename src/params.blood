@@ -161,16 +161,6 @@ pub struct EvalParams {
     pub eg_open: i32 = 8
     pub mg_half_open: i32 = 12
     pub eg_half_open: i32 = 11
-    pub mg_outpost: i32 = 20
-    pub eg_outpost: i32 = 12
-    // For each own pawn on the squares of a bishop's color, above or below the usual number.
-    pub usual_bishop_pawns: i32 = 4
-    pub mg_bad_bishop: i32 = 2
-    pub eg_bad_bishop: i32 = 7
-    pub mg_trapped_bishop: i32 = 60
-    pub eg_trapped_bishop: i32 = 60
-    pub mg_trapped_rook: i32 = 25
-    pub eg_trapped_rook: i32 = 7
     // Against a bare king: for each step it is from the center, or nearer to a corner where bishop
     // and knight can mate, and for each step the kings are closer.
     pub mate_edge: i32 = 30
