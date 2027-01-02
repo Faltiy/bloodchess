@@ -65,6 +65,7 @@ flowchart LR
 | **Full Review, January 2027** | `BC-186` – `BC-191` | 6 | Correction keys in Chess960, fuzzing Chess960, slow tests and Windows in CI, interrupting `perft`, refused FENs, endgame tables with 5 men |
 | **More Nodes per Second** | `BC-192` | 1 | Less avoidable work in the search, with the same node count |
 | **Judged by Stockfish, January 2027** | `BC-193` | 1 | The evaluation error report with another engine's scores |
+| **Gauntlet Against Stockfish, January 2027** | `BC-195` – `BC-197` | 3 | Misjudged positions from normal openings, rating games from normal openings, winning won positions |
 
 ---
 
@@ -2408,6 +2409,36 @@ Found by reading the engine at `3f69073` and running its tests, the fuzz test an
   - Without `--judge` the report does not change.
   - Section 7.3 of `docs/writeup.md` has the same file judged both ways, and says which groups look fine to our own search but not to Stockfish.
   - If one group is clearly worst, its issue (#55, #106, #107, #136 or #323) gets the number.
+
+---
+
+## Gauntlet Against Stockfish, January 2027 (`BC-195` – `BC-197`)
+
+From 460 games against nine levels of Stockfish 17.1 (section 7.2 of `docs/writeup.md`). Most losses began in the middlegame, and many won positions were not won. The cure for the first is net 1 (BC-151, #168); these three make both visible. None changes the engine.
+
+### BC-195 — Add misjudged positions from normal openings (`suites/misjudged-openings.epd`)
+- **Priority:** `P2` | **Labels:** `eval`, `testing` | **Depends on:** nothing. Follows BC-194 (#387)
+- **Scope:**
+  - Half of `suites/misjudged.epd` is from move 12 or before, after 8 random plies that nobody would choose.
+  - Collect positions from games with normal openings, by the same rules. Only for testing (#101).
+- **Acceptance Criteria:**
+  - A test reads the file, and section 7.4 of `docs/writeup.md` has a baseline to compare net 1 with.
+
+### BC-196 — Play the rating games from normal openings (`scripts/rating.blood` + `suites/openings.txt`)
+- **Priority:** `P2` | **Labels:** `testing` | **Depends on:** nothing. Follows BC-165 (#211)
+- **Scope:**
+  - Add `--openings FILE`. Every opponent gets the same lines, with both colors. Print the score in percent for each level.
+  - Without the option the games stay the same.
+- **Acceptance Criteria:**
+  - A move that is not legal stops the script before the first game, with exit code 3.
+
+### BC-197 — Measure how many won positions we win (`scripts/rating.blood` + `suites/conversion.epd`)
+- **Priority:** `P2` | **Labels:** `testing`, `eval` | **Depends on:** nothing. Related: BC-184 (#323)
+- **Scope:**
+  - At the 2800 level we won 27 of the 46 games in which we once had a won position, and at 3000 11 of 24. Matches between our own builds hardly show this.
+  - Add `--convert FILE`: play each won position once against Stockfish with equal nodes, and count.
+- **Acceptance Criteria:**
+  - Section 7.7 of `docs/writeup.md` has a baseline, and a check that the positions can be won with so many nodes.
 
 ---
 

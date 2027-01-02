@@ -127,6 +127,7 @@ jobs:
           grep '^Solved [1-9][0-9]* of 1325 ' themes.txt
           test "$(grep -c '^theme ' themes.txt)" = 27
           ./bloodchess tactics ./bloodchess suites/misjudged.epd --nodes 1000 | tail -n 1 | grep '^Solved [1-9]'
+          ./bloodchess tactics ./bloodchess suites/misjudged-openings.epd --nodes 1000 | tail -n 1 | grep '^Solved [0-9]'
       - name: Evaluation report with a judge
         run: |
           # The engine judges itself, so this needs no other engine.
@@ -144,6 +145,16 @@ jobs:
             --levels 0 --games 4 --tc 0.5+0.01 --nodes 500 --handicap-games 8 --workers 2 --lost lost.txt | tee rating.txt
           grep '^Handicap: ' rating.txt
           grep '^Games ended by: ' rating.txt
+          # Openings and a few won positions, from files.
+          blood run --release scripts/rating.blood -- ./bloodchess --rated 2000:./bloodchess \
+            --games 4 --tc 0.5+0.01 --workers 2 --openings suites/openings.txt | grep '^Games ended by: '
+          head -n 8 suites/conversion.epd > won.epd
+          blood run --release scripts/rating.blood -- ./bloodchess --stockfish ./bloodchess --nodes 500 --workers 2 \
+            --convert won.epd | grep '^Converted '
+          code=0
+          echo 'e2e5' > wrong.txt
+          blood run --release scripts/rating.blood -- ./bloodchess --rated 2000:./bloodchess --openings wrong.txt || code=$?
+          test $code = 3  # not a legal move
       - name: Stop and continue a match
         run: |
           match() { code=0; python3 scripts/match.py ./bloodchess ./bloodchess --nodes 200 "$@" || code=$?; }
