@@ -736,11 +736,10 @@ needs { std.sys.Clock, Control } {
             break
         }
         // Near the leaves, quiet moves are not worth a look if the position is far too bad for
-        // them to help, if many better-looking moves have failed, or if this one has failed so often
-        // before. Those after it have done no better. Checks stay: without them
+        // them to help, or if many better-looking moves have failed. Checks stay: without them
         // even a mate in two can be missed. The first move is always searched, so skipping
         // cannot make a position look like mate.
-        if may_skip && best > -score.PROVEN_BOUND && m.is_quiet() && (hope <= alpha || i >= many(s.params, depth) || s.scores[ply].at(i) < -s.tune().history_margin * depth.to_i32()) {
+        if may_skip && best > -score.PROVEN_BOUND && m.is_quiet() && (hope <= alpha || i >= many(s.params, depth)) {
             if hope <= alpha && hope > best { best = hope }
             may_skip = false
             is_futile = hope <= alpha
