@@ -110,7 +110,8 @@ Commit `7dac46b` of `main`. The project is still changing, and this is not a rel
 | `src/eval.blood` | Material, piece-square bonuses, mobility, passed and isolated pawns, rook files and king distance to passed pawns, tapered from middlegame to endgame, and the drive against a bare king | Pure `Copy` arithmetic |
 | `src/king_safety.blood` | What each side attacks, for mobility and for the danger to the kings (section 4.5) | Both are counted in one pass over the pieces |
 | `src/blocked.blood` | Whether a position is blocked for good, so that extra pieces do not help (section 4.31) | Tested against a solver that tries every move |
-| `src/endings.blood` | Whether the weaker side holds a known ending although it is a rook, a queen or two knights down (section 4.34) | Tested with known studies; compared with exact results |
+| `src/kpk.blood` | Exact results of king and pawn against king, worked out at compile time (section 4.34) | Equal to a second solution by playing every legal move, for every position and both colors |
+| `src/endings.blood` | Whether the weaker side holds a known ending although it is a rook, a queen, two knights or the last pawn down (section 4.34) | Tested with known studies; compared with exact results |
 | `src/evals.blood` | A small table of evaluations of recent positions, classical or by a net | Tested to match `evaluate`, and a net search without it, exactly |
 | `src/personality.blood` | What a `Personality` adds to the evaluation (section 4.32) | The normal engine skips it, so its weights stay constants |
 | `src/eval_trace.blood` | The `eval` command: every evaluation term as a table, for both sides | Never called by the search; tested to match `evaluate` exactly |
@@ -240,6 +241,7 @@ Add terms in this order, each measured before the next: tapered piece-square tab
 | Danger to the enemy king, 0 to 150 centipawns in the middlegame, from the square of what is counted: pieces that attack squares near the king, squares beside it that only the king guards, and safe checks, less the pawns right in front. Only with a queen | Several attackers together win games, one alone does not. Closest terms: mobility, which counts squares wherever they are, and the king's piece-square bonuses, which do not know what attacks it. `evaluate_within` allows for it only while there is a queen, and less as pieces go. How it was fitted is in `docs/training.md`. | +18 ± 13, see section 7.1 |
 | Blocked positions: 1/16 of the whole score, without mobility and king danger | Extra pieces are worth nothing if no pawn can ever move and nobody can get at one. Closest term: mobility, which counts a piece's squares but not whether they lead anywhere. Not for strength, but to know such draws: see section 4.31. | Nothing lost, because it never mattered in 1,000 games, see section 7.1 |
 | Endings that are held: 1/16 of the whole score, without mobility and king danger | Two knights never mate, and a rook rarely beats a minor piece whose king is well placed. Closest terms: the piece values, which say the opposite, and blocked positions, which need pawns. Not for strength, but to know such draws: see section 4.34. | Nothing lost, and +6 ± 5 from endings that lead there, see section 7.1 |
+| A pawn that wins against a bare king: 300 centipawns | Whether one tempo is enough takes a deep search to find out, and an exact table knows it. Closest term: king distance to passed pawns, which only guesses. Less than a new queen adds, so that promoting pays. Not for normal games, but to trade into the right ending: see section 4.34. | Nothing lost, and +6 ± 3 from endings that lead there, see section 7.1 |
 
 ### 4.6 Measuring Strength
 
@@ -509,7 +511,7 @@ Sizes and alignments in bytes, from `std.mem.size_of` and `align_of` on x86-64 L
 | A slot of `tt.Table` | 16 | 8 | Two `Atomic<u64>` (section 4.29). No `TTCluster`: a position has one slot, and four slots fill a line |
 | `tt.Table` | 32 | 8 | The slots are on the heap |
 | `ordering.Ordering` | 672 | 8 | 596 of it is a copy of `TuneParams`, which only a tuning build reads. Heap tables: counters 1,536, history 131,072, captures 18,432 |
-| `search.Searcher` | 5,488 | 8 | One per search, with two copies of `TuneParams`. Correction history is on the heap: 196,608 |
+| `search.Searcher` | 5,504 | 8 | One per search, with two copies of `TuneParams`. Correction history is on the heap: 196,608 |
 
 - **Padding:** Blood orders fields itself, so sorting them by hand saves nothing: `{ u8, u64, u8 }` takes 16 bytes, not the 24 of C.
 - **Alignment:** `@align(64)` works, also for the elements of a `Vec`. We do not use it.
@@ -1099,6 +1101,13 @@ Each rule depends on where the kings are, not only on the pieces, so the stronge
 - **What it gains:** nothing that shows in normal games, which seldom get there. From random endings one trade away, such as rook and pawn against knight and pawn, it scored +5.5 Elo (+0.6 to +10.4) over 1,270 games. Most of that came from two knights and a pawn against knight and pawn: 17 pairs of games better, 2 worse. Rook and bishop against bishop and pawn looked worse in two such matches, 24 pairs better and 40 worse, so that one was played alone: 35 better, 32 worse, which is level.
 - **The neighbors are not covered:** a bishop or knight against pawns, and rook and minor piece against rook. An earlier change with broad factors for such endings lost its match (BC-088, section 7.1).
 - **Endgame tables** (section 4.30) know all of this exactly. The rules are for playing without them.
+
+**King and pawn against king** is exact (BC-088). `src/kpk.blood` works out all 196,608 positions, with the pawn on files a to d and the rest by mirroring, when the engine is compiled, and keeps one bit for each: 24 KB.
+
+- **In the search,** such a draw scores 0 at once, like too little material.
+- **In the evaluation,** a won one gets 300 centipawns more, which is less than the new queen adds, so that promoting still pays. A drawn one keeps 1/16, which matters only at the root. Both hold with a net too.
+- **What it gains:** from random endings one trade away, such as knight and pawn against knight, +6.4 ± 3.3 Elo over 1,364 games: 35 pairs of games better and 10 worse. In normal games it only has to lose nothing.
+- **Checked** against a second solution that plays every legal move, for every position and both colors.
 
 ---
 
