@@ -1,0 +1,106 @@
+// Copyright (C) 2026 Faltiy
+// SPDX-License-Identifier: GPL-3.0-only
+
+// Exact results of king and pawn against king, all worked out when the engine is compiled.
+//
+// The side with the pawn is White here and its pawn stands on files a to d: turning or mirroring
+// the board gives the rest. For each pawn square and each square of the black king, one bitboard
+// holds all squares of the white king that win. So 24 * 64 bitboards for each side to move, 24 KB.
+
+namespace kpk
+
+/// Where the positions with Black to move start in `WINS`.
+priv const BLACK: u64 = 1536
+
+/// Indexed by side to move, pawn (the ranks from 2 to 7, 4 files each) and black king.
+@budget(max_steps: 400_000_000)
+priv const WINS: [u64; 3072] = solve()
+
+/// The squares one king step away from any square of `bb`.
+priv fn king_steps(bb: u64) -> u64 {
+    let beside = bitboard.east(bb) | bitboard.west(bb)
+    let row = bb | beside
+    beside | bitboard.north(row) | bitboard.south(row)
+}
+
+/// Starts with no wins and adds those that follow from the ones known, until nothing changes.
+/// What is left is a draw. Pawns only move up, so the highest rank comes first.
+priv fn solve() -> [u64; 3072] {
+    let t: [u64; 3072] = [0; 3072]
+    for up in 0..6 {
+        for file in 0..4 {
+            let changed = true
+            while changed { changed = improve(mut t, (5 - up) * 4 + file) }
+        }
+    }
+    t
+}
+
+/// One round over all black kings for the pawn numbered `p`. False if it found nothing new.
+priv fn improve(mut t: [u64; 3072], p: u64) -> bool {
+    let rank = p / 4 + 1
+    let pawn: u64 = 1 << (rank * 8 + p % 4)
+    let guarded = bitboard.north_east(pawn) | bitboard.north_west(pawn)
+    let next = bitboard.north(pawn)
+    let changed = false
+    for k in 0..64 {
+        let king: u64 = 1 << k
+        if king == pawn { continue }
+        let steps = king_steps(king)
+        // Where the white king may stand at all.
+        let free = ~(steps | king | pawn)
+
+        // Black to move loses if it has a move and every move loses. Taking the pawn never does.
+        let all = free
+        let some: u64 = 0
+        let left = steps & ~guarded
+        while left != 0 {
+            let to = bitboard.pop_lsb(mut left)
+            let square = bitboard.of(to)
+            let illegal = king_steps(square) | square
+            some |= ~illegal
+            all &= if square == pawn { illegal } else { illegal | t[p * 64 + to.index()] }
+        }
+        let lost = all & some
+
+        // White to move wins if one move does. It is never White's move with Black in check.
+        let won: u64 = 0
+        if king & guarded == 0 {
+            won = king_steps(lost) & free
+            if next != king {
+                won |= free & ~next & if rank == 6 {
+                    // The new queen or rook wins unless Black can take it.
+                    if steps & next == 0 { ~0 } else { king_steps(next) }
+                } else {
+                    t[BLACK + (p + 4) * 64 + k]
+                }
+                let double = bitboard.north(next)
+                if rank == 1 && double != king { won |= free & ~next & ~double & t[BLACK + (p + 8) * 64 + k] }
+            }
+        }
+        if lost != t[BLACK + p * 64 + k] || won != t[p * 64 + k] {
+            t[BLACK + p * 64 + k] = lost
+            t[p * 64 + k] = won
+            changed = true
+        }
+    }
+    changed
+}
+
+/// Whether only the two kings and one pawn are left.
+pub fn applies(b: board.Board) -> bool {
+    let pawns = b.pieces_of(Color.White, PieceType.Pawn) | b.pieces_of(Color.Black, PieceType.Pawn)
+    pawns.popcount() == 1 && b.occupied.popcount() == 3
+}
+
+/// Whether the side with the pawn wins. If not, the position is a draw. Ask only if `applies`.
+pub fn is_won(b: board.Board) -> bool {
+    let strong = if b.pieces_of(Color.White, PieceType.Pawn) != 0 { Color.White } else { Color.Black }
+    let pawn = bitboard.lsb(b.pieces_of(strong, PieceType.Pawn)).index()
+    let turn: u64 = if strong == Color.White { 0 } else { 56 }
+    if pawn % 8 > 3 { turn ^= 7 }
+    pawn ^= turn
+    let start: u64 = if b.side == strong { 0 } else { BLACK }
+    let wins = WINS[start + ((pawn / 8 - 1) * 4 + pawn % 8) * 64 + (b.king_square(strong.flip()).index() ^ turn)]
+    wins.bit(b.king_square(strong).index() ^ turn)
+}
