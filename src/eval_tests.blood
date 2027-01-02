@@ -347,3 +347,21 @@ test "evaluating never touches the heap" {
     let won = board.Board.from_fen("8/8/4R2K/8/8/8/8/k7 w - - 0 1")?
     assert evaluate_without_heap(won) == eval_of("8/8/4R2K/8/8/8/8/k7 w - - 0 1")?
 }
+
+test "a rook on the 7th rank needs enemy pawns there or the king behind it" {
+    for (fen, white, black) in [
+        // The king on the 8th rank, then pawns on the 7th, then neither.
+        ("4k3/R7/8/8/8/8/8/4K3 w - - 0 1", 1i32, 0i32),
+        ("8/R5pp/4k3/8/8/8/8/4K3 w - - 0 1", 1, 0),
+        ("8/R7/4k3/6pp/8/8/8/4K3 w - - 0 1", 0, 0),
+        // Both rooks count, and a rook on another rank does not.
+        ("4k3/RR6/8/8/8/8/8/4K3 w - - 0 1", 2, 0),
+        ("4k3/8/R7/8/8/8/8/4K3 w - - 0 1", 0, 0),
+        // For Black it is the 2nd rank.
+        ("4k3/8/8/8/8/8/r7/4K3 w - - 0 1", 0, 1),
+        ("4k3/8/8/8/4K3/8/r6P/8 w - - 0 1", 0, 1),
+    ] {
+        let b = board.Board.from_fen(fen)?
+        assert seventh_rank_rooks(b, Color.White) == white && seventh_rank_rooks(b, Color.Black) == black
+    }
+}
