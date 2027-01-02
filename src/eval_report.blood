@@ -4,6 +4,7 @@
 // Shows where the static evaluation is most wrong: it compares the evaluation of quiet positions
 // from training games with our own, much deeper search, in groups. Searches have a node limit and
 // start with an empty table, so the same engine, file, net and options always give the same report.
+// With `--judge`, another UCI engine does the deep searches, since our own has the same blind spots.
 //
 // What the numbers mean and how to use them is in section 4.12 of docs/writeup.md.
 
@@ -188,12 +189,93 @@ priv fn collect(data: [u8]) -> Samples fails { viriformat.ReadError } {
 
 priv fn limited(value: i32) -> i32 { std.num.clamp(value, -MAX_SCORE, MAX_SCORE) }
 
-/// Searches a position with an empty table. Returns the limited score and the depth.
-priv fn deep(mut s: search.Searcher, b: board.Board, nodes: u64) -> (i32, u64) needs { std.sys.Clock } {
-    s.clear()
-    let copy = b.clone()
-    let found = provide { search.Control.Quiet } { s.run(mut copy, search.Limits { nodes }) }
-    (limited(found.score), found.depth)
+/// What a deep search says about a position, for the side to move.
+@derive(Copy)
+priv struct Verdict {
+    /// In centipawns, limited.
+    score: i32
+    depth: u64
+    /// The expected score of the game, from 0 to 1. Only a judge gives it.
+    chance: Option<f64> = .None
+}
+
+/// Our own search of each position, each with an empty table.
+priv fn own_verdicts(mut s: search.Searcher, fens: [str], nodes: u64) -> Vec<Verdict>
+needs { std.sys.Clock } fails { board.FenError } {
+    let out: Vec<Verdict> = []
+    for fen in fens {
+        let b = board.Board.from_fen(fen)?
+        s.clear()
+        let found = provide { search.Control.Quiet } { s.run(mut b, search.Limits { nodes }) }
+        out.push(Verdict { score: limited(found.score), depth: found.depth })
+    }
+    out
+}
+
+/// Starts the engine at `path`, and returns its name and what it says about each position.
+priv fn judge_verdicts(path: str, fens: [str], nodes: u64) -> (str, Vec<Verdict>)
+needs { std.sys.Process } fails { uci_child.Broken } {
+    let e = uci_child.Engine.start(path) catch { std.sys.IoError { .. } => { fail uci_child.Broken { why: "it does not start" } } }
+    let all: Result<(str, Vec<Verdict>), uci_child.Broken> = try ask_judge(mut e, fens, nodes)
+    uci_child.Engine.stop(move e)
+    all?
+}
+
+priv fn ask_judge(mut e: uci_child.Engine, fens: [str], nodes: u64) -> (str, Vec<Verdict>) fails { uci_child.Broken } {
+    let name = "an engine without a name"
+    for line in e.ask_all("uci\n", "uciok")?.lines() {
+        if line.starts_with("id name ") { name = line[8..line.len()].trim().clone() }
+    }
+    // One thread, or the same search would not give the same score twice.
+    let _ = e.ask("setoption name Threads value 1\nsetoption name Hash value $HASH_MB\nsetoption name UCI_ShowWDL value true\nisready\n", "readyok")?
+    let out: Vec<Verdict> = []
+    for fen in fens {
+        let _ = e.ask("ucinewgame\nisready\n", "readyok")?
+        let said = e.ask_all("position fen $fen\ngo nodes $nodes\n", "bestmove")?
+        let .Some(v) = verdict(said) else {
+            fail uci_child.Broken { why: "no score with win, draw and loss chances (UCI_ShowWDL) for $fen" }
+        }
+        out.push(v)
+    }
+    (name, out)
+}
+
+/// The last exact score in what an engine wrote during a search. A search stopped by its node limit
+/// often ends with a bound, which counts only if there is nothing else.
+priv fn verdict(said: str) -> Option<Verdict> {
+    let best: Option<Verdict> = .None
+    let exact = false
+    for line in said.lines() {
+        if !line.starts_with("info ") { continue }
+        let words: Vec<str> = []
+        for w in line.trim().split(" ") { if !w.is_empty() { words.push(w.clone()) } }
+        let bound = words.contains("lowerbound") || words.contains("upperbound")
+        if bound && exact { continue }
+        let .Some(v) = score_in(words) else { continue }
+        best = .Some(v)
+        exact = !bound
+    }
+    best
+}
+
+priv fn score_in(words: [str]) -> Option<Verdict> {
+    let depth = number_after(words, "depth", 1)?
+    let value = if number_after(words, "cp", 1) is .Some(cp) {
+        limited(std.num.clamp(cp, -MAX_SCORE.to_i64(), MAX_SCORE.to_i64()).to_i32())
+    } else if number_after(words, "mate", 1)? > 0 { MAX_SCORE } else { -MAX_SCORE }
+    let win = number_after(words, "wdl", 1)?
+    let draw = number_after(words, "wdl", 2)?
+    let loss = number_after(words, "wdl", 3)?
+    if depth < 0 || std.num.min(win, std.num.min(draw, loss)) < 0 || win + draw + loss != 1000 { return .None }
+    .Some(Verdict { score: value, depth: depth.to_u64(), chance: .Some((win * 2 + draw).to_f64() / 2000.0) })
+}
+
+/// The number `n` words after the first `key`.
+priv fn number_after(words: [str], key: str, n: u64) -> Option<i64> {
+    for i in 0..words.len {
+        if words[i] == key { return if i + n < words.len { (try std.num.parse_i64(words[i + n])).ok() } else { .None } }
+    }
+    .None
 }
 
 /// At most one own pawn stands on the king's file or beside it, in the two ranks ahead of the king,
@@ -267,25 +349,113 @@ priv struct Settings {
     trades: u64
     /// The file of the net to judge, or `None` for the classical evaluation.
     net: Option<str>
+    /// The UCI engine that does the deep searches, or `None` for our own search.
+    judge: Option<str>
 }
 
 /// What `s` judges positions with: its net, or else the classical evaluation.
 priv fn static_score(s: search.Searcher, b: board.Board) -> i32 { limited(s.net_score(b) ?? eval.evaluate(b)) }
 
-/// The whole report, without the lines that name the files. `s` has the net, if there is one.
-priv fn report(mut s: search.Searcher, data: [u8], o: Settings) -> str
-needs { std.sys.Clock } fails { viriformat.ReadError, board.FenError } {
-    let all = collect(data)?
+/// The positions to search: those picked, then for each picked trade the one after and the one before.
+priv fn fens_of(all: Samples, o: Settings) -> Vec<str> {
+    let out: Vec<str> = []
+    for i in spread(all.positions.len(), o.positions) { out.push(all.positions[i].fen.clone()) }
+    for i in spread(all.trades.len(), o.trades) {
+        out.push(all.trades[i].after.clone())
+        out.push(all.trades[i].before.clone())
+    }
+    out
+}
+
+/// What the evaluation says about a position, and the material on the board.
+@derive(Copy)
+priv struct Guess { score: i32, material: i32 }
+
+/// What the evaluation and the deep search say about one position, in the unit of a table.
+@derive(Copy)
+priv struct Pair { guess: i32, value: i32 }
+
+/// The expected score that the evaluation means, by the odds that `UCI_ShowWDL` shows, after it is
+/// multiplied by `percent` / 100.
+priv fn expected(g: Guess, percent: i32) -> f64 {
+    let (win, draw, _) = wdl.OWN_GAMES.chances(std.f64.round((g.score * percent).to_f64() / 100.0).to_i32(), g.material)
+    win + draw / 2.0
+}
+
+priv const MAX_PERCENT: i32 = 500
+
+/// The factor, in percent, that brings the evaluation closest to the judge's expected scores over
+/// all positions. So neither engine's idea of a centipawn matters, and only what one factor cannot
+/// explain is left.
+priv fn best_factor(guesses: [Guess], chances: [f64]) -> i32 {
+    let best: i32 = 1
+    let least: f64 = 1e300
+    for percent in 1..=MAX_PERCENT {
+        let sum: f64 = 0.0
+        for i in 0..guesses.len {
+            let off = expected(guesses[i], percent) - chances[i]
+            sum += off * off
+        }
+        if sum < least {
+            least = sum
+            best = percent
+        }
+    }
+    best
+}
+
+/// Hundredths of a percent.
+priv fn points(chance: f64) -> i32 { std.f64.round(chance * 10_000.0).to_i32() }
+
+/// The whole report, without the lines that name the files. `verdicts` has one for each of `fens_of`.
+/// `s` has the net, if there is one.
+priv fn report(s: search.Searcher, all: Samples, o: Settings, verdicts: [Verdict]) -> str fails { board.FenError } {
+    let fens = fens_of(all, o)
+    let taken = std.num.min(all.positions.len(), o.positions)
+    let pairs: Vec<Pair> = []
+    let guesses: Vec<Guess> = []
+    let chances: Vec<f64> = []
+    let depths: Vec<u64> = []
+    for i in 0..fens.len() {
+        let b = board.Board.from_fen(fens[i])?
+        let guess = Guess { score: static_score(s, b), material: wdl.material(b) }
+        guesses.push(guess)
+        pairs.push(Pair { guess: guess.score, value: verdicts[i].score })
+        if i >= taken { continue }
+        depths.push(verdicts[i].depth)
+        if verdicts[i].chance is .Some(c) { chances.push(c) }
+    }
+    std.slice.sort_u64(mut depths)
+    let middle = if depths.is_empty() { 0 } else { depths[depths.len() / 2] }
+    let out = "Search:    ${o.nodes} nodes per position, median depth $middle\n"
+    out.push("Positions: $taken of ${all.positions.len()} quiet ones\n")
+    out.push("Trades:    ${std.num.min(all.trades.len(), o.trades)} of ${all.trades.len()} even ones\n")
+    push_tables(mut out, all, o, pairs, 1.0)?
+    if chances.is_empty() { return out }
+
+    let percent = best_factor(guesses[0..taken], chances)
+    for i in 0..pairs.len() {
+        pairs[i] = Pair { guess: points(expected(guesses[i], percent)), value: points(verdicts[i].chance ?? 0.5) }
+    }
+    out.push("\nThe same in expected score, where a win is 100% and a draw 50%. The judge's is from its own\n")
+    out.push("win, draw and loss chances. The evaluation's is from the odds of UCI_ShowWDL, after it is\n")
+    out.push("multiplied by ${std.text.fmt_f64_fixed(percent.to_f64() / 100.0, 2)}, which fits the judge best over all these positions.\n")
+    push_tables(mut out, all, o, pairs, 100.0)?
+    out
+}
+
+/// Both tables. `unit` is what the numbers in `pairs` are divided by, 1 for centipawns.
+priv fn push_tables(mut out: str, all: Samples, o: Settings, pairs: [Pair], unit: f64) fails { board.FenError } {
     let groups: Vec<Stats> = []
     for _ in 0..GROUPS.len { groups.push(Stats.new()) }
-    let depths: Vec<u64> = []
+    let next: u64 = 0
     for i in spread(all.positions.len(), o.positions) {
         let p = all.positions[i]
         let b = board.Board.from_fen(p.fen)?
-        let guess = static_score(s, b)
-        let (value, depth) = deep(mut s, b, o.nodes)
-        depths.push(depth)
-        let leader = if guess >= 0 { b.side } else { b.side.flip() }
+        let Pair { guess, value } = pairs[next]
+        next += 1
+        let level = if unit == 1.0 { 0 } else { points(0.5) }
+        let leader = if guess >= level { b.side } else { b.side.flip() }
         for (g, side) in groups_of(b, leader) {
             groups[g].add(p.game, if side == b.side { guess - value } else { value - guess })
         }
@@ -294,43 +464,35 @@ needs { std.sys.Clock } fails { viriformat.ReadError, board.FenError } {
     for _ in 0..TRADES.len { trades.push(Stats.new()) }
     for i in spread(all.trades.len(), o.trades) {
         let t = all.trades[i]
-        let before = board.Board.from_fen(t.before)?
-        let after = board.Board.from_fen(t.after)?
-        let static_change = static_score(s, after) - static_score(s, before)
-        let (new, _) = deep(mut s, after, o.nodes)
-        let (old, _) = deep(mut s, before, o.nodes)
+        let static_change = pairs[next].guess - pairs[next + 1].guess
+        let deep_change = pairs[next].value - pairs[next + 1].value
+        next += 2
         for g in [ALL, t.group] {
-            trades[g].add(t.game, static_change - (new - old))
+            trades[g].add(t.game, static_change - deep_change)
             trades[g].static_change += static_change.abs().to_f64()
-            trades[g].deep_change += (new - old).abs().to_f64()
+            trades[g].deep_change += deep_change.abs().to_f64()
         }
     }
-    std.slice.sort_u64(mut depths)
-    let middle = if depths.is_empty() { 0 } else { depths[depths.len() / 2] }
-    let out = "Search:    ${o.nodes} nodes per position, median depth $middle\n"
-    out.push("Positions: ${groups[ALL].count} of ${all.positions.len()} quiet ones\n")
-    out.push("Trades:    ${trades[0].count} of ${all.trades.len()} even ones\n")
-    push_groups(mut out, groups)
-    push_trades(mut out, trades)
-    out
+    push_groups(mut out, groups, unit)
+    push_trades(mut out, trades, unit)
 }
 
 priv fn cell(mut out: str, text: str, width: u64) { std.text.push_pad_start(mut out, text, width, std.text.Char(32)) }
 
 priv fn number(mut out: str, value: f64, width: u64) { cell(mut out, std.text.fmt_f64_fixed(value, 1), width) }
 
-priv fn push_row(mut out: str, name: str, s: Stats, is_trade: bool) {
+priv fn push_row(mut out: str, name: str, s: Stats, is_trade: bool, unit: f64) {
     std.text.push_pad_end(mut out, name, 27, std.text.Char(32))
     cell(mut out, "${s.count}", 9)
     cell(mut out, "${s.by_game.len()}", 7)
     if s.count > 0 {
-        let n = s.count.to_f64()
+        let n = s.count.to_f64() * unit
         if is_trade {
             number(mut out, s.static_change / n, 8)
             number(mut out, s.deep_change / n, 8)
         }
-        number(mut out, s.mean_error(), 8)
-        number(mut out, s.margin(), 7)
+        number(mut out, s.mean_error() / unit, 8)
+        number(mut out, s.margin() / unit, 7)
         number(mut out, s.bias / n, 8)
     }
     out.push(if s.is_judged() { "\n" } else { "  too few to judge\n" })
@@ -350,33 +512,35 @@ priv fn worst(groups: [Stats]) -> Vec<u64> {
     out
 }
 
-priv fn push_groups(mut out: str, groups: [Stats]) {
-    out.push("\nEvaluation minus search, in centipawns. A positive bias means too kind to the side the\n")
+priv fn push_groups(mut out: str, groups: [Stats], unit: f64) {
+    let what = if unit == 1.0 { "centipawns" } else { "percent" }
+    out.push("\nEvaluation minus search, in $what. A positive bias means too kind to the side the\n")
     out.push("evaluation prefers, or in groups with a *, to the side with the exposed king or the exchange.\n\n")
     out.push("Group                      Positions  Games   Error    +/-    Bias\n")
-    for i in 0..groups.len { push_row(mut out, GROUPS[i], groups[i], false) }
+    for i in 0..groups.len { push_row(mut out, GROUPS[i], groups[i], false, unit) }
     out.push("\nWorst groups by average error:\n")
     let order = worst(groups)
     for i in 0..order.len() {
-        out.push("${i + 1}. ${GROUPS[order[i]]}: ${std.text.fmt_f64_fixed(groups[order[i]].mean_error(), 1)}\n")
+        out.push("${i + 1}. ${GROUPS[order[i]]}: ${std.text.fmt_f64_fixed(groups[order[i]].mean_error() / unit, 1)}\n")
     }
     if order.is_empty() { out.push("None has enough positions.\n") }
 }
 
-priv fn push_trades(mut out: str, trades: [Stats]) {
+priv fn push_trades(mut out: str, trades: [Stats], unit: f64) {
     out.push("\nJumps: how far the evaluation and the search move across an even trade, and how far apart\n")
     out.push("these changes are. A positive bias means too kind to the side that started the trade.\n\n")
     out.push("Traded                        Trades  Games    Eval  Search   Error    +/-    Bias\n")
-    for i in 0..trades.len { push_row(mut out, TRADES[i], trades[i], true) }
+    for i in 0..trades.len { push_row(mut out, TRADES[i], trades[i], true, unit) }
 }
 
-/// Reads `FILE [--nodes N] [--positions N] [--trades N] [--net FILE]`, in any order.
+/// Reads `FILE [--nodes N] [--positions N] [--trades N] [--net FILE] [--judge ENGINE]`, in any order.
 priv fn parse(args: [str]) -> Option<Settings> {
     let path: Option<str> = .None
     let nodes = DEFAULT_NODES
     let positions = DEFAULT_POSITIONS
     let trades = DEFAULT_TRADES
     let net: Option<str> = .None
+    let judge: Option<str> = .None
     let i: u64 = 0
     while i < args.len {
         let key = args[i].clone()
@@ -387,8 +551,9 @@ priv fn parse(args: [str]) -> Option<Settings> {
             continue
         }
         if i >= args.len { return .None }
-        if key == "--net" {
-            net = .Some(args[i].clone())
+        if key == "--net" || key == "--judge" {
+            let file: Option<str> = .Some(args[i].clone())
+            if key == "--net" { net = file } else { judge = file }
             i += 1
             continue
         }
@@ -404,13 +569,13 @@ priv fn parse(args: [str]) -> Option<Settings> {
     }
     let .Some(p) = path else { return .None }
     if nodes == 0 || positions == 0 { return .None }
-    .Some(Settings { path: p, nodes, positions, trades, net })
+    .Some(Settings { path: p, nodes, positions, trades, net, judge })
 }
 
 /// The `eval-report` command. Returns 0 if the report was printed and 2 if not.
-pub fn command(args: [str]) -> u8 needs { std.sys.Stdio, std.sys.Clock, std.sys.Fs } {
+pub fn command(args: [str]) -> u8 needs { std.sys.Stdio, std.sys.Clock, std.sys.Fs, std.sys.Process } {
     let .Some(o) = parse(args) else {
-        std.sys.Stdio.eprintln("usage: bloodchess eval-report FILE [--nodes N] [--positions N] [--trades N] [--net FILE]")
+        std.sys.Stdio.eprintln("usage: bloodchess eval-report FILE [--nodes N] [--positions N] [--trades N] [--net FILE] [--judge ENGINE]")
         std.sys.Stdio.eprintln("FILE is from datagen. $DEFAULT_NODES nodes, $DEFAULT_POSITIONS positions and $DEFAULT_TRADES trades if not given")
         return 2
     }
@@ -433,14 +598,33 @@ pub fn command(args: [str]) -> u8 needs { std.sys.Stdio, std.sys.Clock, std.sys.
             }
         }
     }
-    let text = report(mut s, data, o) catch {
-        _ => {
-            std.sys.Stdio.eprintln("bloodchess: ${o.path} is damaged, see check-data")
-            return 2
+    let all = collect(data) catch { why => { return damaged(o.path, "$why") } }
+    let fens = fens_of(all, o)
+    // Named only if there is one, so that the report of our own search stays as it was.
+    let searcher = ""
+    let verdicts: Vec<Verdict> = []
+    if o.judge is .Some(path) {
+        match try judge_verdicts(path, fens, o.nodes) {
+            .Ok((name, found)) => {
+                searcher = "Searched:  by $name, $path\n"
+                verdicts = found
+            }
+            .Err(uci_child.Broken { why }) => {
+                std.sys.Stdio.eprintln("bloodchess: the judge $path cannot be used: $why")
+                return 2
+            }
         }
+    } else {
+        verdicts = own_verdicts(mut s, fens, o.nodes) catch { why => { return damaged(o.path, "$why") } }
     }
+    let text = report(s, all, o, verdicts) catch { why => { return damaged(o.path, "$why") } }
     let digest = std.enc.hex_str(std.crypto.sha256(data))
-    let whole = "File:      ${o.path}\nSHA-256:   $digest\nJudged by: $judge\n$text"
+    let whole = "File:      ${o.path}\nSHA-256:   $digest\nJudged by: $judge\n$searcher$text"
     if (try std.sys.Stdio.write_out(whole)).is_err() { return 2 }
     0
+}
+
+priv fn damaged(path: str, why: str) -> u8 needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("bloodchess: $path is damaged, see check-data: $why")
+    2
 }

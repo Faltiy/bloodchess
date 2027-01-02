@@ -92,7 +92,7 @@ test "the same file gives the same report, and a damaged one none" {
     let all = collect(data)?
     assert all.positions.len() == 3 && all.trades.len() == 1
     assert all.positions[0].fen.ends_with(" w - - 0 1")
-    provide { std.sys.Stdio.Capture, std.sys.Clock.Test, std.sys.MemFs } {
+    provide { std.sys.Stdio.Capture, std.sys.Clock.Test, std.sys.MemFs, std.sys.Process.Test } {
         std.sys.Fs.write("a.vf", data.view_of().to_vec())?
         assert command(["a.vf", "--nodes", "2000"]) == 0
         let once = std.sys.Stdio.Capture.stdout_text()?
@@ -114,7 +114,7 @@ test "a net is judged in place of the classical evaluation, and a bad one gives 
     assert static_score(s, b) == limited(eval.evaluate(b))
     s.use_net(.Some(nnue.test_net()))
     assert static_score(s, b) == limited(s.net_score(b) ?? 0) && static_score(s, b) != limited(eval.evaluate(b))
-    provide { std.sys.Stdio.Capture, std.sys.Clock.Test, std.sys.MemFs } {
+    provide { std.sys.Stdio.Capture, std.sys.Clock.Test, std.sys.MemFs, std.sys.Process.Test } {
         std.sys.Fs.write("a.vf", data.view_of().to_vec())?
         let file = nnue.file_of(nnue.test_net())?.view_of().to_vec()
         std.sys.Fs.write("a.net", file.clone())?
@@ -133,5 +133,70 @@ test "a net is judged in place of the classical evaluation, and a bad one gives 
         assert command(["a.vf", "--net", "none.net"]) == 2 && command(["a.vf", "--net", "cut.net"]) == 2
         assert command(["a.vf", "--net"]) == 2
         assert std.sys.Stdio.Capture.stdout_text()? == both
+    }
+}
+
+test "the judge's last exact score counts, and a bound only without one" {
+    let exact = "info depth 11 seldepth 14 multipv 1 score cp -40 wdl 50 800 150 nodes 9 pv e2e4\n"
+    let bound = "info depth 12 score cp 90 lowerbound wdl 400 590 10 nodes 12 pv e2e4\n"
+    let chat = "info string score cp 7\ninfo depth 12 currmove e2e4\n"
+    assert verdict("$exact$bound${chat}bestmove e2e4\n") is .Some(v) && v.score == -40 && v.depth == 11 && v.chance == .Some(0.45)
+    assert verdict("$bound${exact}bestmove e2e4\n") is .Some(w) && w.score == -40
+    assert verdict("${bound}bestmove e2e4\n") is .Some(x) && x.score == 90 && x.chance == .Some(0.695)
+    assert verdict("info depth 9 score mate -3 wdl 0 0 1000 pv e2e4\n") is .Some(y) && y.score == -MAX_SCORE && y.chance == .Some(0.0)
+    assert verdict("info depth 9 score cp 99999 wdl 1000 0 0 pv e2e4\r\n") is .Some(z) && z.score == MAX_SCORE
+    // Without odds, with odds that do not add up, cut off, or with no score at all.
+    for bad in ["info depth 9 score cp 5 pv e2e4\n", "info depth 9 score cp 5 wdl 1 2 3\n", "info depth 9 score cp 5 wdl 500 500\n", "bestmove e2e4\n"] {
+        assert verdict(bad).is_none()
+    }
+}
+
+test "the factor is found again, and ties nothing to centipawns" {
+    let guesses: Vec<Guess> = []
+    let chances: Vec<f64> = []
+    for i in -20i32..21 {
+        guesses.push(Guess { score: i * 15, material: 40 + i })
+        chances.push(expected(Guess { score: i * 15, material: 40 + i }, 137))
+    }
+    assert best_factor(guesses, chances) == 137
+    for material in [6i32, 40, 78] { assert points(expected(Guess { score: 0, material }, 137)) == 5_000 }
+}
+
+test "a judge adds the tables in percent" {
+    let data = std.bytes.Bytes.new()
+    game(mut data, "4k2r/2p2ppp/3n4/8/5B2/8/5PPP/4K2R w - - 40 30", "f4d6 c7d6 e1e2 e8e7")?
+    let all = collect(data)?
+    let o = Settings { path: "a.vf", nodes: 5, positions: 10, trades: 10, net: .None, judge: .Some("sf") }
+    let fens = fens_of(all, o)
+    // Three positions, then the one after the trade and the one before it.
+    assert fens.len() == 5 && fens[3] == all.trades[0].after && fens[4] == all.trades[0].before
+    let s = search.Searcher.new(1)
+    let same: Vec<Verdict> = []
+    let chances: Vec<Verdict> = []
+    for fen in fens {
+        let guess = static_score(s, at(fen)?)
+        same.push(Verdict { score: guess, depth: 7 })
+        chances.push(Verdict { score: guess, depth: 7, chance: .Some(expected(Guess { score: guess, material: wdl.material(at(fen)?) }, 200)) })
+    }
+    // A judge that agrees with every evaluation, so that every error is 0, whatever its scale.
+    let plain = report(s, all, o, same)?
+    assert plain.contains("median depth 7\n") && !plain.contains("percent")
+    let both = report(s, all, o, chances)?
+    assert both.starts_with(plain)
+    let more = both[plain.len()..both.len()].clone()
+    assert more.contains("multiplied by 2.00,") && more.contains("in percent")
+    let zeros = "All positions                      3      1     0.0    0.0     0.0"
+    assert plain.contains(zeros) && more.contains(zeros)
+}
+
+test "a judge that does not start gives no report" {
+    let data = std.bytes.Bytes.new()
+    game(mut data, "4k2r/2p2ppp/3n4/8/5B2/8/5PPP/4K2R w - - 40 30", "f4d6 c7d6 e1e2 e8e7")?
+    provide { std.sys.Host } {
+        provide { std.sys.Stdio.Capture, std.sys.MemFs } {
+            std.sys.Fs.write("a.vf", data.view_of().to_vec())?
+            assert command(["a.vf", "--judge", "no-such-engine"]) == 2 && command(["a.vf", "--judge"]) == 2
+            assert std.sys.Stdio.Capture.stdout_text()?.is_empty()
+        }
     }
 }

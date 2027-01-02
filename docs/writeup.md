@@ -113,7 +113,7 @@ Commit `7dac46b` of `main`. The project is still changing, and this is not a rel
 | `src/personality.blood` | What a `Personality` adds to the evaluation (section 4.32) | The normal engine skips it, so its weights stay constants |
 | `src/eval_trace.blood` | The `eval` command: every evaluation term as a table, for both sides | Never called by the search; tested to match `evaluate` exactly |
 | `src/eval_terms.blood` | The evaluation as a sum of weights times counts, for the tuner | Never called by the search; tested to match `evaluate` |
-| `src/eval_report.blood` | The `eval-report` command: where the evaluation is most wrong (section 4.12) | Same report on every run |
+| `src/eval_report.blood` | The `eval-report` command: where the evaluation is most wrong, by our own search or another engine's (section 4.12) | Same report on every run |
 | `src/tuner.blood` | The `tune` command: fits the evaluation weights to game results (`docs/training.md`) | Only suggests weights |
 | `src/see.blood` | Whether a series of captures on one square wins enough | Stops once the answer is certain; tested against the full exchange |
 | `src/ordering.blood` | Which moves to try first: MVV-LVA with capture history, killers, countermoves, history by whether the squares are attacked, losing captures | Scores bounded by construction, so no overflow |
@@ -148,6 +148,7 @@ Commit `7dac46b` of `main`. The project is still changing, and this is not a rel
 | `src/benches.blood` | Small benchmarks for `blood bench` | `std.perf.Bencher` |
 | `src/main.blood` | Entry point. `provide { std.sys.Host }` is allowed only in roots (`main` and tests) and is lazy | `pub fn main() -> u8` |
 | `src/tactics.blood` | The `tactics` command: counts the test positions that any UCI engine solves (section 4.13) | `needs { std.sys.Stdio, std.sys.Process, std.sys.Fs }`; starts the engine as a child process |
+| `src/uci_child.blood` | Another UCI engine as a child process, for `tactics` and `eval-report --judge` | An engine that ends, hangs or writes nonsense is one error, `Broken` |
 | `scripts/build_fast.blood` | Builds the fastest engine, with profile-guided optimization | A `std`-only script |
 | `scripts/build_release.blood` | Builds, checks and hashes the engine to give to others (section 5) | A `std`-only script |
 | `scripts/build_stats.blood` | Builds an engine that prints search statistics after `bench` | A `std`-only script |
@@ -415,9 +416,19 @@ Searches stop at 50,000 nodes (`--nodes`) and start with an empty table, so the 
 - **Too few to judge** marks groups with fewer than 100 positions or 30 games. They are never listed among the worst.
 - **An exposed king** has at most one own pawn in the two ranks ahead of it, on its file or beside it, while the enemy has a queen. **An extra exchange** is a rook for a knight or bishop, with no other difference in pieces.
 - **A net:** `--net net1.net` judges the positions with a net from `pack-net` instead of the classical evaluation. The report names the net and its SHA-256. If the net is missing or damaged, there is no report and the exit code is 2. The search uses the net too, so each report measures an evaluation against its own search, not both against one truth. Run `scale-net` on the net first (`docs/training.md`), or the errors are in other units.
+- **A judge:** `--judge stockfish.exe` lets another UCI engine do the deep searches, since our own search shares the blind spots of our evaluation (BC-193):
+
+  ```powershell
+  ./bloodchess.exe eval-report report.vf --judge stockfish.exe --nodes 150000
+  ```
+
+  - The engine gets one thread, a table of 16 MB and a new game for each position, so the same version gives the same report. The report names it. If it fails, or does not give win, draw and loss chances (`UCI_ShowWDL`), there is no report and the exit code is 2.
+  - The same tables follow in **expected score**, in percent. The two engines' centipawns may not mean the same, so these use the judge's own chances. Ours come from the odds of section 4.25, after the evaluation is multiplied by the one factor that comes closest to the judge over all positions. The report prints it. So an evaluation that is too high or too low everywhere by the same factor shows only in the centipawns, and the percentages show which groups differ from the rest.
+  - Our own engine can be the judge too, and then the percentages can be compared with Stockfish's. Its centipawns differ a little from the report without a judge: what it found in a last, unfinished depth counts there, but UCI does not report it.
+  - Only for measuring. Never train or tune on these scores (#101).
 - **Jumps** compare how far the evaluation and the search move across a capture and a recapture of equal worth. Output buckets (BC-154) must not make these worse.
 
-Use it to choose the next term. A smaller error is a hint, not a reason to accept a change: the search uses the same evaluation at its leaves, so both can be wrong together. Compare two engines only on the same file. Log the result in section 7.3.
+Use it to choose the next term. A smaller error is a hint, not a reason to accept a change: the search uses the same evaluation at its leaves, so both can be wrong together. `--judge` avoids that. Compare two engines only on the same file. Log the result in section 7.3.
 
 ### 4.13 Tactical Suite
 
