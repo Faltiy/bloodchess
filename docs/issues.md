@@ -2264,7 +2264,7 @@ Found by measuring the engine, not by reading about others.
 - **Priority:** `P3` | **Labels:** `eval`, `testing` | **Depends on:** BC-151 (#168)
 - **Scope:**
   - The baseline in section 7.3 shows that in endgames (phase 0 to 7) the search gives the better side about 36 centipawns more than the evaluation does. In the middlegame the two agree, with a bias of 4.
-  - Repeat `eval-report` with net 1, on the same file and with the same options, and compare the groups. `eval-report` may need a way to load a net first.
+  - Repeat `eval-report` with net 1, on the same file and with the same options, and compare the groups: `eval-report FILE --net net1.net`.
   - If the net has the same bias, look at how many endgame positions its data has, and at the result weight, before anything else.
   - If net 1 is not accepted, fit the classical endgame weights with `tune` (BC-112) instead. The simple factor for material in BC-158 (#191) was rejected, so do not repeat it.
 - **Acceptance Criteria:**
