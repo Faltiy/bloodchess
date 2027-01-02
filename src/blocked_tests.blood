@@ -245,7 +245,7 @@ priv const WON: [str; 6] = [
 /// The score without the rule, for White.
 priv fn open_score(b: board.Board) -> i32 {
     let t = trace(b)
-    t.pieces_mixed + t.mobility_limited + t.tempo + t.drive
+    t.pieces_mixed + t.mobility_limited + t.danger_mixed + t.tempo + t.drive
 }
 
 test "certain draws are recognized and score next to nothing" {

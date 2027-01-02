@@ -3,7 +3,7 @@
 
 // Static evaluation: material, a bonus for where each piece stands, mobility, pawns and rook files,
 // each with one value for the middlegame and one for the endgame, and how far the kings are from
-// passed pawns in the endgame. Against a bare king, also how near it is to being mated. Next to
+// passed pawns in the endgame. The danger to the kings is in `king_safety.blood`. Against a bare king, also how near it is to being mated. Next to
 // nothing is left of the score in a blocked position, see `blocked.blood`. Material
 // and bonuses began as Ronald Friederich's PeSTO tables, https://www.chessprogramming.org/PeSTO%27s_Evaluation_Function,
 // and were then fitted to our own games with `tune`, like most other weights (docs/training.md).
@@ -191,29 +191,10 @@ priv fn pawn_attacks(b: board.Board, color: Color) -> u64 {
     }
 }
 
-/// The middlegame and endgame mobility of one color. A square is safe if no enemy pawn attacks
-/// it. Squares with a piece of the same color do not count. Pins are ignored.
+/// The middlegame and endgame mobility of one color, see `reach`.
 priv fn mobility(b: board.Board, color: Color) -> (i32, i32) {
-    let area = ~(b.color_mask(color) | pawn_attacks(b, color.flip()))
-    let mg: i32 = 0
-    let eg: i32 = 0
-    for kind in [PieceType.Knight, PieceType.Bishop, PieceType.Rook, PieceType.Queen] {
-        let left = b.pieces_of(color, kind)
-        let k = kind.index()
-        while left != 0 {
-            let s = bitboard.pop_lsb(mut left)
-            let reach = match kind {
-                .Knight => attacks.knight(s)
-                .Bishop => attacks.bishop(s, b.occupied)
-                .Rook => attacks.rook(s, b.occupied)
-                _ => attacks.queen(s, b.occupied)
-            }
-            let extra = (reach & area).popcount().to_i32() - USUAL_MOVES[k]
-            mg += extra * MG_MOBILITY[k]
-            eg += extra * EG_MOBILITY[k]
-        }
-    }
-    (mg, eg)
+    let r = reach(b, color)
+    (r.mg, r.eg)
 }
 
 /// Mixes the two scores by phase, which promotions can push past the maximum. Division rounds
@@ -379,7 +360,7 @@ priv fn drive_by(b: board.Board, strong: Color) -> Option<i32> {
     .Some(driven + MATE_CLOSE * (7 - std.num.max(files, ranks)))
 }
 
-/// The score without mobility, from the side to move's point of view, and the phase.
+/// The score without mobility and king danger, from the side to move's point of view, and the phase.
 priv fn piece_score(b: board.Board) -> (i32, i32) {
     let mg = b.mg
     let eg = b.eg
@@ -410,6 +391,22 @@ priv fn mobility_score(b: board.Board, phase: i32) -> i32 {
     std.num.clamp(taper(our_mg - their_mg, our_eg - their_eg, phase), -MAX_MOBILITY, MAX_MOBILITY)
 }
 
+/// The most that `activity_score` can give a color. Without a queen it threatens no king, and the fewer
+/// pieces are left, the less that counts. `evaluate_within` relies on this limit.
+priv fn most_activity(b: board.Board, color: Color) -> i32 {
+    MAX_MOBILITY + (if b.pieces_of(color, PieceType.Queen) == 0 { 0 } else { taper(MAX_DANGER, 0, b.phase) })
+}
+
+/// How much better the side to move's pieces do: `mobility_score`, and how much more they threaten the
+/// enemy king. Never more than `most_activity` for either side, and nothing in a blocked position.
+priv fn activity_score(b: board.Board, phase: i32) -> i32 {
+    if is_blocked(b) { return 0 }
+    let ours = reach(b, b.side)
+    let theirs = reach(b, b.side.flip())
+    let moves = std.num.clamp(taper(ours.mg - theirs.mg, ours.eg - theirs.eg, phase), -MAX_MOBILITY, MAX_MOBILITY)
+    moves + taper(danger(b, b.side, ours, theirs) - danger(b, b.side.flip(), theirs, ours), 0, phase)
+}
+
 /// The raw score to use in place of a net's when a bare king can be mated, or `None` in any other
 /// position. A net may have seen few such endings in training, and its noise can hide `mating_drive`.
 pub fn bare_king_score(b: board.Board) -> Option<i32> {
@@ -422,7 +419,7 @@ pub fn bare_king_score(b: board.Board) -> Option<i32> {
     }
     if drive_by(b, strong).is_none() { return .None }
     let (pieces, phase) = piece_score(b)
-    .Some(pieces + mobility_score(b, phase) + (if b.side == strong { NET_MATE_BONUS } else { -NET_MATE_BONUS }))
+    .Some(pieces + activity_score(b, phase) + (if b.side == strong { NET_MATE_BONUS } else { -NET_MATE_BONUS }))
 }
 
 /// Turns the raw score of the pieces into the one the search uses. Everything that changes a
@@ -437,17 +434,17 @@ pub fn adjust(raw: i32) -> i32 { std.num.clamp(raw, -score.PROVEN_BOUND, score.P
 /// mate score.
 pub fn evaluate(b: board.Board) -> i32 {
     let (pieces, phase) = piece_score(b)
-    adjust(pieces + mobility_score(b, phase))
+    adjust(pieces + activity_score(b, phase))
 }
 
 /// `evaluate` for a search that only needs the exact score between `alpha` and `beta`. If
-/// mobility cannot bring the score back there, it is not counted. The result is then a bound:
+/// mobility and king danger cannot bring the score back there, they are not counted. The result is then a bound:
 /// at least `beta` and no more than the exact score, or at most `alpha` and no less than it.
 pub fn evaluate_within(b: board.Board, alpha: i32, beta: i32) -> i32 {
     let (pieces, phase) = piece_score(b)
-    let least = adjust(pieces - MAX_MOBILITY)
+    let least = adjust(pieces - most_activity(b, b.side.flip()))
     if least >= beta { return least }
-    let most = adjust(pieces + MAX_MOBILITY)
+    let most = adjust(pieces + most_activity(b, b.side))
     if most <= alpha { return most }
-    adjust(pieces + mobility_score(b, phase))
+    adjust(pieces + activity_score(b, phase))
 }

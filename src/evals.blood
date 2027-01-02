@@ -9,13 +9,13 @@ namespace eval
 /// How many evaluations are kept: 256 KB.
 priv const CACHED: u64 = 32_768
 
-/// A slot holds 32 bits of the position's hash, the score without mobility and the mobility score,
-/// 16 bits each. A net has one score, kept with a mobility of 0. Empty slots are 0, which only a position with the hash bits 0 could match.
+/// A slot holds 32 bits of the position's hash, the score without mobility and king danger, and the score of those two,
+/// 16 bits each. A net has one score, kept with 0 for the second. Empty slots are 0, which only a position with the hash bits 0 could match.
 pub struct Cache { priv slots: Vec<u64> }
 
 pub fn Cache.new() -> Cache { Cache { slots: Vec.filled(CACHED, 0) } }
 
-/// In place of a mobility score that has not been needed yet.
+/// In place of an activity score that has not been needed yet.
 priv const UNKNOWN: i32 = -32_768
 
 /// Forgets everything. Needed when positions are judged in another way from now on.
@@ -36,7 +36,7 @@ pub fn Cache.evaluate(mut c: Cache, b: board.Board) -> i32 {
     let (pieces, known) = find(c, b.hash)
     if known != UNKNOWN { return adjust(pieces + known) }
     let (fresh, phase) = piece_score(b)
-    let moves = mobility_score(b, phase)
+    let moves = activity_score(b, phase)
     save(mut c, b.hash, fresh, moves)
     adjust(fresh + moves)
 }
@@ -45,20 +45,20 @@ pub fn Cache.evaluate(mut c: Cache, b: board.Board) -> i32 {
 pub fn Cache.evaluate_within(mut c: Cache, b: board.Board, alpha: i32, beta: i32) -> i32 {
     let (pieces, known) = find(c, b.hash)
     if pieces != UNKNOWN {
-        let least = adjust(pieces - MAX_MOBILITY)
+        let least = adjust(pieces - most_activity(b, b.side.flip()))
         if least >= beta { return least }
-        let most = adjust(pieces + MAX_MOBILITY)
+        let most = adjust(pieces + most_activity(b, b.side))
         if most <= alpha { return most }
         if known != UNKNOWN { return adjust(pieces + known) }
     }
     let (fresh, phase) = piece_score(b)
-    let least = adjust(fresh - MAX_MOBILITY)
-    let most = adjust(fresh + MAX_MOBILITY)
+    let least = adjust(fresh - most_activity(b, b.side.flip()))
+    let most = adjust(fresh + most_activity(b, b.side))
     if least >= beta || most <= alpha {
         save(mut c, b.hash, fresh, UNKNOWN)
         return if least >= beta { least } else { most }
     }
-    let moves = mobility_score(b, phase)
+    let moves = activity_score(b, phase)
     save(mut c, b.hash, fresh, moves)
     adjust(fresh + moves)
 }

@@ -46,6 +46,8 @@ test "a mirrored position scores exactly the same" {
         "8/8/4R2K/8/8/8/8/k7 w - - 0 1",
         "8/8/B7/8/8/4B3/k7/6K1 b - - 0 1",
         "8/3B4/8/3N4/8/8/3K1k2/8 w - - 0 1",
+        // Kings in danger.
+        "r1b2r1k/ppp2p1p/2n2p1Q/3p4/3P4/2PBP1R1/PP3PPP/1q4K1 w - - 0 1",
         // Blocked for good.
         "4k3/8/1p1p1p1p/pPpPpPpP/P1P1P1P1/8/8/R3K3 w - - 0 1",
     ] {
