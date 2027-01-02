@@ -161,8 +161,6 @@ pub struct EvalParams {
     pub eg_open: i32 = 8
     pub mg_half_open: i32 = 12
     pub eg_half_open: i32 = 11
-    pub mg_bishop_pair: i32 = 20
-    pub eg_bishop_pair: i32 = 40
     // Against a bare king: for each step it is from the center, or nearer to a corner where bishop
     // and knight can mate, and for each step the kings are closer.
     pub mate_edge: i32 = 30

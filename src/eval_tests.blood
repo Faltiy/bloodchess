@@ -40,8 +40,6 @@ test "a mirrored position scores exactly the same" {
         "r3k2r/Pppp1ppp/1b3nbN/nP6/BBP1P3/q4N2/Pp1P2PP/R2Q1RK1 w kq - 0 1",
         "rnbq1k1r/pp1Pbppp/2p5/8/2B5/8/PPP1NnPP/RNBQK2R w KQ - 1 8",
         "4k3/8/8/3pP3/8/8/8/4K3 w - d6 0 1",
-        // Only White has a bishop pair.
-        "r1b1k1nr/ppp2ppp/8/8/8/8/PPP2PPP/R1B1KB1R w KQkq - 0 1",
         // Passed pawns far enough for the kings to matter, one for each side.
         "8/1k6/3P4/8/2p5/8/8/6K1 w - - 0 1",
         // A bare king against a rook, two bishops, and bishop and knight.
@@ -329,14 +327,6 @@ test "rooks count by the pawns on their file" {
     let behind = board.Board.from_fen("4k3/8/8/r7/R7/8/P6p/4K3 w - - 0 1")?
     assert both_rook_files(behind) == (0, 0, 0, 1)
     assert both_rook_files(board.Board.startpos()) == (0, 0, 0, 0)
-}
-
-test "a bishop pair needs a bishop on each color" {
-    let b = board.Board.from_fen("2b1k3/8/8/8/8/8/8/2B1KB2 w - - 0 1")?
-    assert bishop_pair(b, Color.White) == 1 && bishop_pair(b, Color.Black) == 0
-    // Two bishops on dark squares, a1 and c1, are no pair. With f1 as well they are, but only one.
-    assert bishop_pair(board.Board.from_fen("4k3/8/8/8/8/8/8/B1B1K3 w - - 0 1")?, Color.White) == 0
-    assert bishop_pair(board.Board.from_fen("4k3/8/8/8/8/8/8/B1B1KB2 w - - 0 1")?, Color.White) == 1
 }
 
 test "mobility is limited" {
