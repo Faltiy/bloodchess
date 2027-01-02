@@ -1152,6 +1152,7 @@ One row per tested change, rejected ones included. All matches use `scripts/matc
 | 2027-01-01 | No delta pruning of sound captures that give check, and razoring only up to depth 2 instead of 3 (BC-183) | The same build without it (`57cdf3d`) | 10,000 nodes, 10,250 for the old build | 2,510 | 895 / 685 / 930 | -5 ± 11 | Rejected at 10,000 nodes | Seed 322, limits and seed chosen before the first game. 1.025 times the CPU time per node (median of 15 alternating runs, on a busy PC). `bench` goes from 180,273 to 181,609, and all 18 hidden mates are found. Tactics are in section 7.4. Played before correction history (BC-083) was merged. The next row is a longer match with the same seed, so the two share openings. The one after that had more nodes per move. Branch `bc-183-check-captures`. |
 | 2027-01-01 | No delta pruning of sound captures that give check, and razoring only up to depth 2 instead of 3 (BC-183), a second and longer match | The same build without it (`37103c7`) | 10,000 nodes, 10,300 for the old build | 20,000 | 6990 / 5705 / 7305 | -5 ± 4 | Undecided | Seed 322, `--elo0 -10 --elo1 0`: does it lose nothing? Stopped at the limit of 20,000 games with LLR -1.19. Not added, since it is probably a small loss. `bench` goes from 189,549 to 191,080, and `suites/lichess.epd` from 258 to 262 solved with 100,000 nodes. 1.029 times the CPU time per node. Played on Windows with two `bloodchess.exe` builds and one command, five games at once, which is the run on Windows that BC-057 was missing. Branch `bc-322-check-captures`. |
 | 2027-01-01 | The same on a newer `main` with correction history, with longer searches (BC-183) | The same build without it (`8cc1f7f`) | 100,000 nodes, 100,500 for the old build | 4,394 | 1361 / 1679 / 1354 | +1 ± 8 | Rejected | Seed 32210, limits and seed chosen before the first game, with the bounds 0 and 10. Anything from -7 to +9 Elo fits, less than the test asks for. Stopped once after 48 games and continued with `--save`, as one test. 1.005 times the CPU time per node (median of 21 alternating runs, the middle half from 0.988 to 1.039). `bench` would go from 182,348 to 189,294, and all 18 hidden mates are found. Tactics are in section 7.4. Not tried with a net. The code is in commit `5d340d0`. |
+| 2027-01-02 | No delta pruning in the first ply of quiescence search (BC-183) | The same build without it (`aa2244d`) | 100,000 nodes each | 1,932 | 579 / 742 / 611 | -6 ± 12 | Rejected | Seed 32211, limits and seed chosen before the first game, with the bounds 0 and 10. The CPU time per node is about the same (0.99, median of 21 alternating runs, the middle half from 0.978 to 0.996). `bench` would go from 182,348 to 186,565, and all 18 hidden mates are found. Tactics are in section 7.4. Not tried with a net. The code is in commit `fdddf2d`. |
 | 2027-01-01 | Late move reductions, on `main` as of `5c60359`, to check whether short matches undervalue ideas that need depth (BC-172) | The same build without them | 10,000 nodes each | 1,000 | 446 / 270 / 284 | +57 ± 18 | Fixed length | Seed 172. Exactly 1,000 games, with the test that stops a match early turned off, because stopping early overstates a gain. A node costs the same time (median of 7 alternating runs 0.98, from 0.94 to 1.00). |
 | 2027-01-01 | The same, with longer searches (BC-172) | The same build without them | 100,000 nodes each | 1,000 | 493 / 298 / 209 | +101 ± 18 | Fixed length | Seed 172, so the same 500 openings. The gain is 45 Elo larger than at 10,000 nodes (95% range 20 to 69, from resampling the openings). So a short match can undervalue an idea that needs depth. This is one idea, already known to be good: it does not show that the rejected ones work. |
 | 2027-01-01 | Quiescence search reads and writes the transposition table, moved to the current search (BC-125, retest for BC-172) | The same build without it (`4f961a2`) | 100,000 nodes, 105,000 for the old build | 2,228 | 723 / 868 / 637 | +13 ± 10 | Accepted | Seed 261, chosen before the first game. About 5% more CPU time per node (median of 10 alternating runs from 1.03 to 1.10 times, other programs running). Stopped once after 218 games and continued with `--save`, as one test. An earlier version was rejected at 10,000 nodes and undecided at 40,000. Not on `main`: adding it is a change of its own. |
@@ -1343,7 +1344,7 @@ BC-144 made the search two plies deeper and lost the most positions of any chang
 - **No single part is to blame.** Six parts cost 18 to 28 of the 1,701 positions each, and four show no clear cost. Together they explain the loss: with all of them off, the suites are back at or above the 264 and 267 from before BC-144.
 - **What is hidden:** razoring hides quiet keys such as `Qd2` in WAC.073 and `Bh6` in WAC.169. Extending every check finds sacrifices that give check, such as `Rxh7+` in WAC.213 and `Re8+` in WAC.250. Seven of the nine WAC positions that razoring hides are also solved without delta pruning. Razoring leaves captures to quiescence search, and so far behind alpha delta pruning skips many of them, even those that give check.
 
-Exceptions tried, chosen by looking at the lost positions. Only the first was played in matches, and it did not win them, so none is in the engine:
+Exceptions tried, chosen by looking at the lost positions. The first two were played in matches and did not win them, so none is in the engine:
 
 | Exception | WAC | `suites/lichess.epd` | Fresh | All, net | p |
 |---|---|---|---|---|---|
@@ -1356,6 +1357,27 @@ Exceptions tried, chosen by looking at the lost positions. Only the first was pl
 | The same, only in its first ply | 250 (+4 −2) | 263 (+6 −1) | 950 (+5 −5) | +7 | 0.21 |
 
 On the two suites alone, these gained at most 6 positions net: checks extended up to depth 4 or 6, in the main line, or with only one way out; razoring only up to depth 1 or 2. A delta margin of 200 did too. The first row above was then played in two matches at 10,000 nodes, with -5 ± 11 and -5 ± 4 Elo (section 7.1), so it is probably a small loss there. Its gain in tactics was also smaller on other puzzles: on `57cdf3d`, with captures that lose material still pruned, it solved 1,248 instead of 1,237 of 1,325 puzzles sorted by theme (#338; +22 −11), and 261 instead of 262 of `suites/lichess.epd` (+2 −3). That is +10 net, with p = 0.14. On `8cc1f7f`, which has correction history, even less is left: 265 instead of 267 of `suites/lichess.epd` (+3 −5) and 1,246 instead of 1,238 of the themes (+19 −11), which is +6 net, with p = 0.42. A match there at 100,000 nodes gave +1 ± 8 Elo and rejected it. The options are on the branch `bc-183-experiment`, for a tuning build (section 4.19).
+
+Counted again on `aa2244d`, which has correction history, with 100,000 nodes and 16 MB. In brackets: positions won and lost against `aa2244d`. "Weakest" is how many of the 150 puzzles with the themes `sacrifice`, `quietMove` and `clearance` are solved.
+
+| Setting | `suites/lichess.epd`, of 300 | `suites/themes.epd`, of 1,325 | Both, net | p | Weakest |
+|---|---|---|---|---|---|
+| Nothing changed | 267 | 1,238 | | | 121 |
+| No delta pruning in the first ply of quiescence search | 264 (+4 −7) | 1,256 (+22 −4) | +15 | 0.020 | 125 |
+| No delta pruning | 264 (+5 −8) | 1,254 (+24 −8) | +13 | 0.072 | 125 |
+| Delta margin of 200 instead of 120 | 262 (+3 −8) | 1,253 (+22 −7) | +10 | 0.15 | 122 |
+| Delta margin of 300 | 268 (+5 −4) | 1,239 (+16 −15) | +2 | 0.88 | 117 |
+| No delta pruning in a quiescence search that razoring started | 267 (+2 −2) | 1,245 (+12 −5) | +7 | 0.19 | 122 |
+| Razoring only up to depth 2 | 265 (+1 −3) | 1,243 (+10 −5) | +3 | 0.65 | 122 |
+| Razoring margin of 200 instead of 150 | 267 (+4 −4) | 1,236 (+9 −11) | −2 | 0.85 | 120 |
+| Checks extended up to depth 4 | 265 (+6 −8) | 1,242 (+19 −15) | +2 | 0.89 | 116 |
+| Checks extended up to depth 6 | 265 (+5 −7) | 1,247 (+24 −15) | +7 | 0.40 | 121 |
+| Every check extended | 267 (+8 −8) | 1,253 (+30 −15) | +15 | 0.072 | 120 |
+| No ply less without a table move | 267 (+7 −7) | 1,248 (+26 −16) | +10 | 0.23 | 118 |
+| No extra ply off quiet moves where a capture is best | 266 (+9 −10) | 1,234 (+13 −17) | −5 | 0.57 | 117 |
+
+- **Nothing is clear any more.** With 12 settings tested, only p below 0.005 would be. No setting solves many more of the three weakest themes either.
+- **The best one lost its match.** No delta pruning in the first ply was played although its p is not below 0.005, because no match had tested it: -6 ± 12 Elo at 100,000 nodes (section 7.1).
 
 ### 7.5 Low-Node Log
 
