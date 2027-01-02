@@ -59,8 +59,8 @@ These are our own work, although such things are often copied:
 - **Zobrist keys** in `src/zobrist.blood`: computed from our own seed with SplitMix64, a published algorithm.
 - **Viriformat** in `src/viriformat.blood`: our own code for a [published file format](https://github.com/cosmobobak/viriformat).
 - **Training data:** only games the engine plays against itself (#101). No outside games, scores or weights.
-- **Misjudged positions** in `suites/misjudged.epd`: from our own games against Stockfish 18. `scripts/misjudged.blood` chose them, and the best moves and expected scores in the file are Stockfish's output, not its code. Only for testing, never for training.
-- **Test openings:** `scripts/match.py` and `scripts/rating.blood` make them from a seed, as 8 random legal moves that an engine scores as roughly level. No opening suite is used.
+- **Misjudged positions** in `suites/misjudged.epd`: from our own games against Stockfish 18. `scripts/misjudged.blood` chose them, and the best moves and expected scores in the file are Stockfish's output, not its code. Only for testing, never for training. The same holds for `suites/misjudged-openings.epd` and `suites/conversion.epd`, from our games against Stockfish 17.1.
+- **Test openings:** `scripts/match.py` and `scripts/rating.blood` make them from a seed, as 8 random legal moves that an engine scores as roughly level. `suites/openings.txt`, for `rating.blood --openings`, has 40 well-known lines written down for this project, not taken from a book file.
 
 ## Programs we use but do not include
 

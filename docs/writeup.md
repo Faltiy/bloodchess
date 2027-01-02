@@ -405,6 +405,20 @@ It needs an idle machine and prints two numbers:
 blood run --release scripts/rating.blood -- ./bloodchess --levels 0 --rated 2695:/usr/games/fruit --rated 2846:/usr/games/toga2 --rated 2779:/usr/games/glaurung --stockfish /usr/games/stockfish --seed 211
 ```
 
+**Openings:** by default each game starts with 8 random moves, which few players would choose. `--openings suites/openings.txt` starts with 40 well-known lines instead, each played with both colors, the same for every opponent (BC-196). With `--games 80` every line is used once per level:
+
+```bash
+blood run --release scripts/rating.blood -- ./bloodchess --stockfish stockfish --levels 2400,2600,2800,3000,3190 --games 80 --tc 3+0.03 --handicap-games 0 --openings suites/openings.txt --lost lost.txt
+```
+
+**Winning won positions (BC-197):** a match between our own builds hardly shows whether we win what is won, because both sides miss the same things. This plays each position of `suites/conversion.epd` once, with us to move, against Stockfish at full strength with the same number of nodes:
+
+```bash
+blood run --release scripts/rating.blood -- ./bloodchess --stockfish stockfish --convert suites/conversion.epd --nodes 100000
+```
+
+It lists the positions not won and does not depend on the speed of the machine. Log it in section 7.7.
+
 Run it after each large change and log both in section 7.2. The lost games are saved as `position` commands that any UCI engine can load.
 
 ### 4.12 Where the Evaluation Is Most Wrong
@@ -445,6 +459,7 @@ Counts the positions of an EPD file in which the engine plays a best move, and l
 - **`suites/lichess.epd`** has 300 hard puzzles from Lichess, which are free to use (CC0). Only the first move of the solution counts.
 - **`suites/themes.epd`** has 1,325 other Lichess puzzles, rated 2000 to 2600: 50 for each of 27 themes such as `fork`, `pin` and `quietMove`, but only 25 for `smotheredMate`, because no more pass the limits. For a file with themes, the command also prints the score of each, the worst first. Most puzzles have several themes and count only for the one they were chosen for, in the operation `theme`. With 50 puzzles, a theme's score can be off by 8 points or more, so small differences between themes mean nothing.
 - **`suites/misjudged.epd`** has positions from our own lost games in which more nodes do not help: after 5,000,000 nodes the engine still chose a move that costs at least 10% of expected score, by Stockfish at 10,000,000 nodes (BC-194). The other suites test what the search can find; this one looks for mistakes that more nodes do not cure, which often means that the evaluation misunderstands something. The file names moves to avoid, and any other move counts as solved, even if it is bad too. The engine that made the suite fails every position at 5,000,000 nodes by construction, and almost any change, even another table size, solves some. So compare later engines with each other, or see section 7.4 for how much is chance. Run it with `--nodes 5000000` before and after a change to the evaluation.
+- **`suites/misjudged-openings.epd`** has 49 more such positions, from games that began with normal openings and not with random moves (BC-195). They come from wins and draws too. Scores are not comparable with those of `misjudged.epd`; the rules for reading them are the same.
 - **"Win at Chess" (WAC) is not in the repository.** The positions come from a book by Fred Reinfeld, and we found no license for the usual file. For the Strategic Test Suite we found no terms from its authors, only an MIT license on someone else's copy. Anyone who has such a file can run it.
 - **A better score does not prove a stronger engine.** Use the suite to notice lost tactics, and a match (section 4.6) to accept a change.
 
@@ -1461,6 +1476,7 @@ One row per run of `scripts/rating.blood` (section 4.11). Margins are 95%, and d
 |---|---|---|---|---|---|---|---|
 | 2027-01-01 | `2f27faf` | Stockfish 17.1, `UCI_Elo` 2200, 2400, 2600 and 2800 | 2+0.02, Xeon at 2.30 GHz, cloud machine, 3 games at once | 400 | 2647 ± 79 | 1,448 (1,206 to 1,738), 69 times fewer, 200 games | Seed 1. By level, + = −: 88 / 4 / 8, 77 / 4 / 19, 63 / 10 / 27 and 16 / 13 / 71. Alone they would mean 2582, 2630, 2731 and 2585. No losses on time. No other engines with CCRL ratings were played. |
 | 2027-01-01 | `d782ae4` | Fruit 2.1 (2695), Toga II 3.0 (2846) and Glaurung 2.2 (2779), from Ubuntu 24.04 | 2+0.02, Xeon at 2.10 GHz, otherwise idle cloud machine, 3 games at once | 300 | 2922 ± 108 | 1,883 (1,465 to 2,420), 53 times fewer, 200 games, Stockfish 16 | Seed 211. By opponent, + = −: 75 / 18 / 7, 61 / 15 / 24 and 51 / 11 / 38. Alone they would mean 2983, 2981 and 2824: they disagree, so the margin is wide. No losses on time. The ratings are from CCRL 40/15, one CPU, read through a web search because the site could not be opened: two searches agree on Fruit, only one showed the other two. Not comparable with the row above: other opponents, and another Stockfish for the handicap. |
+| 2027-01-02 | `2b04638` | Stockfish 17.1, `UCI_Elo` 1320, 1700, 2100, 2400, 2600, 2800, 3000 and 3190 | 3+0.03, Xeon cloud machine with 2 cores, 2 games at once | 400 | 2884 (2847 to 2925) | not measured | Lines of `suites/openings.txt`, not random ones, and a Python script outside the repository. By level, + = −: 30 / 0 / 0, 30 / 0 / 0, 39 / 1 / 0, 57 / 1 / 2, 50 / 4 / 6, 27 / 20 / 13, 11 / 15 / 34 and 6 / 4 / 50. Also 60 games against full strength, not in the rating: 0 / 1 / 59. No losses on time. Not comparable with the rows above: other openings, clock and levels. |
 
 ### 7.3 Evaluation Error Log
 
@@ -1560,6 +1576,18 @@ Solved positions with 100,000 nodes each (section 4.13).
 - **Mostly early in the game:** half of them are at move 12 or before, after 8 random plies, so openings that nobody would choose weigh heavily. Positions of one game can be alike, and count separately.
 - **Not every one is a fault of the evaluation alone.** In some, pruning may hide the answer even from 5,000,000 nodes. This was not looked into.
 - **To run again** before and after net 1 (#168). It is a hint only: a change is still accepted by its match.
+
+**From normal openings (BC-195):** `suites/misjudged-openings.epd`, 49 positions, the default table, by the engine that made the suite (`e188cdb`, which searches like `2b04638`):
+
+| Nodes | Solved |
+|---|---|
+| 100,000 | 2 of 49 (4.0%) |
+| 1,000,000 | 5 of 49 (10.2%) |
+| 5,000,000 | 0 of 49, as the suite was chosen |
+
+- **Where they come from:** the 460 games of 2027-01-02 in section 7.2. Full-strength Stockfish 17.1 scored the positions of 420 of them with 80,000 nodes each. A sample of the moves that cost 15% or more was searched again. In 58 positions every search from 100,000 to 5,000,000 nodes chose a bad move, and 49 of them passed the same checks as `misjudged.epd`, with 10,000,000 nodes for Stockfish.
+- **The first two rows are low by construction too,** because positions solved at any of these numbers of nodes were mostly left out.
+- **What the games showed:** of 164 losses, 133 first fell below 30% of expected score with most pieces still on the board, half of all by about move 14.
 
 #### By theme (BC-185)
 
@@ -1757,3 +1785,13 @@ Won endings against a bare king, played out (BC-182). White has the pieces named
 
 - **Only the position** means no `moves` after the FEN, so the engine cannot see that it repeats. All its draws with queen, rook or two bishops were repetitions. With the whole game, as GUIs send it, most draws were by the 50-move rule.
 - **With a net** these endings are left to the classical evaluation, plus 2,000 centipawns so that reaching one stays attractive. Adding only the bonus to the net's score was tried first and won 9, 10, 11 and 0 of 50, because the noise of that net hid it. The net has random weights and knows no chess. Sent only the position, the engine with this net won 50, 50, 49 and 47. No trained net was tested.
+
+**Won positions from real games** (BC-197): `suites/conversion.epd`, 52 positions from 34 games, 100,000 nodes per move for both sides, against Stockfish 17.1 at full strength.
+
+| Date | Side that is winning | Won | Drawn | Lost |
+|---|---|---:|---:|---:|
+| 2027-01-02 | `e188cdb` | 3 | 31 | 18 |
+| 2027-01-02 | Stockfish 17.1, as a check of the suite | 44 | 8 | 0 |
+
+- **Chosen because we failed:** each position is from a game we did not win, so our number is low by construction, and Stockfish judged which positions are won. Compare later engines with each other, not with 52.
+- **Many are not simple endings:** they need a plan or one exact move, and several are won only by that move.
