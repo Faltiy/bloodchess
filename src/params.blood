@@ -117,6 +117,18 @@ pub struct TuneParams {
     pub time_share_base: i32 = 180
     pub time_share_scale: i32 = 120
 
+    /// Only for the option `Use MCTS`, see `mcts.blood`: how deep the search at the end of a playout is.
+    /// Not in `knobs`, because the normal search does not use them.
+    pub mcts_depth: i32 = 6
+    /// How much moves with few visits are favored, in hundredths.
+    pub mcts_explore: i32 = 100
+    /// A move this many centipawns worse than another gets a prior 2.7 times smaller.
+    pub mcts_spread: i32 = 100
+    /// How many percent of the priors are the same for every move.
+    pub mcts_equal: i32 = 25
+    /// A lead of this many centipawns is worth 0.46 on the scale from -1 to 1.
+    pub mcts_scale: i32 = 120
+
     pub eval: EvalParams = EvalParams {}
 }
 

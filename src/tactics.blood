@@ -7,6 +7,7 @@
 //     bloodchess tactics ENGINE.exe WAC.epd --movetime 1000
 //     bloodchess tactics ENGINE.exe suites/lichess.epd --nodes 10000 --hash 1
 //     bloodchess tactics ENGINE.exe suites/themes.epd
+//     bloodchess tactics ENGINE.exe suites/lichess.epd --option "Use MCTS=true"
 //
 // If positions have a `theme`, as in the last file, it also prints the score of each theme.
 // Runs any UCI engine, so old versions can be compared with new ones. `epd.blood` reads the files.
@@ -15,7 +16,7 @@ namespace tactics
 
 /// Long enough for any answer on a busy machine.
 priv const PATIENCE_NS: u64 = 120_000_000_000
-priv const USAGE: str = "usage: bloodchess tactics ENGINE FILE.epd [--nodes N | --depth N | --movetime MS] [--hash MB]"
+priv const USAGE: str = "usage: bloodchess tactics ENGINE FILE.epd [--nodes N | --depth N | --movetime MS] [--hash MB] [--option NAME=VALUE].."
 
 priv struct Settings {
     engine: str
@@ -24,6 +25,8 @@ priv struct Settings {
     limit: str = "nodes 100000"
     /// Megabytes for the engine's table. `None` leaves the engine's own default.
     hash: Option<u64> = .None
+    /// UCI options for the engine, each as `NAME=VALUE`.
+    options: Vec<str> = []
 }
 
 /// `None` if the arguments make no sense.
@@ -34,6 +37,13 @@ priv fn settings(args: [str]) -> Option<Settings> {
     let limited = false
     for i in 1..args.len() / 2 {
         let name = args[2 * i]
+        if name == "--option" {
+            // A name cannot contain `=`, so the first one ends it.
+            let at = (try args[2 * i + 1].find("=")).ok() ?? 0
+            if at == 0 { return .None }
+            o.options.push(args[2 * i + 1].clone())
+            continue
+        }
         let n = (try std.num.parse_u64(args[2 * i + 1])).ok() ?? 0
         if n == 0 { return .None }
         if name == "--hash" && o.hash.is_none() {
@@ -94,6 +104,9 @@ priv fn exchange(mut e: Engine, text: str, last: str) -> str fails { std.sys.IoE
 priv fn answers(mut e: Engine, o: Settings, records: [epd.Record]) -> Vec<str> fails { Broken } {
     let _ = ask(mut e, "uci\n", "uciok")?
     if o.hash is .Some(mb) { let _ = ask(mut e, "setoption name Hash value $mb\nisready\n", "readyok")? }
+    for pair in o.options {
+        let _ = ask(mut e, "setoption name ${std.text.join(std.text.splitn(pair, "=", 2), " value ")}\nisready\n", "readyok")?
+    }
     let out: Vec<str> = []
     for r in records {
         let _ = ask(mut e, "ucinewgame\nisready\n", "readyok")?
@@ -115,7 +128,9 @@ priv fn report(o: Settings, records: [epd.Record], given: [str]) -> str {
     }
     out.push(by_theme(records, given))
     let table = if o.hash is .Some(mb) { " and Hash $mb" } else { "" }
-    out.push("Solved $solved of ${records.len()} (${percent(solved, records.len())}) with go ${o.limit}$table\n")
+    let more = ""
+    for pair in o.options { more.push(" and $pair") }
+    out.push("Solved $solved of ${records.len()} (${percent(solved, records.len())}) with go ${o.limit}$table$more\n")
     out
 }
 

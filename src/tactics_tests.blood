@@ -13,6 +13,9 @@ test "arguments" {
     assert settings(["a.exe", "b.epd", "--hash", "1", "--hash", "2"]).is_none()
     assert settings(["a.exe", "b.epd", "--nodes", "1", "--depth", "2"]).is_none()
     assert settings(["a.exe", "b.epd", "--nodes", "1", "--hash"]).is_none()
+    assert settings(["a.exe", "b.epd", "--option", "Use MCTS=true", "--nodes", "5", "--option", "EvalFile=a=b.net"]) is .Some(o)
+        && o.limit == "nodes 5" && o.options == ["Use MCTS=true", "EvalFile=a=b.net"]
+    for bad in ["Use MCTS", "=true", ""] { assert settings(["a.exe", "b.epd", "--option", bad.clone()]).is_none() }
     assert settings(["a.exe"]).is_none()
     assert settings(["a.exe", "b.epd", "--nodes"]).is_none()
     assert settings(["a.exe", "b.epd", "--nodes", "0"]).is_none()
@@ -37,6 +40,8 @@ test "the report names what was missed" {
         == "missed one: e3f3\nmissed position 3: e3f3\nSolved 1 of 3 (33.3%) with go nodes 100000\n"
     o.hash = .Some(1)
     assert report(o, records, ["e3d3", "e3d3", "e3d3"]) == "Solved 3 of 3 (100.0%) with go nodes 100000 and Hash 1\n"
+    o.options = ["Use MCTS=true"]
+    assert report(o, records, ["e3d3", "e3d3", "e3d3"]) == "Solved 3 of 3 (100.0%) with go nodes 100000 and Hash 1 and Use MCTS=true\n"
 }
 
 test "the report has a score for each theme, the worst first" {

@@ -1,0 +1,205 @@
+// Copyright (C) 2026 Faltiy
+// SPDX-License-Identifier: GPL-3.0-only
+
+namespace search
+
+priv fn tree_from(fen: str, limits: Limits) -> (Found, Tree)
+needs { std.sys.Clock, Control } fails { board.FenError } {
+    let b = board.Board.from_fen(fen)?
+    let s = Searcher.new(1)
+    let t = Tree.new(MAX_TREE)
+    let found = s.grow(mut t, mut b, limits)
+    (found, t)
+}
+
+test "the tree finds forced mates, for both colors" {
+    provide { std.sys.Clock.Fixed, Control.Quiet } {
+        for (fen, best, mate) in [
+            ("6k1/5ppp/8/8/8/8/8/R3K3 w - - 0 1", "a1a8", 1i32),
+            ("r3k3/8/8/8/8/8/5PPP/6K1 b - - 0 1", "a8a1", 1),
+            // It begins with a sacrifice.
+            ("kbK5/pp6/1P6/8/8/8/8/R7 w - - 0 1", "a1a6", 2),
+            // Mate on the hundredth ply beats the 50-move rule.
+            ("7k/8/6K1/8/8/8/8/R7 w - - 99 100", "a1a8", 1),
+        ] {
+            let (found, _) = tree_from(fen, Limits { nodes: 200_000 })?
+            std.test.assert_eq(fen, found.best.to_uci(), best)
+            std.test.assert_eq(fen, score.to_uci(found.score), "mate $mate")
+            // It does not go on after that.
+            assert found.nodes < 200_000
+        }
+    }
+}
+
+test "the tree proves a mate that lies deeper than its searches" {
+    provide { std.sys.Clock.Fixed, Control.Quiet } {
+        // Mate in 6 with the queen: 11 plies.
+        let (found, t) = tree_from("8/8/8/3k4/8/8/8/4KQ2 w - - 0 1", Limits { nodes: 3_000_000 })?
+        assert found.score > 300 && t.playouts > 0
+        // Two rooks: every line ends in mate soon.
+        let (sure, _) = tree_from("7k/8/8/8/8/8/R7/1R4K1 w - - 0 1", Limits { nodes: 3_000_000 })?
+        assert score.is_mate(sure.score) && sure.score > 0
+    }
+}
+
+test "the tree wins a queen, and takes a draw when it is losing" {
+    provide { std.sys.Clock.Fixed, Control.Quiet } {
+        let (won, _) = tree_from("4k3/8/8/3q4/4P3/8/8/4K3 w - - 0 1", Limits { nodes: 50_000 })?
+        assert won.best.to_uci() == "e4d5" && won.score > 0
+        // Perpetual check.
+        let (drawn, _) = tree_from("6k1/6p1/8/7Q/8/8/qr6/7K w - - 0 1", Limits { nodes: 100_000 })?
+        assert drawn.best.to_uci() == "h5e8" && drawn.score == 0
+        // No move can win anymore.
+        let (late, _) = tree_from("7k/8/8/8/8/3Q4/8/K7 w - - 99 120", Limits { nodes: 20_000 })?
+        assert late.score == 0
+    }
+}
+
+test "finished games have no best move in a tree either" {
+    provide { std.sys.Clock.Fixed, Control.Quiet } {
+        let (mated, _) = tree_from("R5k1/5ppp/8/8/8/8/8/4K3 b - - 0 1", Limits { nodes: 1000 })?
+        assert mated.best.is_none() && mated.score == score.mated_at(0)
+        let (stale, _) = tree_from("7k/5Q2/6K1/8/8/8/8/8 b - - 0 1", Limits { nodes: 1000 })?
+        assert stale.best.is_none() && stale.score == score.DRAW
+    }
+}
+
+/// What must hold for every position of a tree.
+priv fn assert_tree(t: Tree) needs { std.test.Asserts } {
+    for i in 0..t.nodes.len() {
+        let n = t.nodes[i]
+        assert n.value >= -1.0 && n.value <= 1.0 && n.prior >= 0.0 && n.prior <= 1.0
+        if n.count == 0 { continue }
+        let visits: u64 = 1
+        let shares = 0.0
+        let best = -score.INF
+        let open: u64 = 0
+        for k in n.first.to_u64()..n.first.to_u64() + n.count.to_u64() {
+            let c = t.nodes[k]
+            assert k > i && !c.played.is_none()
+            visits += c.visits.to_u64()
+            shares += c.prior
+            if c.is_proven() { best = std.num.max(best, -c.proof) } else { open += 1 }
+        }
+        assert shares > 0.999 && shares < 1.001
+        // Visits to a position with a certain result go no further.
+        assert n.visits.to_u64() == visits || n.is_proven() && n.visits.to_u64() > visits
+        if best > score.PROVEN_BOUND || open == 0 { assert n.proof == best } else { assert !n.is_proven() }
+    }
+    assert t.nodes[0].visits.to_u64() == t.playouts + 1
+}
+
+test "visits, shares and proofs of a tree add up" {
+    provide { std.sys.Clock.Fixed, Control.Quiet } {
+        for fen in [
+            STARTPOS, KIWIPETE,
+            "6k1/6p1/8/7Q/8/8/qr6/7K w - - 0 1",
+            "8/8/8/3k4/8/8/8/R3K3 w - - 97 100",
+            "r5rk/5p1p/5R2/4B3/8/8/7P/7K w - - 0 1",
+        ] {
+            let (found, t) = tree_from(fen, Limits { nodes: 60_000, lines: 2 })?
+            assert_tree(t)
+            assert t.playouts > 5 && !found.best.is_none()
+        }
+    }
+}
+
+test "a tree gives a legal move and an intact board wherever it is stopped" {
+    provide { std.sys.Clock.Fixed, Control.Quiet } {
+        let s = Searcher.new(1)
+        let b = board.Board.from_fen(KIWIPETE)?
+        let hash = b.hash
+        let nodes: u64 = 1
+        while nodes < 40_000 {
+            let t = Tree.new(MAX_TREE)
+            let found = s.grow(mut t, mut b, Limits { nodes })
+            assert found.nodes == nodes
+            assert movegen.parse_uci(b, found.best.to_uci())? == found.best
+            assert b.hash == hash && b.history_len == 0 && b.broken_invariant() == Option.None
+            if t.playouts > 0 { assert_tree(t) }
+            nodes = nodes * 3 / 2 + 1
+        }
+        // The table is back, so the normal search works as usual.
+        assert !s.run(mut b, Limits { depth: 3 }).best.is_none()
+    }
+}
+
+test "a full tree searches its ends deeper instead" {
+    provide { std.sys.Clock.Fixed, Control.Quiet } {
+        let b = board.Board.from_fen(KIWIPETE)?
+        let s = Searcher.new(1)
+        // Room for the root's moves and one position more.
+        let t = Tree.new(2 * MAX_MOVES)
+        let found = s.grow(mut t, mut b, Limits { nodes: 300_000 })
+        assert t.nodes.len() <= 2 * MAX_MOVES && t.playouts > 20 && found.nodes == 300_000
+        assert movegen.parse_uci(b, found.best.to_uci())? == found.best
+        for i in 0..t.nodes.len() { if t.nodes[i].count == 0 && t.nodes[i].visits > 2 { return } }
+        assert false
+    }
+}
+
+test "the lines of a tree are legal, different and sorted" {
+    for fen in [KIWIPETE, "6k1/5ppp/8/8/8/8/8/R3K3 w - - 0 1", "8/8/8/8/8/5k2/7p/7K w - - 0 1"] {
+        provide { std.sys.Clock.Fixed, Recorder } {
+            let (found, t) = tree_from(fen, Limits { nodes: 60_000, lines: 4 })?
+            let b = board.Board.from_fen(fen)?
+            for text in Seen.all().lines() {
+                let (played, all) = playable(mut b, text)
+                std.test.assert_eq("$fen, line $text", played, all)
+                assert all > 0
+            }
+            let best = t.ranked(0, 4)
+            assert best.len() <= 4 && t.nodes[best[0]].played == found.best
+            for i in 1..best.len() {
+                assert best[i] != best[i - 1] && !is_better(t.nodes[best[i]], t.nodes[best[i - 1]])
+            }
+        }
+    }
+}
+
+test "a tree respects searchmoves and the time" {
+    provide { std.sys.Clock.Fixed, Control.Quiet } {
+        let s = Searcher.new(1)
+        let b = board.Board.from_fen("6k1/5ppp/8/8/8/8/8/R3K3 w - - 0 1")?
+        s.only = [movegen.parse_uci(b, "a1a2")?, movegen.parse_uci(b, "a1a3")?]
+        let found = s.run_tree(mut b, Limits { nodes: 20_000 })
+        assert s.only.contains(found.best)
+        // The soft limit is over before the first playout, but the root's search counts.
+        s.only.clear()
+        assert s.run_tree(mut b, Limits { soft_ms: 0 }).best.to_uci() == "a1a8"
+        let start = board.Board.startpos()
+        assert !s.run_tree(mut start, Limits { soft_ms: 0 }).best.is_none()
+    }
+}
+
+test "values keep the order of scores and can be turned back" {
+    let p = params.DEFAULT
+    let last = -1.0
+    for s in [-29_000i32, -1_500, -300, -40, 0, 1, 40, 300, 1_500] {
+        let v = to_value(s, p)
+        assert v >= last && v >= -1.0 && v <= 1.0
+        last = v
+        if s.abs() < 1_000 { assert (to_score(v, p) - s).abs() <= 1 }
+        assert !score.is_proven(to_score(v, p))
+    }
+    assert to_value(0, p) == 0.0
+    for v in [-1.0f64, 1.0] { assert !score.is_proven(to_score(v, p)) }
+}
+
+test "a tree plays whole games against itself" {
+    provide { std.sys.Clock.Fixed, Control.Quiet } {
+        // The last one is almost over, and the 50-move rule is near in the one before.
+        for fen in [STARTPOS, "r1bq1rk1/pp2ppbp/2np1np1/8/3NP3/2N1BP2/PPPQ2PP/R3KB1R w KQ - 3 9", "4k3/8/8/8/8/2N5/1B6/4K3 w - - 80 120", "8/5k2/8/8/3R4/4K3/3P4/7r w - - 0 1"] {
+            let s = Searcher.new(1)
+            let b = board.Board.from_fen(fen)?
+            for _ in 0..60 {
+                if rules.outcome(mut b) != rules.Outcome.Ongoing { break }
+                let found = s.run_tree(mut b, Limits { nodes: 3_000 })
+                assert movegen.is_legal(b, movegen.parse_uci(b, found.best.to_uci())?)
+                b.make_move(found.best)
+                b.compact_history()
+                assert b.broken_invariant() == Option.None
+            }
+        }
+    }
+}

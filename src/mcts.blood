@@ -1,0 +1,364 @@
+// Copyright (C) 2026 Faltiy
+// SPDX-License-Identifier: GPL-3.0-only
+
+// The experimental option `Use MCTS`: a tree of positions that grows where it looks most promising
+// ("Monte Carlo tree search"), but without any chance in it. What a position is worth comes from a
+// shallow alpha-beta search, and which moves deserve a look first from quiescence search.
+// Section 4.33 of docs/writeup.md.
+//
+// Each playout walks down from the root to a position without a judgment, judges it, and carries the
+// result back up. It is a tree and not a graph, so a position has one way to it, and repetitions and the
+// 50-move rule are exact. docs/dag-search.md is about a graph.
+
+namespace search
+
+/// `TreeNode.proof` if the result is not certain.
+priv const NO_PROOF: i32 = score.INF
+
+/// The most positions in the tree, about 160 MB. When it is full it stops growing, and its ends are
+/// searched deeper instead.
+priv const MAX_TREE: u64 = 4_000_000
+
+/// A position in the tree. Every value is for the side to move in it: from -1, lost, to 1, won.
+@derive(Copy)
+pub struct TreeNode {
+    /// The move that leads here. `MOVE_NONE` at the root.
+    priv played: Move
+    /// How many moves follow, at `first` and right after it. 0 until they are looked at.
+    priv count: u16 = 0
+    priv first: u32 = 0
+    /// How many playouts came through here or ended here.
+    priv visits: u32 = 0
+    /// A certain result, as a score counted from the root, or `NO_PROOF`.
+    priv proof: i32 = NO_PROOF
+    /// Which share of its parent's visits this move deserves before anything is known of it.
+    priv prior: f64 = 1.0
+    /// What the position's own search said.
+    priv own: f64 = 0.0
+    /// The average of `own` and of what the playouts below found. Before the first visit, a guess.
+    priv value: f64 = 0.0
+}
+
+pub fn TreeNode.is_proven(n: TreeNode) -> bool { n.proof != NO_PROOF }
+/// Whether the side to move is certain to win, or to lose.
+priv fn TreeNode.is_won(n: TreeNode) -> bool { n.is_proven() && n.proof > score.PROVEN_BOUND }
+priv fn TreeNode.is_lost(n: TreeNode) -> bool { n.proof < -score.PROVEN_BOUND }
+
+priv fn TreeNode.prove(mut n: TreeNode, proof: i32, p: params.TuneParams) {
+    n.proof = proof
+    n.value = to_value(proof, p)
+}
+
+/// The root comes first, and the moves of a position are next to each other.
+pub struct Tree {
+    priv nodes: Vec<TreeNode>
+    /// See `MAX_TREE`.
+    priv most: u64
+    /// The nodes of the current playout, from the root on.
+    priv path: Vec<u64>
+    priv playouts: u64
+    /// The lengths of all playouts together.
+    priv plies: u64
+}
+
+pub fn Tree.new(most: u64) -> Tree {
+    Tree { nodes: [TreeNode { played: MOVE_NONE }], most, path: Vec.with_capacity(score.MAX_PLY), playouts: 0, plies: 0 }
+}
+
+/// What a score is worth on the scale of the tree. An average needs one on which a large lead does not
+/// count many times as much as a small one.
+priv fn to_value(s: i32, p: params.TuneParams) -> f64 {
+    2.0 / (1.0 + std.f64.exp(-s.to_f64() / params.live(p).mcts_scale.to_f64())) - 1.0
+}
+
+/// The opposite of `to_value`. Never a proven score.
+priv fn to_score(value: f64, p: params.TuneParams) -> i32 {
+    let v = std.f64.max(std.f64.min(value, 0.999_999), -0.999_999)
+    eval.adjust(std.f64.round(params.live(p).mcts_scale.to_f64() * std.f64.ln((1.0 + v) / (1.0 - v))).to_i32())
+}
+
+/// Which move to follow next (PUCT): one that did well, or one that had fewer visits than it deserves.
+/// Moves with a certain win for one side need none. `None` if that is all of them.
+priv fn Tree.pick(t: Tree, at: u64, p: params.TuneParams) -> Option<u64> {
+    let n = t.nodes[at]
+    let reach = params.live(p).mcts_explore.to_f64() / 100.0 * std.f64.sqrt(n.visits.to_f64())
+    let best: Option<u64> = .None
+    let most = 0.0
+    for i in n.first.to_u64()..n.first.to_u64() + n.count.to_u64() {
+        let c = t.nodes[i]
+        if c.is_won() || c.is_lost() { continue }
+        let promise = reach * c.prior / (1.0 + c.visits.to_f64()) - c.value
+        if best.is_none() || promise > most {
+            best = .Some(i)
+            most = promise
+        }
+    }
+    best
+}
+
+/// Works a node out again from the moves below it.
+priv fn Tree.update(mut t: Tree, at: u64, p: params.TuneParams) {
+    let n = t.nodes[at]
+    if n.count == 0 { return }
+    let sum = n.own
+    let visits = 1.0
+    let best = -score.INF
+    let open: u64 = 0
+    for i in n.first.to_u64()..n.first.to_u64() + n.count.to_u64() {
+        let c = t.nodes[i]
+        if c.is_proven() { best = std.num.max(best, -c.proof) } else { open += 1 }
+        // Nobody would play a move that is certain to lose, however often it was tried before.
+        if c.is_won() { continue }
+        sum -= c.value * c.visits.to_f64()
+        visits += c.visits.to_f64()
+    }
+    if best > score.PROVEN_BOUND || open == 0 {
+        t.nodes[at].prove(best, p)
+    } else {
+        t.nodes[at].value = sum / visits
+    }
+}
+
+/// Whether move `a` is the better one to play. A certain win comes first and a certain loss last. Among
+/// the others it is the one with more visits: it kept its promise for longer.
+priv fn is_better(a: TreeNode, b: TreeNode) -> bool {
+    let (x, y) = (class_of(a), class_of(b))
+    if x != y { return x > y }
+    if x != 1 { return a.proof < b.proof }
+    a.visits > b.visits || a.visits == b.visits && a.value < b.value
+}
+
+priv fn class_of(n: TreeNode) -> u64 { if n.is_lost() { 2 } else if n.is_won() { 0 } else { 1 } }
+
+/// The moves from a position, best first, but at most `most`.
+pub fn Tree.ranked(t: Tree, at: u64, most: u64) -> Vec<u64> {
+    let n = t.nodes[at]
+    let out: Vec<u64> = []
+    for i in n.first.to_u64()..n.first.to_u64() + n.count.to_u64() {
+        out.push(i)
+        let place = out.len() - 1
+        while place > 0 && is_better(t.nodes[i], t.nodes[out[place - 1]]) {
+            out.swap(place - 1, place)
+            place -= 1
+        }
+        if out.len() > most { out.truncate(most) }
+    }
+    out
+}
+
+/// The line that begins with the move to `from`, as far as playouts went.
+priv fn Tree.line(t: Tree, from: u64) -> Vec<Move> {
+    let out: Vec<Move> = [t.nodes[from].played]
+    let at = from
+    while t.nodes[at].count > 0 {
+        at = t.ranked(at, 1)[0]
+        if t.nodes[at].visits == 0 && !t.nodes[at].is_proven() { break }
+        out.push(t.nodes[at].played)
+    }
+    out
+}
+
+/// The score of the move to `at`, for the side that plays it.
+priv fn Tree.score_of(t: Tree, at: u64, p: params.TuneParams) -> i32 {
+    let n = t.nodes[at]
+    if n.is_proven() { -n.proof } else { to_score(-n.value, p) }
+}
+
+/// `Searcher.run` with a tree. One thread, and it always starts with a new tree. `Limits.depth` and
+/// `Limits.mate` mean nothing here, and `Limits.adapt` is ignored.
+pub fn Searcher.run_tree(mut s: Searcher, mut b: board.Board, limits: Limits) -> Found
+needs { std.sys.Clock, Control } {
+    let tree = Tree.new(MAX_TREE)
+    s.grow(mut tree, mut b, limits)
+}
+
+pub fn Searcher.grow(mut s: Searcher, mut t: Tree, mut b: board.Board, limits: Limits) -> Found
+needs { std.sys.Clock, Control } {
+    s.match_table(b, limits)
+    let shared = s.lend()
+    s.begin(shared, b, limits)
+    let found = s.think_in(shared, mut t, mut b)
+    s.take_back(move shared)
+    found
+}
+
+priv fn Searcher.think_in(mut s: Searcher, shared: Shared, mut t: Tree, mut b: board.Board) -> Found
+needs { std.sys.Clock, Control } {
+    let checked = b.in_check(b.side)
+    let found = Found { best: MOVE_NONE, score: score.DRAW, depth: 0, nodes: 0 }
+    let legal = MoveList.new()
+    movegen.legal(b, mut legal)
+    if legal.is_empty() {
+        if checked { found.score = score.mated_at(0) }
+        return found
+    }
+    for i in 0..legal.len() {
+        if s.allows(legal.at(i)) {
+            s.line.push(legal.at(i))
+            break
+        }
+    }
+    if s.line.is_empty() { return found }
+
+    // The root's own search. Its move is the answer if there is no time for a playout.
+    for depth in 1..=s.tune().mcts_depth.to_u64() {
+        found.score = s.deepen(shared, mut b, depth, found.score, checked)
+        if s.stopped { break }
+        found.depth = depth
+    }
+    t.nodes[0].visits = 1
+    t.nodes[0].own = to_value(found.score, s.params)
+    t.nodes[0].value = t.nodes[0].own
+    let many = s.limits.lines > 1
+    if !s.stopped && (many || !score.is_proven(found.score)) && s.expand(shared, mut t, mut b, 0, 0) {
+        t.update(0, s.params)
+        let next_report: u64 = 1
+        while !s.is_tree_done(t) && s.playout(shared, mut t, mut b) {
+            if t.playouts < next_report { continue }
+            next_report *= 2
+            s.show(shared, t, mut found)
+        }
+    }
+    if t.playouts > 0 || t.nodes[0].is_proven() {
+        s.show(shared, t, mut found)
+    } else {
+        let _ = s.report(shared, std.num.max(found.depth, 1), found.score, tt.Bound.Exact, if many { 1 } else { 0 })
+    }
+    found.best = s.line[0]
+    found.nodes = s.nodes
+    found.ponder = answer_in(mut b, s.line)
+    found
+}
+
+/// Whether another playout is not worth it or not allowed.
+priv fn Searcher.is_tree_done(s: Searcher, t: Tree) -> bool needs { std.sys.Clock } {
+    if s.nodes >= s.limits.soft_nodes || t.nodes[0].is_proven() && s.limits.lines < 2 { return true }
+    !s.limits.ponder && s.elapsed_ms().saturating_sub(s.pondered_ms) >= s.limits.soft_ms
+}
+
+/// Reports the best lines so far, and keeps the best one in `line` and `found`. The depth shown is the
+/// average length of a playout and the search at its end.
+priv fn Searcher.show(mut s: Searcher, shared: Shared, t: Tree, mut found: Found) needs { std.sys.Clock, Control } {
+    found.depth = s.tune().mcts_depth.to_u64() + t.plies / std.num.max(t.playouts, 1)
+    let best = t.ranked(0, s.limits.lines)
+    for i in 0..best.len() {
+        s.line = t.line(best[i])
+        let value = t.score_of(best[i], s.params)
+        if i == 0 { found.score = value }
+        let _ = s.report(shared, found.depth, value, tt.Bound.Exact, if s.limits.lines > 1 { i + 1 } else { 0 })
+    }
+    s.line = t.line(best[0])
+}
+
+/// One step of the search. Leaves the board as it was. Returns whether the search may go on. If not,
+/// the tree is as before.
+priv fn Searcher.playout(mut s: Searcher, shared: Shared, mut t: Tree, mut b: board.Board) -> bool
+needs { std.sys.Clock, Control } {
+    t.path.clear()
+    t.path.push(0)
+    let at: u64 = 0
+    let ply: u64 = 0
+    loop {
+        if ply > 0 {
+            if t.nodes[at].visits == 0 || t.nodes[at].is_proven() { break }
+            if t.nodes[at].count == 0 {
+                if !s.expand(shared, mut t, mut b, at, ply) { break }
+                // A mate on the next move, for example.
+                t.update(at, s.params)
+                if t.nodes[at].is_proven() { break }
+            }
+        }
+        let .Some(next) = t.pick(at, s.params) else { break }
+        s.stack.enter(ply, b.in_check(b.side))
+        make(mut s, mut b, ply, t.nodes[next].played)
+        ply += 1
+        at = next
+        t.path.push(at)
+    }
+    // Every move of the root has a certain result.
+    if ply == 0 { return false }
+
+    if !s.stopped {
+        if t.nodes[at].is_proven() { s.enter(ply) } else { s.judge(shared, mut t, mut b, at, ply) }
+    }
+    for i in 0..ply { b.unmake_move(t.nodes[t.path[ply - i]].played) }
+    if s.stopped { return false }
+    t.playouts += 1
+    t.plies += ply
+    for i in 0..=ply {
+        let n = t.path[ply - i]
+        t.nodes[n].visits += 1
+        if i > 0 { t.update(n, s.params) }
+    }
+    true
+}
+
+/// Asks a search what the position of an end of the tree is worth. One that cannot grow is searched a ply
+/// deeper each time.
+priv fn Searcher.judge(mut s: Searcher, shared: Shared, mut t: Tree, mut b: board.Board, at: u64, ply: u64)
+needs { std.sys.Clock, Control } {
+    if s.is_draw(mut b, ply) {
+        s.enter(ply)
+        t.nodes[at].prove(s.draw_at(ply), s.params)
+        return
+    }
+    let depth = std.num.min(s.tune().mcts_depth.to_u64() + t.nodes[at].visits.to_u64(), score.MAX_PLY - 1)
+    let value = negamax(mut s, shared, mut b, depth, ply, -score.INF, score.INF, Node.Pv, b.in_check(b.side))
+    if s.stopped { return }
+    if score.is_proven(value) { t.nodes[at].prove(value, s.params) } else {
+        t.nodes[at].own = to_value(value, s.params)
+        t.nodes[at].value = t.nodes[at].own
+    }
+}
+
+/// Adds the moves of a position, each with a first guess from quiescence search. Returns `false` and adds
+/// nothing if there are none, or no room for them, or the search was stopped.
+priv fn Searcher.expand(mut s: Searcher, shared: Shared, mut t: Tree, mut b: board.Board, at: u64, ply: u64) -> bool
+needs { std.sys.Clock, Control } {
+    if t.nodes.len() + MAX_MOVES > t.most || ply + 2 >= score.MAX_PLY { return false }
+    let checked = b.in_check(b.side)
+    s.stack.enter(ply, checked)
+    s.moves[ply].clear()
+    movegen.legal(b, mut s.moves[ply])
+    if s.moves[ply].is_empty() {
+        t.nodes[at].prove(if checked { score.mated_at(ply) } else { s.draw_at(ply) }, s.params)
+        return false
+    }
+    let first = t.nodes.len()
+    let best = -score.INF
+    for i in 0..s.moves[ply].len() {
+        let m = s.moves[ply].at(i)
+        if ply == 0 && !s.allows(m) { continue }
+        make(mut s, mut b, ply, m)
+        s.leaf = ply + 1
+        // How much worse than hopeless a move is does not matter.
+        let low = std.num.max(best - HOPELESS, -score.INF)
+        let value = quiesce(mut s, shared, mut b, ply + 1, -score.INF, -low, .None)
+        b.unmake_move(m)
+        if s.stopped {
+            t.nodes.truncate(first)
+            return false
+        }
+        best = std.num.max(best, -value)
+        // `prior` holds the score until all are known.
+        let child = TreeNode { played: m, prior: -value.to_f64(), value: to_value(value, s.params) }
+        if score.is_proven(value) { child.prove(value, s.params) }
+        t.nodes.push(child)
+    }
+    let sum = 0.0
+    for i in first..t.nodes.len() {
+        let behind = t.nodes[i].prior - best.to_f64()
+        t.nodes[i].prior = std.f64.exp(behind / s.tune().mcts_spread.to_f64())
+        sum += t.nodes[i].prior
+    }
+    // A sacrifice looks bad at first, so every move gets some part of an equal share.
+    let equal = s.tune().mcts_equal.to_f64() / 100.0
+    let count = (t.nodes.len() - first).to_f64()
+    for i in first..t.nodes.len() { t.nodes[i].prior = (1.0 - equal) * t.nodes[i].prior / sum + equal / count }
+    t.nodes[at].first = first.to_u32()
+    t.nodes[at].count = (t.nodes.len() - first).to_u16()
+    true
+}
+
+/// A move this many centipawns behind the best one gets next to no share of the visits.
+priv const HOPELESS: i32 = 1_000

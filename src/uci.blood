@@ -55,6 +55,7 @@ pub fn banner() -> str {
     out.push("option name Personality type combo default ${params.PERSONALITIES[0].name}")
     for p in params.PERSONALITIES { out.push(" var ${p.name}") }
     out.push("\n")
+    out.push("option name Use MCTS type check default false\n")
     out.push("option name UCI_Chess960 type check default false\n")
     out.push("option name EvalFile type string default $NO_FILE\n")
     out.push("option name BookFile type string default $NO_FILE\n")
@@ -89,6 +90,8 @@ pub struct Session {
     priv show_odds: bool
     /// How much stronger than the opponent we are, from `ContemptElo`.
     priv lead_elo: i32
+    /// From `Use MCTS`.
+    priv use_tree: bool
     /// From `UCI_Chess960`. Counts from the next `position` or `ucinewgame`.
     priv chess960: bool
     /// The opening book from `BookFile`.
@@ -105,6 +108,7 @@ pub fn Session.new() -> Session {
         lines: 1
         show_odds: false
         lead_elo: 0
+        use_tree: false
         chess960: false
         book: .None
     }
@@ -115,7 +119,8 @@ pub fn Session.new() -> Session {
 pub fn Session.handle(mut s: Session, line: str, link: Link)
 needs { std.sys.Stdio, std.sys.Clock, std.sys.Fs, std.tasks.Tasks } {
     let words = split_words(line)
-    if s.helpers.is_empty() || words.is_empty() || words[0] != "go" || is_perft(words) {
+    // The tree has only one thread, so helpers stay idle.
+    if s.helpers.is_empty() || s.use_tree || words.is_empty() || words[0] != "go" || is_perft(words) {
         s.handle_alone(line, link)
         return
     }
@@ -273,6 +278,7 @@ priv fn set_option(mut s: Session, words: Vec<str>) {
             }
         }
         "uci_showwdl" => { if truth(value) is .Some(on) { s.show_odds = on } }
+        "use mcts" => { if truth(value) is .Some(on) { s.use_tree = on } }
         "uci_chess960" => { if truth(value) is .Some(on) { s.chess960 = on } }
         _ => {
             // Changing a number forgets what was learned, so it also clears the hash table.
@@ -594,12 +600,20 @@ priv fn Session.go(mut s: Session, words: Vec<str>, link: Link) needs { std.sys.
 
 priv fn Session.odds_for(s: Session) -> Option<i32> { if s.show_odds { .Some(wdl.material(s.board)) } else { .None } }
 
+/// Whether `Use MCTS` is on and applies. A tree has no depth, and proving a mate is not what it is good at,
+/// so `go depth` and `go mate` use the normal search.
+priv fn Session.grows_tree(s: Session, limits: search.Limits) -> bool {
+    s.use_tree && limits.mate == 0 && limits.depth == (search.Limits {}).depth
+}
+
 /// Searches with one thread, and gives the answer that is due.
 priv fn Session.think(mut s: Session, limits: search.Limits, link: Link, crew: search.Crew) -> str
 needs { std.sys.Stdio, std.sys.Clock } {
     let pieces = s.odds_for()
     let setup = s.board.setup
-    provide { Listening(link, pieces, crew, limits.nodes, setup) } { answer_of(s.searcher.run(mut s.board, limits), setup) }
+    provide { Listening(link, pieces, crew, limits.nodes, setup) } {
+        answer_of(if s.grows_tree(limits) { s.searcher.run_tree(mut s.board, limits) } else { s.searcher.run(mut s.board, limits) }, setup)
+    }
 }
 
 /// The same with the helpers.
