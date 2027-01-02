@@ -108,6 +108,7 @@ Commit `7dac46b` of `main`. The project is still changing, and this is not a rel
 | `src/score.blood` | Score limits, mate distances, UCI score text | Overflow checks stay on |
 | `src/tt.blood` | Transposition table: 16 bytes per slot, one result in each, any size from 1 to 1024 MB. Threads can share it without locks (section 4.29) | `std.u64.mul_hi` indexing (no `%`), `std.sync.Atomic<u64>` |
 | `src/eval.blood` | Material, piece-square bonuses, mobility, passed and isolated pawns, rook files and king distance to passed pawns, tapered from middlegame to endgame, and the drive against a bare king | Pure `Copy` arithmetic |
+| `src/king_safety.blood` | What each side attacks, for mobility and for the danger to the kings (section 4.5) | Both are counted in one pass over the pieces |
 | `src/blocked.blood` | Whether a position is blocked for good, so that extra pieces do not help (section 4.31) | Tested against a solver that tries every move |
 | `src/endings.blood` | Whether the weaker side holds a known ending although it is a rook, a queen or two knights down (section 4.34) | Tested with known studies; compared with exact results |
 | `src/evals.blood` | A small table of evaluations of recent positions, classical or by a net | Tested to match `evaluate`, and a net search without it, exactly |
@@ -236,7 +237,8 @@ Add terms in this order, each measured before the next: tapered piece-square tab
 | Rooks on open files, 25 and 8 centipawns, and half-open ones, 12 and 11 | A file without its own pawns is a rook's way into the enemy position. Closest term: mobility, which counts the squares but not that they stay free. | +27 ± 17, see section 7.1 |
 | Distance of both kings to passed pawns, in the endgame | A pawn that its king escorts, and the enemy king cannot reach, wins games. Closest terms: passed pawns, which looks at the path and not at the kings, and the king's piece-square bonuses, which do not know where the pawns are. | +12 ± 10, see section 7.1 |
 | Driving a bare king: 30 centipawns per step from the center, or 60 per step towards a corner of the bishop's color with bishop and knight, and 20 per step the kings are closer | Without it the score hardly moves while the engine shuffles, and won endings end as draws. Closest term: the king's piece-square bonuses, which do not know where the other king is or which corner is right. Counts only when one side has a bare king and the other can force mate. Not for strength, but to win such endings: see section 7.7. | Nothing lost: +7 ± 9, see section 7.1 |
-| Blocked positions: 1/16 of the whole score, without mobility | Extra pieces are worth nothing if no pawn can ever move and nobody can get at one. Closest term: mobility, which counts a piece's squares but not whether they lead anywhere. Not for strength, but to know such draws: see section 4.31. | Nothing lost, because it never mattered in 1,000 games, see section 7.1 |
+| Danger to the enemy king, 0 to 150 centipawns in the middlegame, from the square of what is counted: pieces that attack squares near the king, squares beside it that only the king guards, and safe checks, less the pawns right in front. Only with a queen | Several attackers together win games, one alone does not. Closest terms: mobility, which counts squares wherever they are, and the king's piece-square bonuses, which do not know what attacks it. `evaluate_within` allows for it only while there is a queen, and less as pieces go. How it was fitted is in `docs/training.md`. | +18 ± 13, see section 7.1 |
+| Blocked positions: 1/16 of the whole score, without mobility and king danger | Extra pieces are worth nothing if no pawn can ever move and nobody can get at one. Closest term: mobility, which counts a piece's squares but not whether they lead anywhere. Not for strength, but to know such draws: see section 4.31. | Nothing lost, because it never mattered in 1,000 games, see section 7.1 |
 
 ### 4.6 Measuring Strength
 
@@ -497,8 +499,8 @@ Sizes and alignments in bytes, from `std.mem.size_of` and `align_of` on x86-64 L
 | `stack.SearchStack` | 3,264 | 8 | 136 frames, inside `Searcher` |
 | A slot of `tt.Table` | 16 | 8 | Two `Atomic<u64>` (section 4.29). No `TTCluster`: a position has one slot, and four slots fill a line |
 | `tt.Table` | 32 | 8 | The slots are on the heap |
-| `ordering.Ordering` | 600 | 8 | 528 of it is a copy of `TuneParams`, which only a tuning build reads. Heap tables: counters 1,536, history 131,072, captures 18,432 |
-| `search.Searcher` | 5,360 | 8 | One per search, with two copies of `TuneParams`. Correction history is on the heap: 196,608 |
+| `ordering.Ordering` | 664 | 8 | 592 of it is a copy of `TuneParams`, which only a tuning build reads. Heap tables: counters 1,536, history 131,072, captures 18,432 |
+| `search.Searcher` | 5,488 | 8 | One per search, with two copies of `TuneParams`. Correction history is on the heap: 196,608 |
 
 - **Padding:** Blood orders fields itself, so sorting them by hand saves nothing: `{ u8, u64, u8 }` takes 16 bytes, not the 24 of C.
 - **Alignment:** `@align(64)` works, also for the elements of a `Vec`. We do not use it.
@@ -1059,7 +1061,7 @@ The tree is worse in every cell, and each difference is larger than its 95% inte
 
 ### 4.34 Endings That Are Held
 
-Without pawns, a rook against a bishop or a knight is usually a draw, and two knights cannot force mate at all. The sum of the pieces says 1.5 to 6 pawns, so the engine may trade a winning position for one of these (BC-115). `src/endings.blood` recognizes places where the weaker side is safe. The evaluation then keeps 1/16 of the score and no mobility, as in a blocked position (section 4.31), with or without a net.
+Without pawns, a rook against a bishop or a knight is usually a draw, and two knights cannot force mate at all. The sum of the pieces says 1.5 to 6 pawns, so the engine may trade a winning position for one of these (BC-115). `src/endings.blood` recognizes places where the weaker side is safe. The evaluation then keeps 1/16 of the score and nothing for mobility or king danger, as in a blocked position (section 4.31), with or without a net.
 
 | Stronger side | Against | Held if |
 |---|---|---|
@@ -1348,6 +1350,9 @@ One row per tested change, rejected ones included. All matches use `scripts/matc
 | 2027-01-02 | Knight outposts, 20 centipawns in the middlegame and 12 in the endgame (BC-136) | The same build without it (`b524748`) | 10,000 nodes, 10,300 for the old build | 1,426 | 493 / 392 / 541 | -12 ± 15 | Rejected | Seed 1361. For a knight on its ranks 4 to 6 that a pawn defends and no enemy pawn can ever attack. The weights of this and the next two rows were fitted with `tune`, all others fixed, to 10,400 new games of our own (`datagen` seeds 1361 to 1364). On the games held back from the fit this term lowered the error most, from 0.0854062 to 0.0853156, and it still lost the match. 1.03 times the CPU time per node (median of 15 alternating runs of `bench 15`, the middle half from 1.02 to 1.05). `bench` would go from 194,091 to 214,691. Seeds and limits of all three matches were chosen before the first game. The code of all three is in commit `fd6bf75`, with a switch for each. |
 | 2027-01-02 | Bad bishops: 2 centipawns in the middlegame and 7 in the endgame for each own pawn on the bishop's color above or below four (BC-136) | The same build without it (`b524748`) | 10,000 nodes, 10,300 for the old build | 1,906 | 642 / 584 / 680 | -7 ± 12 | Rejected | Seed 1362. Error on the held-back games 0.0853394. Counting blocked pawns in the center twice did not fit better, so that was not played. 1.03 times the CPU time per node (the middle half from 1.00 to 1.04). `bench` would go to 190,024. |
 | 2027-01-02 | Trapped pieces: a bishop on a7 or h7 behind a pawn on b6 or g6, 60 centipawns, and a rook shut in by its own king, 25 and 7 (BC-136) | The same build without it (`b524748`) | 10,000 nodes, 10,400 for the old build | 1,352 | 444 / 416 / 492 | -12 ± 15 | Rejected | Seed 1363. Error on the held-back games 0.0853987, hardly lower than without it. The bishop is too rare to fit: 237 of 748,000 positions, so its weight is a guess. 1.04 times the CPU time per node (the middle half from 1.01 to 1.07). `bench` would go to 192,120. |
+| 2027-01-02 | Danger to the kings: near attackers, weak squares, safe checks and the pawns in front, summed and squared, at most 150 centipawns, fitted to our own games (BC-107) | The same build without it (`b524748`) | 10,000 nodes, 10,800 for the old build | 2,098 | 808 / 581 / 709 | +16 ± 12 | Accepted | Seed 1070. First version, which skipped the term only where 250 centipawns could not matter. It took about 1.095 times the CPU time per node, so the old build got slightly too few nodes. Cloud machine with 4 cores. |
+| 2027-01-02 | The same, skipped more often: without a queen the limit stays at 100, and it falls with the phase (BC-107) | The same build without it (`b524748`) | 10,000 nodes, 10,900 for the old build | 1,968 | 765 / 539 / 664 | +18 ± 13 | Accepted | Seed 1071, the match that decides. 1.07 and 1.09 times the CPU time per node at depth 13 (two runs on one core each, medians of 21 alternating runs). `bench` goes from 194,091 to 195,873, and all 18 hidden mates are still found. The match ended early, which overstates a gain. Not tried on the clock or with the numbers tuned by games. Cloud machine with 4 cores. |
+| 2027-01-02 | The same, with longer searches (BC-107) | The same build without it (`b524748`) | 40,000 nodes, 43,600 for the old build | 814 | 303 / 259 / 252 | +22 ± 19 | Accepted | Seed 2071, with `--elo0 -10 --elo1 0`, a test that nothing is lost. It ended early too. |
 
 #### Gains of the accepted changes
 
@@ -1357,9 +1362,9 @@ Each bar is one match from the table above: a change against the build without i
 %%{init: {"themeVariables": {"xyChart": {"plotColorPalette": "#4477aa"}}}}%%
 xychart-beta horizontal
     title "Elo of each change against the build without it (do not add up)"
-    x-axis ["1 Tapered tables", "2 Side to move", "3 Killers, history", "4 Mobility", "5 Losing captures", "6 Passed pawns", "7 PVS", "8 Isolated pawns", "9 Rook files", "10 Four prunings", "11 Check extensions", "12 Aspiration", "13 King distance", "14 Use of the clock", "15 More depth", "16 SEE, captures", "17 Table in QS", "18 Attacked squares", "19 Time by work", "20 Corrections", "21 Shared corrections", "22 Fitted weights"]
+    x-axis ["1 Tapered tables", "2 Side to move", "3 Killers, history", "4 Mobility", "5 Losing captures", "6 Passed pawns", "7 PVS", "8 Isolated pawns", "9 Rook files", "10 Four prunings", "11 Check extensions", "12 Aspiration", "13 King distance", "14 Use of the clock", "15 More depth", "16 SEE, captures", "17 Table in QS", "18 Attacked squares", "19 Time by work", "20 Corrections", "21 Shared corrections", "22 Fitted weights", "23 King danger"]
     y-axis "Elo" 0 --> 320
-    bar [148, 40, 147, 35, 45, 19, 25, 15, 27, 315, 23, 39, 12, 30, 62, 57, 29, 43, 16, 21, 27, 9]
+    bar [148, 40, 147, 35, 45, 19, 25, 15, 27, 315, 23, 39, 12, 30, 62, 57, 29, 43, 16, 21, 27, 9, 18]
 ```
 
 | Bar | Change | Elo | Limit, new / old build |
@@ -1386,6 +1391,7 @@ xychart-beta horizontal
 | 20 | Correction history (BC-083), tested for no loss; +78 ± 32 at 100,000 nodes, before bar 18 was merged | +21 ± 18 | 40,000 / 42,900 nodes |
 | 21 | One correction history for all threads (BC-100), 4 threads on both sides | +27 ± 17 | 1+0.01 |
 | 22 | Evaluation weights fitted to our own games (BC-063); +39 ± 21 and +39 ± 24 in two short matches with equal nodes | +9 ± 7 | 10,000 / 10,800 nodes |
+| 23 | Danger to the kings (BC-107) | +18 ± 13 | 10,000 / 10,900 nodes |
 | 2027-01-01 | Three results of 10 bytes in each 32-byte cluster of the table, where a position had one slot of 16 bytes (BC-077), first version, 1 MB table | The same build without it (`2c243fc`) | 40,000 nodes each | 10,002 | 3,335 / 3,537 / 3,130 | +7 ± 5 | Accepted, not added | Seed 77, `--hash 1`. Commit `41d9037`. Not safe once several threads share the table (#64), so it was written again. |
 | 2027-01-01 | The same, 16 MB table | The same build without it (`2c243fc`) | 40,000 nodes each | 3,900 | 1,234 / 1,382 / 1,284 | -4 ± 8 | Undecided | Seed 770, with `--elo0 -10 --elo1 0`. Stopped because the code could no longer be merged. |
 | 2027-01-01 | Three results in each 32-byte cluster of the table, where a position had one slot of 16 bytes (BC-077), safe for threads, 1 MB table | The same build without it (`c41e69b`) | 40,000 nodes, 40,600 for the old one | 4,084 | 1,392 / 1,417 / 1,275 | +10 ± 8 | Accepted | Seed 771, `--hash 1`. Commit `19abd26`. The old engine got 1.5% more nodes, because a node seemed to cost that much more (1.013 times, 95% 0.972 to 1.048). `bench` goes from 189,549 to 189,534. |

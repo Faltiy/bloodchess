@@ -22,14 +22,17 @@ pub struct Trace {
     /// The terms that are mixed by phase together, then mobility, which is mixed and limited alone.
     pub pieces: Vec<Row>
     pub mobility: Row
+    /// How much each side threatens the enemy king, which is mixed by phase alone.
+    pub danger: Row
     pub phase: i32
     pub pieces_mixed: i32
     pub mobility_mixed: i32
     pub mobility_limited: i32
+    pub danger_mixed: i32
     pub tempo: i32
     /// What `mating_drive` adds, which is not mixed by phase.
     pub drive: i32
-    /// Whether `is_drawish` leaves only a small part of the score, and nothing of the mobility.
+    /// Whether `is_drawish` leaves only a small part of the score, and nothing of the mobility and king danger.
     pub drawish: bool
     /// What `evaluate` returns: from the side to move's point of view.
     pub result: i32
@@ -102,21 +105,26 @@ pub fn trace(b: board.Board) -> Trace {
     let moves = row("Mobility", mobility(b, Color.White), mobility(b, Color.Black))
     let mobility_mixed = taper(moves.white_mg - moves.black_mg, moves.white_eg - moves.black_eg, phase)
     let mobility_limited = std.num.clamp(mobility_mixed, -MAX_MOBILITY, MAX_MOBILITY)
+    let (white_danger, black_danger) = dangers(b)
+    let threats = row("King danger", (white_danger, 0), (black_danger, 0))
+    let danger_mixed = king_danger(b, phase)
     let tempo = if b.side == Color.White { TEMPO } else { -TEMPO }
     let drive = mating_drive(b)
     let drawish = is_drawish(b)
     let white = if drawish {
         (pieces_mixed + tempo + drive) / BLOCKED_SHARE
     } else {
-        pieces_mixed + mobility_limited + tempo + drive
+        pieces_mixed + mobility_limited + danger_mixed + tempo + drive
     }
     Trace {
         pieces
         mobility: moves
+        danger: threats
         phase
         pieces_mixed
         mobility_mixed
         mobility_limited
+        danger_mixed
         tempo
         drive
         drawish
@@ -164,14 +172,16 @@ pub fn Trace.to_text(t: Trace) -> str {
     out.push("\n")
     for r in t.pieces { push_row(mut out, r) }
     push_row(mut out, t.mobility)
+    push_row(mut out, t.danger)
     out.push("\n")
     push_step(mut out, "Phase", "${std.num.min(t.phase, MAX_PHASE)} of $MAX_PHASE ($MAX_PHASE is all MG, 0 all EG)")
     push_step(mut out, "Pieces, pawns", "${t.pieces_mixed}")
     let limit = if t.mobility_limited == t.mobility_mixed { "" } else { " (limited from ${t.mobility_mixed})" }
     push_step(mut out, "Mobility", "${t.mobility_limited}$limit")
+    push_step(mut out, "King danger", "${t.danger_mixed}")
     push_step(mut out, "Side to move", "${t.tempo}")
     push_step(mut out, "Mating drive", "${t.drive}")
-    let share = if t.drawish { "yes, so the score is 1/$BLOCKED_SHARE of the sum without mobility" } else { "no" }
+    let share = if t.drawish { "yes, so the score is 1/$BLOCKED_SHARE of the sum without mobility and king danger" } else { "no" }
     push_step(mut out, "Drawish", share)
     out.push("\nScore for the side to move:\n${score.to_uci(t.result)}\n")
     out
