@@ -63,7 +63,7 @@ test "near misses that are won keep their score" {
             let b = board.Board.from_fen(text)?
             std.test.assert_eq("$name $text", is_held(b), false)
             let t = trace(b)
-            let white = t.pieces_shared + t.mobility_limited + t.danger_mixed + t.tempo + t.drive
+            let white = t.pieces_mixed + t.mobility_limited + t.danger_mixed + t.tempo + t.drive
             assert evaluate(b) == (if b.side == Color.White { white } else { -white })
         }
     }
