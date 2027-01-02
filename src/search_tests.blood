@@ -1209,10 +1209,14 @@ test "a net leaves the mating of a bare king to the classical evaluation" {
             // The wrong corner and the kings far apart: nothing is driven yet, but the ending is won.
             ("k7/8/8/8/8/8/8/N3B2K w - - 0 1", 1),
             // A pawn more, and too little to mate: the net's own score.
-            ("8/p7/4R2K/8/8/8/8/k7 w - - 0 1", 0), ("8/8/4N2K/8/8/8/8/k6N w - - 0 1", 0),
+            ("8/p7/4R2K/8/8/8/8/k7 w - - 0 1", 0), ("8/8/4B2K/8/8/8/8/k4B2 w - - 0 1", 0),
+            // Two knights never mate, so only a small part of the net's score counts.
+            ("8/8/4N2K/8/8/8/8/k6N w - - 0 1", 0),
         ] {
             let b = board.Board.from_fen(fen)?
-            let want = if sign == 0 { net.evaluate(b) } else { eval.evaluate(b) + sign * params.DEFAULT.eval.net_mate_bonus }
+            let share = if eval.is_held(b) { params.DEFAULT.eval.blocked_share } else { 1 }
+            assert (share > 1) == (fen == "8/8/4N2K/8/8/8/8/k6N w - - 0 1")
+            let want = if sign == 0 { net.evaluate(b) / share } else { eval.evaluate(b) + sign * params.DEFAULT.eval.net_mate_bonus }
             assert eval.bare_king_score(b).is_some() == (sign != 0) && !score.is_mate(want)
             assert s.net_score(b) == .Some(want)
             // What the search uses, asked for the first time and again.

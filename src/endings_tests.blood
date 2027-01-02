@@ -1,0 +1,94 @@
+// Copyright (C) 2026 Faltiy
+// SPDX-License-Identifier: GPL-3.0-only
+
+namespace eval
+
+/// Held by Black, White to move and then Black to move, or only one of them if the other is empty
+/// because the move decides. Results are exact: from the Syzygy tables, and from a solver of our
+/// own for two knights against a pawn.
+priv const HELD: [(str, str); 15] = [
+    ("two knights", "8/8/8/3k4/8/3K4/8/3NN3 w"),
+    ("two knights", "7k/8/5K2/8/8/8/8/3NN3 b"),
+    ("two knights, pawn two steps away", "8/8/8/3k4/8/p2K4/8/3NN3 w"),
+    ("two knights, pawn one step away", "8/8/8/8/3k4/8/p7/N2NK3 b"),
+    ("rook, pawn one step away", "7K/8/8/8/8/2k5/2p5/7R w"),
+    ("rook, pawn one step away", "7K/8/8/8/8/2k5/2p5/R7 b"),
+    ("rook, pawn two steps away", "3K4/8/8/8/1k6/1p6/8/7R w"),
+    ("rook, pawn two steps away", "8/3K4/8/8/1k6/1p6/8/7R b"),
+    ("queen, c-pawn", "8/8/3K4/8/8/8/1kp5/6Q1 w"),
+    ("queen, f-pawn", "8/8/4K3/8/8/8/5pk1/1Q6 w"),
+    ("queen, a-pawn", "8/8/4K3/8/8/8/pk6/6Q1 w"),
+    ("bishop, safe corner", "k7/b7/2K5/8/8/8/8/7R w"),
+    ("bishop, in the center", "8/8/8/3k4/3b4/8/3K4/7R b"),
+    ("knight beside its king", "3kn3/8/3K4/8/8/8/8/7R w"),
+    ("knight near its king", "8/8/3k4/8/3n4/8/3K4/7R b"),
+]
+
+/// Much like those, but won by White.
+priv const WINS: [(str, str); 13] = [
+    ("two knights, pawn held back", "8/p7/N7/8/3k4/8/3K4/3N4 w"),
+    ("rook, its king in front of the pawn", "8/8/8/8/8/1kp5/8/2K4R w"),
+    ("rook, its king near enough", "8/8/8/3K4/1k6/1p6/8/7R w"),
+    ("rook, the other king far from its pawn", "7K/8/8/1k6/8/8/5p2/R7 w"),
+    ("rook, pawn far from promoting", "7K/8/1kp5/8/8/8/8/7R w"),
+    ("queen, b-pawn", "8/8/4K3/8/8/8/kp6/6Q1 w"),
+    ("queen, d-pawn", "7K/8/8/8/8/8/3pk3/Q7 w"),
+    ("queen, her king near", "8/8/8/8/2K5/8/pk6/6Q1 w"),
+    ("queen, pawn two steps away", "7K/8/8/8/8/p7/1k6/6Q1 w"),
+    ("queen, other king far", "7K/8/8/k7/8/8/2p5/6Q1 w"),
+    ("bishop, its own corner", "k7/8/1K6/8/8/8/6b1/7R w"),
+    ("knight far from its king", "k7/8/2K5/8/8/8/7n/3R4 w"),
+    ("knight far from its king", "3k4/8/3K4/8/8/8/n7/7R w"),
+]
+
+test "known draws are held and score next to nothing, for both colors" {
+    for (name, start) in HELD {
+        let fen = "$start - - 0 1"
+        for text in [fen.clone(), mirror(fen)] {
+            let b = board.Board.from_fen(text)?
+            std.test.assert_eq("$name $text", is_held(b), true)
+            assert evaluate(b).abs() <= 60
+            // The small table and the narrow window give the same.
+            let c = Cache.new()
+            for _ in 0..2 { assert c.evaluate(b) == evaluate(b) && c.evaluate_within(b, -300, 300) == evaluate(b) }
+            assert evaluate_within(b, -300, 300) == evaluate(b)
+        }
+    }
+}
+
+test "near misses that are won keep their score" {
+    for (name, start) in WINS {
+        let fen = "$start - - 0 1"
+        for text in [fen.clone(), mirror(fen)] {
+            let b = board.Board.from_fen(text)?
+            std.test.assert_eq("$name $text", is_held(b), false)
+            let t = trace(b)
+            let white = t.pieces_mixed + t.mobility_limited + t.tempo + t.drive
+            assert evaluate(b) == (if b.side == Color.White { white } else { -white })
+        }
+    }
+}
+
+test "endings with other pieces are left alone" {
+    for fen in [
+        "8/8/8/3k4/8/3K4/8/8", "8/8/8/3k4/8/3K4/8/3R4", "8/8/8/3k4/8/3K4/8/3Q4", "8/8/8/3k4/8/3K4/8/3BN3",
+        "8/8/8/3k4/3n4/3K4/8/3Q4", "8/8/3r4/3k4/8/3K4/8/3R4", "8/8/3n4/3k4/8/3K4/8/3NN3", "8/8/8/3k4/3n4/3K4/3P4/3R4",
+        "8/8/8/3k4/8/3K4/8/2NNN3", "8/8/8/3k4/3n4/3K4/8/2RR4", "7K/8/8/8/8/2k5/2pp4/7R", "8/8/8/3k4/8/2pK4/8/8",
+    ] {
+        for text in ["$fen w - - 0 1", mirror("$fen w - - 0 1")] {
+            std.test.assert_eq(text, is_held(board.Board.from_fen(text)?), false)
+        }
+    }
+}
+
+test "driving the king from its knight or into the bishop's corner pays" {
+    assert eval_of("3k4/3n4/3K4/8/8/8/8/7R w - - 0 1")? + 50 < eval_of("3k4/8/3K4/8/8/8/3n4/7R w - - 0 1")?
+    assert eval_of("1k6/8/1K6/8/8/8/1b6/7R w - - 0 1")? + 50 < eval_of("1k6/8/1K6/8/8/8/b7/7R w - - 0 1")?
+}
+
+@budget(max_heap_allocs: 0, max_buffer_copies: 0)
+priv fn held_without_heap(b: board.Board) -> bool { is_drawish(b) }
+
+test "recognizing these endings never touches the heap" {
+    for (_, start) in HELD { assert held_without_heap(board.Board.from_fen("$start - - 0 1")?) }
+}

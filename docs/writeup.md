@@ -109,6 +109,7 @@ Commit `7dac46b` of `main`. The project is still changing, and this is not a rel
 | `src/tt.blood` | Transposition table: 16 bytes per slot, one result in each, any size from 1 to 1024 MB. Threads can share it without locks (section 4.29) | `std.u64.mul_hi` indexing (no `%`), `std.sync.Atomic<u64>` |
 | `src/eval.blood` | Material, piece-square bonuses, mobility, passed and isolated pawns, rook files and king distance to passed pawns, tapered from middlegame to endgame, and the drive against a bare king | Pure `Copy` arithmetic |
 | `src/blocked.blood` | Whether a position is blocked for good, so that extra pieces do not help (section 4.31) | Tested against a solver that tries every move |
+| `src/endings.blood` | Whether the weaker side holds a known ending although it is a rook, a queen or two knights down (section 4.34) | Tested with known studies; compared with exact results |
 | `src/evals.blood` | A small table of evaluations of recent positions, classical or by a net | Tested to match `evaluate`, and a net search without it, exactly |
 | `src/personality.blood` | What a `Personality` adds to the evaluation (section 4.32) | The normal engine skips it, so its weights stay constants |
 | `src/eval_trace.blood` | The `eval` command: every evaluation term as a table, for both sides | Never called by the search; tested to match `evaluate` exactly |
@@ -1056,6 +1057,36 @@ The tree is worse in every cell, and each difference is larger than its 95% inte
 
 **Not tried:** keeping the tree from one move to the next, several threads, a net, and a value between the average and the best move.
 
+### 4.34 Endings That Are Held
+
+Without pawns, a rook against a bishop or a knight is usually a draw, and two knights cannot force mate at all. The sum of the pieces says 1.5 to 6 pawns, so the engine may trade a winning position for one of these (BC-115). `src/endings.blood` recognizes places where the weaker side is safe. The evaluation then keeps 1/16 of the score and no mobility, as in a blocked position (section 4.31), with or without a net.
+
+| Stronger side | Against | Held if |
+|---|---|---|
+| Two knights | bare king | always |
+| Two knights | pawn | the pawn is at most two steps from promoting. Further back the knights often have time to mate, because the pawn saves the lone king from stalemate |
+| Rook | bishop | the king is not in or right beside a corner of the bishop's color, where the bishop cannot shield it |
+| Rook | knight | the king is at most two steps from its knight |
+| Rook | pawn | the pawn is at most two steps from promoting with its king beside it, and the king with the rook needs at least two steps more than that to reach the promotion square, or three if it has the move |
+| Queen | pawn | the pawn is on the a, c, f or h-file, one step from promoting, its king is beside the promotion square, and the king with the queen is at least five steps away. Stalemate saves the draw |
+
+Each rule depends on where the kings are, not only on the pieces, so the stronger side still gains by driving the king from its knight or into the wrong corner.
+
+**Compared with exact results:** 30,000 random positions of each ending, without check, capture or promotion for the side to move, with the colors swapped in half of them. The engine's own `eval` command gave the scores. Four men come from Syzygy tables. Two knights against a pawn has five men and comes from a solver written for this check, with the 50-move rule; python-chess agreed with it on 157,148 of 157,159 positions, and the differences we looked at come from the 50-move limit and from mates that capture the pawn.
+
+| Stronger side | Against | Held | Of these, not won | Of all that are not won, held | Not won, but above 1.5 pawns before | Now |
+|---|---|---:|---:|---:|---:|---:|
+| Two knights | bare king | 30,000 | 100.0% | 100% | 29,998 | 0 |
+| Two knights | pawn | 8,403 | 99.2% | 40% | 20,023 | 12,354 |
+| Rook | bishop | 26,122 | 95.0% | 88% | 27,352 | 3,367 |
+| Rook | knight | 8,578 | 97.9% | 34% | 24,182 | 15,883 |
+| Rook | pawn | 763 | 99.2% | 19% | 3,826 | 3,191 |
+| Queen | pawn | 37 | 100.0% | 13% | 290 | 253 |
+
+- **Not won** means a draw, or a win for the weaker side: 7 of the 763 held positions with rook against pawn.
+- **Much is left out on purpose:** a rook against a knight further than two steps from its king is often a draw too, but 41% of such positions with the rook to move are won, and the search has to find out which.
+- **The neighbors are not covered:** a bishop or knight against pawns, and rook and minor piece against rook. An earlier change with broad factors for such endings lost its match (BC-088, section 7.1).
+- **Endgame tables** (section 4.30) know all of this exactly. The rules are for playing without them.
 
 ---
 

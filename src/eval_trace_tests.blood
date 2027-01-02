@@ -73,7 +73,7 @@ test "the printed table" {
         "Mobility       | 100 (limited from 112)",
         "Side to move   | -10",
         "Mating drive   | 0",
-        "Blocked        | no",
+        "Drawish        | no",
         "",
         "Score for the side to move:",
         "cp -3380",
