@@ -110,6 +110,7 @@ Commit `7dac46b` of `main`. The project is still changing, and this is not a rel
 | `src/eval.blood` | Material, piece-square bonuses, mobility, passed and isolated pawns, rook files and king distance to passed pawns, tapered from middlegame to endgame, and the drive against a bare king | Pure `Copy` arithmetic |
 | `src/king_safety.blood` | What each side attacks, for mobility and for the danger to the kings (section 4.5) | Both are counted in one pass over the pieces |
 | `src/blocked.blood` | Whether a position is blocked for good, so that extra pieces do not help (section 4.31) | Tested against a solver that tries every move |
+| `src/endings.blood` | Whether the weaker side holds a known ending although it is a rook, a queen or two knights down (section 4.34) | Tested with known studies; compared with exact results |
 | `src/evals.blood` | A small table of evaluations of recent positions, classical or by a net | Tested to match `evaluate`, and a net search without it, exactly |
 | `src/personality.blood` | What a `Personality` adds to the evaluation (section 4.32) | The normal engine skips it, so its weights stay constants |
 | `src/eval_trace.blood` | The `eval` command: every evaluation term as a table, for both sides | Never called by the search; tested to match `evaluate` exactly |
@@ -238,6 +239,7 @@ Add terms in this order, each measured before the next: tapered piece-square tab
 | Driving a bare king: 30 centipawns per step from the center, or 60 per step towards a corner of the bishop's color with bishop and knight, and 20 per step the kings are closer | Without it the score hardly moves while the engine shuffles, and won endings end as draws. Closest term: the king's piece-square bonuses, which do not know where the other king is or which corner is right. Counts only when one side has a bare king and the other can force mate. Not for strength, but to win such endings: see section 7.7. | Nothing lost: +7 ± 9, see section 7.1 |
 | Danger to the enemy king, 0 to 150 centipawns in the middlegame, from the square of what is counted: pieces that attack squares near the king, squares beside it that only the king guards, and safe checks, less the pawns right in front. Only with a queen | Several attackers together win games, one alone does not. Closest terms: mobility, which counts squares wherever they are, and the king's piece-square bonuses, which do not know what attacks it. `evaluate_within` allows for it only while there is a queen, and less as pieces go. How it was fitted is in `docs/training.md`. | +18 ± 13, see section 7.1 |
 | Blocked positions: 1/16 of the whole score, without mobility and king danger | Extra pieces are worth nothing if no pawn can ever move and nobody can get at one. Closest term: mobility, which counts a piece's squares but not whether they lead anywhere. Not for strength, but to know such draws: see section 4.31. | Nothing lost, because it never mattered in 1,000 games, see section 7.1 |
+| Endings that are held: 1/16 of the whole score, without mobility and king danger | Two knights never mate, and a rook rarely beats a minor piece whose king is well placed. Closest terms: the piece values, which say the opposite, and blocked positions, which need pawns. Not for strength, but to know such draws: see section 4.34. | Nothing lost, and +6 ± 5 from endings that lead there, see section 7.1 |
 
 ### 4.6 Measuring Strength
 
@@ -439,6 +441,7 @@ Counts the positions of an EPD file in which the engine plays a best move, and l
 
 - **`suites/lichess.epd`** has 300 hard puzzles from Lichess, which are free to use (CC0). Only the first move of the solution counts.
 - **`suites/themes.epd`** has 1,325 other Lichess puzzles, rated 2000 to 2600: 50 for each of 27 themes such as `fork`, `pin` and `quietMove`, but only 25 for `smotheredMate`, because no more pass the limits. For a file with themes, the command also prints the score of each, the worst first. Most puzzles have several themes and count only for the one they were chosen for, in the operation `theme`. With 50 puzzles, a theme's score can be off by 8 points or more, so small differences between themes mean nothing.
+- **`suites/misjudged.epd`** has positions from our own lost games in which more nodes do not help: after 5,000,000 nodes the engine still chose a move that costs at least 10% of expected score, by Stockfish at 10,000,000 nodes (BC-194). The other suites test what the search can find; this one looks for mistakes that more nodes do not cure, which often means that the evaluation misunderstands something. The file names moves to avoid, and any other move counts as solved, even if it is bad too. The engine that made the suite fails every position at 5,000,000 nodes by construction, and almost any change, even another table size, solves some. So compare later engines with each other, or see section 7.4 for how much is chance. Run it with `--nodes 5000000` before and after a change to the evaluation.
 - **"Win at Chess" (WAC) is not in the repository.** The positions come from a book by Fred Reinfeld, and we found no license for the usual file. For the Strategic Test Suite we found no terms from its authors, only an MIT license on someone else's copy. Anyone who has such a file can run it.
 - **A better score does not prove a stronger engine.** Use the suite to notice lost tactics, and a match (section 4.6) to accept a change.
 
@@ -450,7 +453,14 @@ To make the theme suite again, or another one with other limits (`--each`, `--mi
 zstd -dc lichess_db_puzzle.csv.zst | blood run --release scripts/puzzles.blood -- --skip suites/lichess.epd > suites/themes.epd
 ```
 
-The same file and options always give the same suite. A newer file gives another one, because ratings change, so scores before and after that cannot be compared.
+To make the suite of misjudged positions again from other games, play some against Stockfish and go through those we lost. It takes about an hour on four cores:
+
+```bash
+blood run --release scripts/rating.blood -- ./bloodchess --rated 3600:stockfish --games 200 --tc 2+0.02 --seed 387 --lost lost.txt
+blood run --release scripts/misjudged.blood -- ./bloodchess stockfish lost.txt > suites/misjudged.epd
+```
+
+For the puzzles, the same file and options always give the same suite. A newer file gives another one, because ratings change, so scores before and after that cannot be compared.
 
 ### 4.14 Design Notes
 
@@ -1058,6 +1068,37 @@ The tree is worse in every cell, and each difference is larger than its 95% inte
 
 **Not tried:** keeping the tree from one move to the next, several threads, a net, and a value between the average and the best move.
 
+### 4.34 Endings That Are Held
+
+Without pawns, a rook against a bishop or a knight is usually a draw, and two knights cannot force mate at all. The sum of the pieces says 1.5 to 6 pawns, so the engine may trade a winning position for one of these (BC-115). `src/endings.blood` recognizes places where the weaker side is safe. The evaluation then keeps 1/16 of the score and nothing for mobility or king danger, as in a blocked position (section 4.31), with or without a net.
+
+| Stronger side | Against | Held if |
+|---|---|---|
+| Two knights | bare king | always |
+| Two knights | pawn | the pawn is at most two steps from promoting. Further back the knights often have time to mate, because the pawn saves the lone king from stalemate |
+| Rook | bishop | the king is not in or right beside a corner of the bishop's color, where the bishop cannot shield it |
+| Rook | knight | the king is at most two steps from its knight |
+| Rook | pawn | the pawn is at most two steps from promoting with its king beside it, and the king with the rook needs at least two steps more than that to reach the promotion square, or three if it has the move |
+| Queen | pawn | the pawn is on the a, c, f or h-file, one step from promoting, its king is beside the promotion square, and the king with the queen is at least five steps away. Stalemate saves the draw |
+
+Each rule depends on where the kings are, not only on the pieces, so the stronger side still gains by driving the king from its knight or into the wrong corner.
+
+**Compared with exact results:** 30,000 random positions of each ending, without check, capture or promotion for the side to move, with the colors swapped in half of them. The engine's own `eval` command gave the scores. Four men come from Syzygy tables. Two knights against a pawn has five men and comes from a solver written for this check, with the 50-move rule; python-chess agreed with it on 157,148 of 157,159 positions, and the differences we looked at come from the 50-move limit and from mates that capture the pawn.
+
+| Stronger side | Against | Held | Of these, not won | Of all that are not won, held | Not won, but above 1.5 pawns before | Now |
+|---|---|---:|---:|---:|---:|---:|
+| Two knights | bare king | 30,000 | 100.0% | 100% | 29,998 | 0 |
+| Two knights | pawn | 8,403 | 99.2% | 40% | 20,023 | 12,354 |
+| Rook | bishop | 26,122 | 95.0% | 88% | 27,352 | 3,367 |
+| Rook | knight | 8,578 | 97.9% | 34% | 24,182 | 15,883 |
+| Rook | pawn | 763 | 99.2% | 19% | 3,826 | 3,191 |
+| Queen | pawn | 37 | 100.0% | 13% | 290 | 253 |
+
+- **Not won** means a draw, or a win for the weaker side: 7 of the 763 held positions with rook against pawn.
+- **Much is left out on purpose:** a rook against a knight further than two steps from its king is often a draw too, but 41% of such positions with the rook to move are won, and the search has to find out which.
+- **What it gains:** nothing that shows in normal games, which seldom get there. From random endings one trade away, such as rook and pawn against knight and pawn, it scored +5.5 Elo (+0.6 to +10.4) over 1,270 games. Most of that came from two knights and a pawn against knight and pawn: 17 pairs of games better, 2 worse. Rook and bishop against bishop and pawn looked worse in two such matches, 24 pairs better and 40 worse, so that one was played alone: 35 better, 32 worse, which is level.
+- **The neighbors are not covered:** a bishop or knight against pawns, and rook and minor piece against rook. An earlier change with broad factors for such endings lost its match (BC-088, section 7.1).
+- **Endgame tables** (section 4.30) know all of this exactly. The rules are for playing without them.
 
 ---
 
@@ -1322,6 +1363,10 @@ One row per tested change, rejected ones included. All matches use `scripts/matc
 | 2027-01-02 | Danger to the kings: near attackers, weak squares, safe checks and the pawns in front, summed and squared, at most 150 centipawns, fitted to our own games (BC-107) | The same build without it (`b524748`) | 10,000 nodes, 10,800 for the old build | 2,098 | 808 / 581 / 709 | +16 ± 12 | Accepted | Seed 1070. First version, which skipped the term only where 250 centipawns could not matter. It took about 1.095 times the CPU time per node, so the old build got slightly too few nodes. Cloud machine with 4 cores. |
 | 2027-01-02 | The same, skipped more often: without a queen the limit stays at 100, and it falls with the phase (BC-107) | The same build without it (`b524748`) | 10,000 nodes, 10,900 for the old build | 1,968 | 765 / 539 / 664 | +18 ± 13 | Accepted | Seed 1071, the match that decides. 1.07 and 1.09 times the CPU time per node at depth 13 (two runs on one core each, medians of 21 alternating runs). `bench` goes from 194,091 to 195,873, and all 18 hidden mates are still found. The match ended early, which overstates a gain. Not tried on the clock or with the numbers tuned by games. Cloud machine with 4 cores. |
 | 2027-01-02 | The same, with longer searches (BC-107) | The same build without it (`b524748`) | 40,000 nodes, 43,600 for the old build | 814 | 303 / 259 / 252 | +22 ± 19 | Accepted | Seed 2071, with `--elo0 -10 --elo1 0`, a test that nothing is lost. It ended early too. |
+| 2027-01-02 | Connected pawns: 5, 6, 3 and 3 centipawns in the middlegame and 5, 5, 6 and 2 in the endgame for each pawn on its ranks 2 to 5 that another one defends or stands beside (BC-055) | The same build without it (`14bca18`, before king danger) | 10,000 nodes each | 3,720 | 1309 / 1084 / 1327 | -2 ± 9 | Rejected | Seed 5510, limits and seed chosen before the first game. The weights were fitted with `tune`, all others fixed, to 10,400 new games of our own (`datagen` seeds 551 to 554), and came out as 0 on ranks 6 and 7. The error on the games held back from the fit fell from 0.0836822 to 0.0835938, as little as for the knight outposts above. A node takes the same CPU time (two runs on one core each, medians of 15 alternating runs of `bench 15`: 0.990 and 1.002, the middle halves from 0.966 to 1.014). `bench` would have gone from 194,091 to 195,805, and all 18 hidden mates were still found. Cloud machine with 4 cores. The code is in commit `4d83a24`. |
+| 2027-01-02 | Endings that are held keep 1/16 of their score: two knights, a rook against a minor piece or a far advanced pawn, and a queen against a pawn about to promote (BC-115) | The same build without it (`1a3b664`) | 10,000 nodes each | 186 | 68 / 49 / 69 | -2 ± 6 | Accepted | Seed 1150, with `--elo0 -10 --elo1 0`, a test that nothing is lost: it is there to know draws, as the blocked positions are. An earlier run without king danger (`14bca18`, seed 115) was accepted too, after 126 games. `bench` stays at 195,873, because none of its positions gets there. 1.002 times as fast by CPU cost (95% 0.989 to 1.010, 40 runs, idle cloud machine). |
+| 2027-01-02 | The same, to see how often it matters (BC-115) | The same build without it (`1a3b664`) | 10,000 nodes each | 2,000 | 696 / 615 / 689 | +1 ± 2 | Fixed length | Seed 1151, with `--elo0 0 --elo1 0.0001`, which never stops early. Nearly every pair ended level. Nothing is lost, and a gain is too small to see in normal games. |
+| 2027-01-02 | The same, from random endings one trade away (BC-115) | The same build without it (`1a3b664`) | 10,000 nodes each | 1,270 | 52 pairs better, 551 level, 32 worse | +5.5 ± 4.9 | Fixed time | Seed 116, 60 seconds, each start played twice with the colors swapped. Eight kinds of ending, from a script outside this repository. The first run, without king danger (`14bca18`, seed 115), gave +6.3 ± 4.8 over 1,662 games. |
 
 #### Gains of the accepted changes
 
@@ -1462,6 +1507,24 @@ Solved positions with 100,000 nodes each (section 4.13).
 | 2027-01-01 | `7dac46b` | 258 of 300 | 248 of 300 | The same WAC file. Fewer than the baseline on both suites, mostly because of BC-144 (see below). A match, not this, says which engine is stronger. |
 | 2027-01-01 | `8dcc509` | 262 of 300 | not measured | Quiet history by attacked squares (BC-098), against 258 for the build without it, `098cd70`. |
 | 2027-01-01 | `8cc1f7f` | 267 of 300 | not measured | `main` with correction history (BC-083), as many as before BC-144. What raised the score was not tested. `suites/themes.epd`: 1,238 of 1,325. |
+
+#### Misjudged positions (BC-194)
+
+`suites/misjudged.epd`, 162 positions, the default table, by the engine that made the suite (`b524748`, 2027-01-02):
+
+| Nodes | Baseline | With king danger (BC-107, `1a3b664`) |
+|---|---|---|
+| 100,000 | 32 of 162 (19.7%) | 54 (33.3%) |
+| 1,000,000 | 28 of 162 (17.2%) | 60 (37.0%) |
+| 5,000,000 | 0 of 162, as the suite was chosen | 61 (37.7%) |
+
+- **Do not read the last row as 61 gained.** The positions were chosen because this one search failed them, so any difference solves some. The baseline engine itself solves 16 with 4,000,000 nodes, 19 with 6,000,000, and 44 with 5,000,000 and a table of 64 MB. King danger solves more than each of these, which fits the match it won, but how much of the 61 it caused is not known.
+- **Compare with those numbers,** or compare two later engines, neither of which the suite was chosen with.
+
+- **Where they come from:** 200 games at 2+0.02 against Stockfish 18, seed 387, of which we lost 195 and drew 5. In those 195, 620 of our moves cost about 8% or more of expected score by a quick search. 162 of these positions, from 115 games, passed every later check. The worst of the moves to avoid costs a median of 25% by Stockfish's odds.
+- **Mostly early in the game:** half of them are at move 12 or before, after 8 random plies, so openings that nobody would choose weigh heavily. Positions of one game can be alike, and count separately.
+- **Not every one is a fault of the evaluation alone.** In some, pruning may hide the answer even from 5,000,000 nodes. This was not looked into.
+- **To run again** before and after net 1 (#168). It is a hint only: a change is still accepted by its match.
 
 #### By theme (BC-185)
 

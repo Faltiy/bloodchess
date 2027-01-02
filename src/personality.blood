@@ -10,7 +10,7 @@ namespace eval
 /// than `style.most` either way. Nothing where the evaluation knows better: in a blocked position and
 /// against a bare king.
 pub fn style_score(b: board.Board, style: params.Style) -> i32 {
-    if b.color_mask(Color.White).clear_lowest() == 0 || b.color_mask(Color.Black).clear_lowest() == 0 || is_blocked(b) { return 0 }
+    if b.color_mask(Color.White).clear_lowest() == 0 || b.color_mask(Color.Black).clear_lowest() == 0 || is_drawish(b) { return 0 }
     let mg = king_pressure(b, Color.White, style) - king_pressure(b, Color.Black, style)
     let eg: i32 = 0
     if style.pawns != 0 {

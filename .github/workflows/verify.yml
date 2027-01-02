@@ -126,6 +126,7 @@ jobs:
           ./bloodchess tactics ./bloodchess suites/themes.epd --nodes 1000 | tee themes.txt
           grep '^Solved [1-9][0-9]* of 1325 ' themes.txt
           test "$(grep -c '^theme ' themes.txt)" = 27
+          ./bloodchess tactics ./bloodchess suites/misjudged.epd --nodes 1000 | tail -n 1 | grep '^Solved [1-9]'
       - name: Evaluation report with a judge
         run: |
           # The engine judges itself, so this needs no other engine.
