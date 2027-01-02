@@ -1,8 +1,8 @@
 // Copyright (C) 2026 Faltiy
 // SPDX-License-Identifier: GPL-3.0-only
 
-// Static evaluation: material, a bonus for where each piece stands, mobility, pawns and rook files,
-// each with one value for the middlegame and one for the endgame, and how far the kings are from
+// Static evaluation: material, a bonus for where each piece stands, mobility, pawns, rook files and
+// unequal trades, each with one value for the middlegame and one for the endgame, and how far the kings are from
 // passed pawns in the endgame. The danger to the kings is in `king_safety.blood`. Against a bare
 // king, also how near it is to being mated. Next to nothing is left of the score in a blocked
 // position, see `blocked.blood`, and in endings that are drawn in spite of the material, see
@@ -288,6 +288,49 @@ priv fn rook_files(b: board.Board, color: Color) -> (i32, i32) {
     ((free & ~theirs).popcount().to_i32(), (free & theirs).popcount().to_i32())
 }
 
+/// Unequal trades: how many more queens, rooks and minor pieces the side with the heavier piece has.
+/// A rook against one or two minor pieces, and a queen against two rooks, a rook and a minor piece,
+/// or three minor pieces.
+priv const TRADES: [(i32, i32, i32); 5] = [(0, 1, -1), (0, 1, -2), (1, -2, 0), (1, -1, -1), (1, 0, -3)]
+
+/// Centipawns for the side with the heavier piece, above or below what the piece values say.
+priv const MG_TRADE: [i32; 5] = params.DEFAULT.eval.mg_trade
+priv const EG_TRADE: [i32; 5] = params.DEFAULT.eval.eg_trade
+/// What each pawn on the board above `USUAL_PAWNS` adds to that, and each one below takes away.
+priv const MG_TRADE_PAWN: [i32; 5] = params.DEFAULT.eval.mg_trade_pawn
+priv const EG_TRADE_PAWN: [i32; 5] = params.DEFAULT.eval.eg_trade_pawn
+priv const USUAL_PAWNS: i32 = 10
+
+/// How many pawns of both colors there are above `USUAL_PAWNS`, or less than 0 if below.
+priv fn extra_pawns(b: board.Board) -> i32 {
+    (b.pieces_of(Color.White, PieceType.Pawn) | b.pieces_of(Color.Black, PieceType.Pawn)).popcount().to_i32() - USUAL_PAWNS
+}
+
+/// The middlegame and endgame value of a trade for the side with the heavier piece.
+priv fn trade_value(b: board.Board, trade: u64) -> (i32, i32) requires trade < 5 {
+    let pawns = extra_pawns(b)
+    (MG_TRADE[trade] + MG_TRADE_PAWN[trade] * pawns, EG_TRADE[trade] + EG_TRADE_PAWN[trade] * pawns)
+}
+
+/// How many more pieces of a kind White has than Black.
+priv fn surplus(b: board.Board, kind: PieceType) -> i32 {
+    b.pieces_of(Color.White, kind).popcount().to_i32() - b.pieces_of(Color.Black, kind).popcount().to_i32()
+}
+
+/// Which of `TRADES` has happened, and 1 if White has the heavier piece or -1 if Black has. The
+/// second number is 0 if the pieces are level or differ in any other way. Pawns do not matter.
+priv fn unequal_trade(b: board.Board) -> (u64, i32) {
+    let queens = surplus(b, PieceType.Queen)
+    let rooks = surplus(b, PieceType.Rook)
+    if queens == 0 && rooks == 0 { return (0, 0) }
+    let minors = surplus(b, PieceType.Knight) + surplus(b, PieceType.Bishop)
+    let sign: i32 = if queens > 0 || queens == 0 && rooks > 0 { 1 } else { -1 }
+    for i in 0..5 {
+        if TRADES[i] == (sign * queens, sign * rooks, sign * minors) { return (i, sign) }
+    }
+    (0, 0)
+}
+
 /// How much the distance of the kings to a passed pawn counts, by how many ranks the pawn is from
 /// its own back rank. Far from promoting, it is no concern of the kings yet.
 priv const KING_RACE: [i32; 8] = params.DEFAULT.eval.king_race
@@ -383,6 +426,12 @@ priv fn piece_score(b: board.Board) -> (i32, i32) {
     mg += MG_ISOLATED * isolated + MG_OPEN * open + MG_HALF_OPEN * half_open
     eg += EG_ISOLATED * isolated + EG_OPEN * open + EG_HALF_OPEN * half_open
     eg += king_race(b, Color.White, white_passed) - king_race(b, Color.Black, black_passed)
+    let (trade, heavier) = unequal_trade(b)
+    if heavier != 0 {
+        let (trade_mg, trade_eg) = trade_value(b, trade)
+        mg += trade_mg * heavier
+        eg += trade_eg * heavier
+    }
     let white = taper(mg, eg, b.phase) + mating_drive(b)
     (unless_drawish(b, TEMPO + (if b.side == Color.White { white } else { -white })), b.phase)
 }
