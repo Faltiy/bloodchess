@@ -628,6 +628,8 @@ So far only a run of 6 iterations with 8 games of 1,000 nodes each was made, to 
 
 ### 4.22 Pondering and MultiPV
 
+Both were tried in real clients: see section 7.6.
+
 **Pondering** is thinking while the opponent does. The GUI sends the position after the move it expects, with `go ponder` and the clocks.
 
 - **No early answer:** nothing may be played before `ponderhit` or `stop`. A search that ends by itself, for example at its last depth or with a mate, holds its `bestmove` back until one of them comes.
@@ -1684,6 +1686,36 @@ fastchess -engine cmd=./bloodchess name=a -engine cmd=./bloodchess name=b -each 
   -rounds 10 -repeat -concurrency 2 -openings file=openings.epd format=epd \
   -pgnout file=games.pgn -log file=games.log level=trace engine=true
 ```
+
+**Pondering and analysis on Linux** (BC-068, section 4.22): engine `c877bf1`, built with Blood 0.0.28 and `--opt 3 --lto full`, on a cloud machine with 4 cores.
+
+*Pondering:* `cutechess-cli` 1.5.1, built from its source at `5e84232`, which checks every move with its own rules. 16 MB of hash, default `Move Overhead`, two games at a time, with a package install or a starting Scid beside some of them. The openings are the first positions of `suites/lichess.epd`, each played with both colors. Results are for the engine named first.
+
+| Date | Opponent | Who ponders | Clock | Games | + = − | Moves, both sides | `ponderhit` | `stop` while pondering | Early, missing or illegal answers | Losses on time |
+|---|---|---|---|---|---|---|---|---|---|---|
+| 2027-01-02 | Itself | Both | 1+0.01 | 20 | 10 / 3 / 7 | 1,721 | 886 | 365 | 0 | 0 |
+| 2027-01-02 | Itself | Only the first | 1+0.01 | 20 | 8 / 5 / 7 | 1,869 | 533 | 234 | 0 | 0 |
+| 2027-01-02 | Itself | Both | 10+0.1 | 6 | 3 / 0 / 3 | 407 | 228 | 71 | 0 | 0 |
+
+- **After `stop`** the answer came within 15 ms, and in half of the cases within 1 ms.
+- **This says nothing about strength:** 20 games are far too few to show what pondering gains.
+
+*Analysis with `MultiPV`:* Scid 4.7.4, the Ubuntu package, which has a board and analyzes with `go infinite`. It ran on a virtual screen, operated by a script and checked on screenshots.
+
+- With `MultiPV` 4 and 6 it lists that many lines, best first for the side to move, also for Black. With one legal move there is one line.
+- Stepping through the game and changing the number of lines during the analysis, from 4 to 6 and down to 1, both work. Scid writes the option as `MultiPv`.
+- **The record of one session**, checked with python-chess: 18 searches, each answered after `stop`, and 1,346 lines without an illegal move, a move listed twice at a depth, a missing line or a wrong order.
+
+To repeat the first set:
+
+```bash
+grep -v '^#' suites/lichess.epd > openings.epd
+cutechess-cli -engine name=a cmd=./bloodchess -engine name=b cmd=./bloodchess -each proto=uci tc=1+0.01 option.Hash=16 ponder \
+  -rounds 10 -games 2 -repeat -concurrency 2 -openings file=openings.epd format=epd order=sequential \
+  -pgnout games.pgn -debug all > games.log
+```
+
+**Not tested:** pondering in a client with a board, and either of these on Windows.
 
 ### 7.7 Mating Log
 
