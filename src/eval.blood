@@ -288,24 +288,6 @@ priv fn rook_files(b: board.Board, color: Color) -> (i32, i32) {
     ((free & ~theirs).popcount().to_i32(), (free & theirs).popcount().to_i32())
 }
 
-/// Centipawns for each rook on the 7th rank that has something to do there.
-priv const MG_SEVENTH: i32 = params.DEFAULT.eval.mg_seventh
-priv const EG_SEVENTH: i32 = params.DEFAULT.eval.eg_seventh
-
-/// How many of a color's rooks are on its 7th rank while enemy pawns are there too or the enemy
-/// king is behind it on the 8th. The piece tables already pay for the rank itself.
-priv fn seventh_rank_rooks(b: board.Board, color: Color) -> i32 {
-    let (seventh, eighth) = if color == Color.White {
-        (bitboard.RANK_7, bitboard.RANK_8)
-    } else {
-        (bitboard.RANK_2, bitboard.RANK_1)
-    }
-    let pawns = b.pieces_of(color.flip(), PieceType.Pawn) & seventh
-    let king = b.pieces_of(color.flip(), PieceType.King) & eighth
-    if pawns | king == 0 { return 0 }
-    (b.pieces_of(color, PieceType.Rook) & seventh).popcount().to_i32()
-}
-
 /// How much the distance of the kings to a passed pawn counts, by how many ranks the pawn is from
 /// its own back rank. Far from promoting, it is no concern of the kings yet.
 priv const KING_RACE: [i32; 8] = params.DEFAULT.eval.king_race
@@ -398,9 +380,8 @@ priv fn piece_score(b: board.Board) -> (i32, i32) {
     let (black_open, black_half) = rook_files(b, Color.Black)
     let open = white_open - black_open
     let half_open = white_half - black_half
-    let seventh = seventh_rank_rooks(b, Color.White) - seventh_rank_rooks(b, Color.Black)
-    mg += MG_ISOLATED * isolated + MG_OPEN * open + MG_HALF_OPEN * half_open + MG_SEVENTH * seventh
-    eg += EG_ISOLATED * isolated + EG_OPEN * open + EG_HALF_OPEN * half_open + EG_SEVENTH * seventh
+    mg += MG_ISOLATED * isolated + MG_OPEN * open + MG_HALF_OPEN * half_open
+    eg += EG_ISOLATED * isolated + EG_OPEN * open + EG_HALF_OPEN * half_open
     eg += king_race(b, Color.White, white_passed) - king_race(b, Color.Black, black_passed)
     let white = taper(mg, eg, b.phase) + mating_drive(b)
     (unless_drawish(b, TEMPO + (if b.side == Color.White { white } else { -white })), b.phase)
