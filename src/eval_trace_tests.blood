@@ -64,6 +64,7 @@ test "the printed table" {
         "Piece squares  |   309    49 |    16   -40 |   293    89",
         "Passed pawns   |     0     0 |     0     0 |     0     0",
         "Isolated pawns |     0     0 |     0     0 |     0     0",
+        "Connected      |     0     0 |     0     0 |     0     0",
         "Rook files     |     0     0 |     0     0 |     0     0",
         "King distance  |     0     0 |     0     0 |     0     0",
         "Mobility       |   112   112 |     0     0 |   112   112",

@@ -66,6 +66,19 @@ priv fn isolated_score(b: board.Board, color: Color) -> (i32, i32) {
     (-MG_ISOLATED * n, -EG_ISOLATED * n)
 }
 
+priv fn connected_score(b: board.Board, color: Color) -> (i32, i32) {
+    let mg: i32 = 0
+    let eg: i32 = 0
+    let left = connected_pawns(b, color)
+    while left != 0 {
+        let s = bitboard.pop_lsb(mut left)
+        let rank = if color == Color.White { s.rank() } else { 7 - s.rank() }
+        mg += MG_CONNECTED[rank]
+        eg += EG_CONNECTED[rank]
+    }
+    (mg, eg)
+}
+
 priv fn rook_score(b: board.Board, color: Color) -> (i32, i32) {
     let (open, half) = rook_files(b, color)
     (MG_OPEN * open + MG_HALF_OPEN * half, EG_OPEN * open + EG_HALF_OPEN * half)
@@ -86,6 +99,7 @@ pub fn trace(b: board.Board) -> Trace {
             passed_score(b, Color.Black, black_passed),
         ),
         row("Isolated pawns", isolated_score(b, Color.White), isolated_score(b, Color.Black)),
+        row("Connected", connected_score(b, Color.White), connected_score(b, Color.Black)),
         row("Rook files", rook_score(b, Color.White), rook_score(b, Color.Black)),
         row(
             "King distance",
