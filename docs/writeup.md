@@ -1420,6 +1420,21 @@ Solved positions with 100,000 nodes each (section 4.13).
 | 2027-01-01 | `8dcc509` | 262 of 300 | not measured | Quiet history by attacked squares (BC-098), against 258 for the build without it, `098cd70`. |
 | 2027-01-01 | `8cc1f7f` | 267 of 300 | not measured | `main` with correction history (BC-083), as many as before BC-144. What raised the score was not tested. `suites/themes.epd`: 1,238 of 1,325. |
 
+#### Misjudged positions (BC-194)
+
+`suites/misjudged.epd`, 162 positions, the default table, by the engine that made the suite (`b524748`, 2027-01-02):
+
+| Nodes | Solved |
+|---|---|
+| 100,000 | 32 of 162 (19.7%) |
+| 1,000,000 | 28 of 162 (17.2%) |
+| 5,000,000 | 0 of 162, as the suite was chosen |
+
+- **Where they come from:** 200 games at 2+0.02 against Stockfish 18, seed 387, of which we lost 195 and drew 5. In those 195, 620 of our moves cost about 8% or more of expected score by a quick search. 162 of these positions, from 115 games, passed every later check. The worst of the moves to avoid costs a median of 25% by Stockfish's odds.
+- **Mostly early in the game:** half of them are at move 12 or before, after 8 random plies, so openings that nobody would choose weigh heavily. Positions of one game can be alike, and count separately.
+- **Not every one is a fault of the evaluation alone.** In some, pruning may hide the answer even from 5,000,000 nodes. This was not looked into.
+- **To run again** before and after king safety (#107) and net 1 (#168). Any change shifts some choices, so a few solved positions mean nothing. It is a hint only: a change is still accepted by its match.
+
 #### By theme (BC-185)
 
 Commit `7a46538`, `suites/themes.epd`, 100,000 nodes, the default table. Solved 1,237 of 1,325 (93.4%):
