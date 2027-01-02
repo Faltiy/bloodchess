@@ -64,6 +64,8 @@ BAD_OPTIONS = [
     b"setoption name Move Overhead value -1", b"setoption name Move Overhead value 99999999999999999999999",
     b"setoption name ContemptElo value -99999999999999999999999", b"setoption name ContemptElo value --1",
     b"setoption name ContemptElo value 150", b"setoption name ContemptElo value -", b"setoption name ContemptElo value 0",
+    b"setoption name Personality value Aggressive", b"setoption name Personality value solid",
+    b"setoption name Personality value x", b"setoption name Personality", b"setoption name Personality value Standard",
     b"setoption name Move Overhead value 0", b"setoption name \xff\xc3 value \xff",
     b"setoption name EvalFile", b"setoption name EvalFile value", b"setoption name EvalFile value <empty>",
     b"setoption name EvalFile value no such file.net", b"setoption name EvalFile value .",

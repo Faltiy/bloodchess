@@ -68,12 +68,13 @@ priv fn help(mut s: Searcher, shared: Shared, b: board.Board, crew: Crew, index:
     }
 }
 
-/// A searcher to help `s`: the same numbers and net, no table or corrections of its own, and nothing
+/// A searcher to help `s`: the same numbers, personality and net, no table or corrections of its own, and nothing
 /// learned yet.
 priv fn Searcher.helper(s: Searcher) -> Searcher {
     let h = Searcher.with_table(tt.Table.none())
     h.corrections = corrections.Corrections.none()
     h.set_params(s.params)
+    h.set_style(s.style)
     if s.tracker.is_on() { h.use_net(.Some(s.tracker.net.clone())) }
     h
 }

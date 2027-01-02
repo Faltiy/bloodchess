@@ -110,6 +110,7 @@ Commit `7dac46b` of `main`. The project is still changing, and this is not a rel
 | `src/eval.blood` | Material, piece-square bonuses, mobility, passed and isolated pawns, rook files and king distance to passed pawns, tapered from middlegame to endgame, and the drive against a bare king | Pure `Copy` arithmetic |
 | `src/blocked.blood` | Whether a position is blocked for good, so that extra pieces do not help (section 4.31) | Tested against a solver that tries every move |
 | `src/evals.blood` | A small table of evaluations of recent positions, classical or by a net | Tested to match `evaluate`, and a net search without it, exactly |
+| `src/personality.blood` | What a `Personality` adds to the evaluation (section 4.32) | The normal engine skips it, so its weights stay constants |
 | `src/eval_trace.blood` | The `eval` command: every evaluation term as a table, for both sides | Never called by the search; tested to match `evaluate` exactly |
 | `src/eval_terms.blood` | The evaluation as a sum of weights times counts, for the tuner | Never called by the search; tested to match `evaluate` |
 | `src/eval_report.blood` | The `eval-report` command: where the evaluation is most wrong (section 4.12) | Same report on every run |
@@ -154,6 +155,7 @@ Commit `7dac46b` of `main`. The project is still changing, and this is not a rel
 | `scripts/check_repo.blood` | Fails on new code that is not Blood and on missing license headers | A `std`-only script; reads the file list from stdin |
 | `scripts/check_commits.blood` | Fails on commits that credit Claude as author, committer or co-author | A `std`-only script; reads `git log` from stdin |
 | `scripts/find_magics.blood`, `scripts/depth.blood`, `scripts/rating.blood`, `scripts/puzzles.blood` | Find the magic numbers, compare search depth, estimate the rating, choose puzzles by theme | `std`-only scripts |
+| `scripts/style.blood` | Draws, length and sacrifices in the games of a saved match (section 4.32) | A `std`-only script; `@derive(std.Json)` |
 | `scripts/*.py`, `scripts/*.ps1` | The gate, matches, speed, fuzz and shutdown tests, from before the rule that new code is Blood | None, they are Python and PowerShell |
 | `trainer/` | Trains the nets with bullet, in Rust. Not part of the engine, see `docs/training.md` | None, it is Rust |
 | `src/*_tests.blood` | Perft suite, FEN round-trip tests, property tests, zero-alloc `@budget` tests, mocked UCI tests | `provide { ... }`, property shrinking |
@@ -943,6 +945,44 @@ The king must avoid squares that pawns guard, but the other pieces need not: in 
 - **Near misses:** six positions that look much like such draws, but are won, keep their score. A slow test checks that the search announces a mate in each.
 - **Not recognized:** the other 147 certain draws. The rule gives up as soon as a king or piece could get through with the other side doing nothing, even if that side can stop it. Blocked positions in which a pawn can still move are not recognized either.
 - **Not tried:** the second idea of BC-164, to notice that the score has not moved over many depths.
+
+### 4.32 Personalities
+
+The option `Personality` changes how the engine plays, for sparring (BC-108). It is not meant to make it stronger. `Standard`, the default, is the normal engine.
+
+| | `Standard` | `Aggressive` | `Positional` | `Solid` |
+|---|---:|---:|---:|---:|
+| Centipawns for each square on or beside the enemy king that a piece attacks (queen) | 0 | 8 (10) | 0 | 0 |
+| Passed and isolated pawns count | as usual | 50% less | 75% more | as usual |
+| Mobility counts | as usual | as usual | 75% more | 50% less |
+| Added to `ContemptElo` | 0 | 150 | 0 | -150 |
+
+- **How it works:** the numbers are `PERSONALITIES` in `src/params.blood`. They are not put into `EvalParams`: the compiler turns those into constants, and reading them from memory would slow every engine down. Instead, `eval.style_score` works out the difference, at most 150 centipawns, and the search adds it to the static value. `Standard` skips this.
+- **Both sides:** the difference counts for the opponent too, so `Aggressive` also takes care of its own king. That keeps a score true for whoever moves, and the hash table valid.
+- **Draws:** the last row works as in section 4.25, so only in play and not with `go infinite` or `go mate`. The rest counts in analysis too.
+- **With a net** the same difference is added to what the net says. Its size was chosen with the classical evaluation.
+- **No difference** in blocked positions and against a bare king.
+- **Changing it** empties the hash table and forgets what was learned, like a new game. `eval` prints what the personality adds.
+
+**Measured** on 2027-01-02 with `scripts/match.py` and `scripts/style.blood`: each against `Standard`, 1,200 games at 3,000 nodes a move from openings that were not used to choose the numbers (seed 2108):
+
+| | Draws | Moves per game | Sacrifices, itself / `Standard` | + = − | Elo |
+|---|---:|---:|---:|---:|---:|
+| `Standard` against itself | 22.0% | 69 | 21.0% / 21.0% | 468 / 264 / 468 | 0 |
+| `Aggressive` | 16.9% | 74 | 22.0% / 21.8% | 478 / 203 / 519 | -12 ± 18 |
+| `Positional` | 22.7% | 68 | 26.3% / 17.8% | 439 / 272 / 489 | -14 ± 16 |
+| `Solid` | 30.1% | 63 | 19.6% / 25.9% | 433 / 361 / 406 | +8 ± 16 |
+
+- **What it shows:** `Aggressive` draws less and plays on for longer, `Solid` draws more, in shorter games and with fewer sacrifices, and `Positional` gives up material for activity more often. No illegal move was played: the match script checks every one.
+- **What it does not show:** `Aggressive` does not sacrifice more than `Standard`. Attacks that count half as much again, 12 centipawns a square, did not change that in a first test of 280 games. Longer searches, real time controls and nets were not tested, and the margins are too wide to rank the four by strength.
+- **Speed:** `Standard` is as fast as without the option: 0.989x by CPU cost (0.978 to 1.027, section 4.9) and the same `bench`. The others search about 10% fewer nodes per second in one middlegame position, which the fixed nodes above do not count.
+
+Sacrifices are the games in which that side was at least a pawn behind for 5 moves in a row and did not lose. To repeat it:
+
+```powershell
+python scripts/match.py bloodchess.exe --new-option Personality=Solid --nodes 3000 --games 1200 --seed 2108 --elo0 -500 --elo1 500 --alpha 1e-300 --beta 1e-300 --save solid.jsonl
+blood run --release scripts/style.blood -- solid.jsonl
+```
 
 
 ---

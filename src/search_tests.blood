@@ -1111,6 +1111,29 @@ test "searching never touches the heap" {
         let s = Searcher.new(1)
         let b = board.Board.from_fen(KIWIPETE)?
         assert run_without_heap(mut s, mut b) > 1000
+        s.set_style(params.PERSONALITIES[1].style)
+        assert run_without_heap(mut s, mut b) > 1000
+    }
+}
+
+test "a personality adds the same with and without a net" {
+    let b = board.Board.from_fen("r1bq1rk1/pp3ppp/2n1pn2/3p4/1b1P4/2NBPN2/PP3PPP/R1BQ1RK1 w - - 0 9")?
+    let style = params.PERSONALITIES[2].style
+    let more = eval.style_score(b, style)
+    assert more != 0
+    provide { std.sys.Clock.Fixed, Control.Quiet } {
+        for with_net in [false, true] {
+            let s = Searcher.new(1)
+            if with_net {
+                s.use_net(.Some(nnue.test_net()))
+                s.tracker.start(b)
+            }
+            s.set_style(style)
+            let plain = if with_net { net_evaluate(mut s, b, 0) } else { eval.evaluate(b) }
+            // Far above the window, so this is the static value. Without a personality, and without a
+            // net, mobility would be left out here.
+            assert try_quiesce(mut s, mut b, 0, -2000, -1999, .Some(false)) == plain + more
+        }
     }
 }
 
