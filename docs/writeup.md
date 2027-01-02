@@ -856,7 +856,7 @@ A look back at Blood 0.0.27 after the engine was built, as of 2027-01-01. It use
 
 ### 4.29 Several Threads
 
-Work on #64, in steps. The shared table, the helper threads and the `Threads` option are done. What more threads gain in strength is not measured yet.
+Work on #64, in steps. The shared table, the helper threads and the `Threads` option are done. On 4 cores, 4 threads search 3.9 times as many positions per second as one and are clearly stronger. 6 threads are not measured yet.
 
 **What Blood allows.** Plain memory has one writer or many readers, and the compiler refuses anything else. `std.sync.Atomic<T>` is the way around that in safe code: `load` and `store` only borrow the value, so a `Vec<Atomic<u64>>` can be written by every thread of a `scope` or `all` at once. `Vec.zeroed_atomic_u64` makes one. There are atomics for integers and `bool`, not for structs, so a 16-byte entry cannot be read or written in one piece.
 
@@ -889,15 +889,24 @@ Work on #64, in steps. The shared table, the helper threads and the `Threads` op
 - **One thread** plays as before, with the same `bench` number. `scripts/speed.py` at depth 13 gave 0.989x by CPU cost (0.871 to 1.034), so no difference shows.
 - **Several processor sockets (NUMA):** not done. The table for the whole machine is made, and so first touched, by the main thread. With two sockets, half of the threads would reach the transposition table and the corrections through the other socket. Letting each thread clear its own part of the transposition table would spread it. We have no such machine to measure that on, so it stays a note.
 
-**Still to measure,** on an idle PC with at least 6 cores, with one build `E.exe`. Nothing here has been run yet:
+**Speed and strength.** Measured on 2027-01-02 on an idle cloud machine with 4 cores (Xeon at 2.60 GHz, one thread per core), 64 MB table, commit `79d9057`:
+
+| Threads | Nodes per second, against 1 thread | Lowest to highest run | Elo against 1 thread, at 3+0.03 |
+|---:|---:|---|---:|
+| 2 | 1.93x | 1.25 to 2.09 | +116 ± 41 |
+| 4 | 3.94x | 2.43 to 4.33 | +246 ± 57 |
+
+- **Speed:** the median of 16 comparisons, 4 rounds of 1.5 seconds on each of 4 positions. By position, the medians are 1.88x to 1.94x with 2 threads and 3.60x to 4.03x with 4.
+- **Strength:** both matches stopped early, which overstates a gain (section 7.1). The time control is shorter than the 8+0.08 planned here, and longer games may gain less.
+- **Not measured:** 6 threads, because this machine has only 4 cores, longer games, and a net.
+
+For 6 threads, on an idle PC with at least 6 cores, with one build `E.exe`:
 
 ```
-python scripts/match.py E.exe E.exe --new-option Threads=2 --tc 8+0.08 --hash 64 --concurrency 2
-python scripts/match.py E.exe E.exe --new-option Threads=4 --tc 8+0.08 --hash 64 --concurrency 1
-python scripts/match.py E.exe E.exe --new-option Threads=6 --tc 8+0.08 --hash 64 --concurrency 1
+python scripts/match.py E.exe E.exe --new-option Threads=6 --tc 3+0.03 --hash 64 --concurrency 1
 ```
 
-For the speed, send `setoption name Threads value N`, `position startpos` and `go movetime 10000` for N = 1, 2, 4 and 6, and compare the last `nps`. Do not use `--nodes` for these matches: it counts all threads, so it hides the gain.
+For the speed, send `setoption name Threads value N`, `position startpos` and `go movetime 10000` for each N, and compare the last `nps`. Do not use `--nodes` for these matches: it counts all threads, so it hides the gain.
 
 **Cost with one thread.** With only the shared table, `bench` stays at 193,921 nodes. `bench 13` takes 3.076 billion instructions instead of 3.058 billion, 0.6% more (`perf stat`, 5 runs each, Linux). `scripts/speed.py` at depth 12 gave 1.034x by CPU cost (0.866 to 1.162) on a busy PC, which is too wide to show a difference this small. The helper threads cost one thread nothing: against `main` just before them, `bench` is the same, `bench 13` takes 2.917 instead of 2.918 billion instructions, and `scripts/speed.py` gave 1.004x by CPU cost (0.995 to 1.012).
 
@@ -1235,6 +1244,8 @@ One row per tested change, rejected ones included. All matches use `scripts/matc
 | 2027-01-01 | Less time for a move the longer it has been the best one: 145% of the time by node share, less 6% for each depth in a row, up to ten, that kept the best move (BC-086) | The same build without it (`6c0c3c4`) | 3+0.03 | 1,948 | 553 / 824 / 571 | -3 ± 10 | Rejected | Seed 861. Four games were lost on time, one by the new build and three by the old one. 2.37 million nodes per second against 2.39 million. The time by node share stays as it is: it already gives less time to a move that takes most of the work. The code is on branch `bc-086-move-stability`. |
 | 2027-01-02 | One ply less from depth 3 on where the table has no move (BC-052), on `main` since BC-144 and here tested alone | The same build without it (`8279b8e` with `iir_depth` at 1,000) | 10,000 nodes each | 2,774 | 1016 / 774 / 984 | +4 ± 11 | Accepted | Seed 52, with `--elo0 -10 --elo1 0`, a test that nothing is lost; limits and seeds of both matches chosen before the first game. A node costs no more CPU time with it (median 0.987, from 0.892 to 1.059; at 40,000 nodes 0.953, from 0.946 to 0.969). `bench` is 182,348 with it and 249,458 without. Of the 18 hidden mates, 18 are found with it and 15 without. With 100,000 nodes the build without it solves as many of `suites/lichess.epd`, 267 of 300 (+7 −7), and 1,248 instead of 1,238 of 1,325 in `suites/themes.epd` (+26 −16). That is +10 net with p = 0.23 (sign test), so it may be chance, and less than in section 7.4. |
 | 2027-01-02 | The same, with longer searches (BC-052) | The same build without it (`8279b8e` with `iir_depth` at 1,000) | 40,000 nodes each | 1,040 | 364 / 355 / 321 | +14 ± 16 | Accepted | Seed 520, with `--elo0 -10 --elo1 0`. It stays as it is. Only every position below the root was tested, not reducing in the main line or at expected cutoffs alone. |
+| 2027-01-02 | 4 threads against 1 (BC-064) | The same build (`79d9057`) with `Threads` at 1 | 3+0.03 | 100 | 67 / 27 / 6 | +246 ± 57 | Accepted | Seed 64, `--hash 64`, one game at a time. Seeds and limits of both matches were chosen before the first game. 7.96 million nodes per second against 2.08. No game was lost on time. The match ended early, which overstates a gain. Idle cloud machine with 4 cores, Xeon at 2.60 GHz. Section 4.29 has the speed by position. |
+| 2027-01-02 | 2 threads against 1 (BC-064) | The same build (`79d9057`) with `Threads` at 1 | 3+0.03 | 162 | 78 / 58 / 26 | +116 ± 41 | Accepted | Seed 642, `--hash 64`, two games at a time on the same 4 cores. 3.65 million nodes per second against 1.95. No game was lost on time. This match ended early too. |
 
 #### Gains of the accepted changes
 
