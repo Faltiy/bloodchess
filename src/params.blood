@@ -21,7 +21,7 @@ pub const DEFAULT: TuneParams = TuneParams {}
 pub struct TuneParams {
     /// The first depth searched with a narrow window: shallower scores jump around too much.
     pub aspiration_depth: i32 = 3
-    pub aspiration_margin: i32 = 25
+    pub aspiration_margin: i32 = 21
     /// Beyond this, guessing again costs more than it saves.
     pub aspiration_max: i32 = 400
 
@@ -36,12 +36,12 @@ pub struct TuneParams {
 
     /// Reverse futility pruning, up to this depth: how far ahead of beta, per ply.
     pub rfp_depth: i32 = 6
-    pub rfp_margin: i32 = 80
+    pub rfp_margin: i32 = 86
 
     /// Futility pruning, late move pruning and skipping losing moves, all up to this depth.
     pub skip_depth: i32 = 6
     pub futility_base: i32 = 100
-    pub futility_margin: i32 = 80
+    pub futility_margin: i32 = 51
     /// Late move pruning starts after `lmp_base` moves and `lmp_scale` hundredths of the depth squared.
     pub lmp_base: i32 = 4
     pub lmp_scale: i32 = 100
@@ -63,10 +63,10 @@ pub struct TuneParams {
     pub lmr_depth: i32 = 3
     pub lmr_moves: i32 = 3
     /// In hundredths of a ply, and the factor of ln(depth) * ln(moves) in hundredths.
-    pub lmr_base: i32 = 150
-    pub lmr_scale: i32 = 100
+    pub lmr_base: i32 = 178
+    pub lmr_scale: i32 = 90
     /// This much history is worth one ply.
-    pub lmr_history: i32 = 8_192
+    pub lmr_history: i32 = 7_643
     /// Above this depth, quiet moves lose one more ply where the table's move is a capture.
     pub lmr_capture_depth: i32 = 3
 
