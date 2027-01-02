@@ -13,19 +13,33 @@ priv struct Effort {
     nodes: u64
 }
 
-/// Where the work of one search went.
+/// Where the work of one search went, and how its score changed.
 pub struct Pace {
     priv efforts: Vec<Effort>
     /// The positions searched when the last root move was finished.
     priv counted: u64
+    /// What the finished depths found the position to be worth, the later ones counting more.
+    priv usual: Option<i32>
+    /// How far the last one was below that, or 0.
+    priv drop: i32
 }
 
-pub fn Pace.new() -> Pace { Pace { efforts: Vec.with_capacity(MAX_MOVES), counted: 0 } }
+pub fn Pace.new() -> Pace { Pace { efforts: Vec.with_capacity(MAX_MOVES), counted: 0, usual: .None, drop: 0 } }
 
 /// Forgets the last search.
 pub fn Pace.start(mut p: Pace) {
     p.efforts.clear()
     p.counted = 0
+    p.usual = .None
+    p.drop = 0
+}
+
+/// Call after each finished depth with its score. A fall counts for the next few depths too, less each
+/// time, because one depth is seldom enough to find a way out.
+pub fn Pace.judge(mut p: Pace, value: i32) {
+    let usual = p.usual ?? value
+    p.drop = std.num.max(usual - value, 0)
+    p.usual = .Some((usual + value) / 2)
 }
 
 /// Call after each root move, with all positions searched so far. Those since the last call are its.
@@ -48,8 +62,14 @@ pub fn Pace.share(p: Pace, m: Move) -> u64 {
 }
 
 /// How much of the planned time to use if `best` is the best move so far, in percent. Most of the work
-/// goes into refuting the other moves only if they come close, and then the choice is hard.
+/// goes into refuting the other moves only if they come close, and then the choice is hard. A score that falls
+/// means trouble that was not seen before, and it is worth looking for something better.
+///
+/// A search that fails low at the root needs no rule of its own: the plan only decides whether to start
+/// another depth, so that one may go on until the hard limit.
 pub fn Pace.percent(p: Pace, t: params.TuneParams, best: Move) -> u64 {
     let less = p.share(best).to_i32() * params.live(t).time_share_scale / 1000
-    std.num.max(params.live(t).time_share_base - less, 0).to_u64()
+    let by_share = std.num.max(params.live(t).time_share_base - less, 0)
+    let fall = std.num.clamp(p.drop - params.live(t).time_drop_usual, 0, params.live(t).time_drop_most)
+    (by_share * (100 + fall * params.live(t).time_drop_scale / 100) / 100).to_u64()
 }

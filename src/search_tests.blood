@@ -1444,6 +1444,16 @@ test "an obvious move is played sooner, and only if the time may be adapted" {
     assert time_taken(fen, Limits { soft_ms: 60, hard_ms: 180, lines: 2, adapt: true })? == several
 }
 
+test "a search that sees trouble late takes longer, but not past the hard limit" {
+    // Up to depth 7 White seems a little better. Depth 8 finds that it is more than a pawn behind.
+    let fen = "6k1/5pp1/p1qn1P2/2p1R2p/P1Pr3P/3B1PP1/3Q2K1/8 b - - 0 36"
+    let plan: u64 = 16
+    let took = time_taken(fen, Limits { soft_ms: plan, hard_ms: 1000, adapt: true })?
+    // Longer than the share of work could ever allow. Without the rule it stops right after depth 8.
+    assert took > plan * params.DEFAULT.time_share_base.to_u64() / 100
+    assert time_taken(fen, Limits { soft_ms: plan, hard_ms: 40, adapt: true })? <= 43
+}
+
 test "every position searched is counted for one root move" {
     provide { std.sys.Clock.Fixed, Control.Quiet } {
         let b = board.Board.from_fen(KIWIPETE)?
