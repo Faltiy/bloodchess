@@ -74,6 +74,13 @@ priv fn rook_score(b: board.Board, color: Color) -> (i32, i32) {
     (MG_OPEN * open + MG_HALF_OPEN * half, EG_OPEN * open + EG_HALF_OPEN * half)
 }
 
+/// What an unequal trade adds, for the side with the heavier piece.
+priv fn trade_score(b: board.Board, color: Color) -> (i32, i32) {
+    let (trade, heavier) = unequal_trade(b)
+    if heavier != (if color == Color.White { 1 } else { -1 }) { return (0, 0) }
+    (MG_TRADE[trade], EG_TRADE[trade])
+}
+
 /// Evaluates `b` again, slowly, keeping every step.
 pub fn trace(b: board.Board) -> Trace {
     let (white_material, white_squares) = material_and_squares(b, Color.White)
@@ -95,6 +102,7 @@ pub fn trace(b: board.Board) -> Trace {
             (0, king_race(b, Color.White, white_passed)),
             (0, king_race(b, Color.Black, black_passed)),
         ),
+        row("Unequal trade", trade_score(b, Color.White), trade_score(b, Color.Black)),
     ]
     let phase: i32 = 0
     let left = b.occupied

@@ -21,6 +21,9 @@ test "the trace adds up to exactly what evaluate returns" {
         // A bare king, driven to the edge and to a corner.
         "8/8/2Q5/1K6/8/8/k7/8 w - - 0 1",
         "8/8/4N3/6K1/8/8/8/5kB1 b - - 0 1",
+        // A queen for two rooks, and a rook for two minor pieces.
+        "3rr1k1/pp3ppp/8/8/8/8/PP3PPP/3Q2K1 w - - 0 1",
+        "2b1n1k1/pp3ppp/8/8/8/8/PP3PPP/3R2K1 b - - 0 1",
         // Blocked for good, with a rook more.
         "4k3/8/1p1p1p1p/pPpPpPpP/P1P1P1P1/8/8/R3K3 w - - 0 1",
     ] {
@@ -55,6 +58,9 @@ test "each term is in its own row, for its own side" {
     // The rook has 7 squares up the file, and g1 and f1: two more than usual.
     assert t.mobility == row("Mobility", (6, 8), (0, 0))
     assert t.phase == 2 && t.tempo == -TEMPO
+    // Black has a rook for the bishop.
+    let trade = row("Unequal trade", (0, 0), (MG_TRADE[0], EG_TRADE[0]))
+    assert trace_of("r3k3/p7/8/8/8/8/P7/4KB2 w - - 0 1")?.pieces[6] == trade
 }
 
 test "the printed table" {
@@ -68,6 +74,7 @@ test "the printed table" {
         "Isolated pawns |     0     0 |     0     0 |     0     0",
         "Rook files     |     0     0 |     0     0 |     0     0",
         "King distance  |     0     0 |     0     0 |     0     0",
+        "Unequal trade  |     0     0 |     0     0 |     0     0",
         "Mobility       |   112   112 |     0     0 |   112   112",
         "King danger    |     0     0 |     0     0 |     0     0",
         "",

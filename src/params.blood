@@ -169,6 +169,10 @@ pub struct EvalParams {
     pub eg_open: i32 = 8
     pub mg_half_open: i32 = 12
     pub eg_half_open: i32 = 11
+    // For the side with the heavier piece, indexed as `eval.TRADES`: what an unequal trade is worth
+    // beyond the values of its pieces.
+    pub mg_trade: [i32; 5] = [0, 0, 0, 0, 0]
+    pub eg_trade: [i32; 5] = [0, 0, 0, 0, 0]
     // Against a bare king: for each step it is from the center, or nearer to a corner where bishop
     // and knight can mate, and for each step the kings are closer.
     pub mate_edge: i32 = 30
