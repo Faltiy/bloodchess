@@ -113,7 +113,7 @@ Commit `7dac46b` of `main`. The project is still changing, and this is not a rel
 | `src/personality.blood` | What a `Personality` adds to the evaluation (section 4.32) | The normal engine skips it, so its weights stay constants |
 | `src/eval_trace.blood` | The `eval` command: every evaluation term as a table, for both sides | Never called by the search; tested to match `evaluate` exactly |
 | `src/eval_terms.blood` | The evaluation as a sum of weights times counts, for the tuner | Never called by the search; tested to match `evaluate` |
-| `src/eval_report.blood` | The `eval-report` command: where the evaluation is most wrong (section 4.12) | Same report on every run |
+| `src/eval_report.blood` | The `eval-report` command: where the evaluation is most wrong, by our own search or by another engine (section 4.12) | Same report on every run |
 | `src/tuner.blood` | The `tune` command: fits the evaluation weights to game results (`docs/training.md`) | Only suggests weights |
 | `src/see.blood` | Whether a series of captures on one square wins enough | Stops once the answer is certain; tested against the full exchange |
 | `src/ordering.blood` | Which moves to try first: MVV-LVA with capture history, killers, countermoves, history by whether the squares are attacked, losing captures | Scores bounded by construction, so no overflow |
@@ -147,7 +147,8 @@ Commit `7dac46b` of `main`. The project is still changing, and this is not a rel
 | `src/link.blood` | Reads stdin on a second task, so commands are heard during a search | `scope` / `fork`, `std.sync.Channel` |
 | `src/benches.blood` | Small benchmarks for `blood bench` | `std.perf.Bencher` |
 | `src/main.blood` | Entry point. `provide { std.sys.Host }` is allowed only in roots (`main` and tests) and is lazy | `pub fn main() -> u8` |
-| `src/tactics.blood` | The `tactics` command: counts the test positions that any UCI engine solves (section 4.13) | `needs { std.sys.Stdio, std.sys.Process, std.sys.Fs }`; starts the engine as a child process |
+| `src/tactics.blood` | The `tactics` command: counts the test positions that any UCI engine solves (section 4.13) | `needs { std.sys.Stdio, std.sys.Process, std.sys.Fs }` |
+| `src/uci_engine.blood` | Runs another UCI engine as a child process, for `tactics` and `eval-report` | `std.sys.IoChild`, with a time limit on every answer |
 | `scripts/build_fast.blood` | Builds the fastest engine, with profile-guided optimization | A `std`-only script |
 | `scripts/build_release.blood` | Builds, checks and hashes the engine to give to others (section 5) | A `std`-only script |
 | `scripts/build_stats.blood` | Builds an engine that prints search statistics after `bench` | A `std`-only script |
@@ -415,9 +416,15 @@ Searches stop at 50,000 nodes (`--nodes`) and start with an empty table, so the 
 - **Too few to judge** marks groups with fewer than 100 positions or 30 games. They are never listed among the worst.
 - **An exposed king** has at most one own pawn in the two ranks ahead of it, on its file or beside it, while the enemy has a queen. **An extra exchange** is a rook for a knight or bishop, with no other difference in pieces.
 - **A net:** `--net net1.net` judges the positions with a net from `pack-net` instead of the classical evaluation. The report names the net and its SHA-256. If the net is missing or damaged, there is no report and the exit code is 2. The search uses the net too, so each report measures an evaluation against its own search, not both against one truth. Run `scale-net` on the net first (`docs/training.md`), or the errors are in other units.
+- **A judge:** `--judge stockfish.exe` takes the deep scores from another UCI engine (BC-193), with one thread, 16 MB of hash and the same `--nodes`. The groups, sides and margins stay the same, and so does the report without the option. With `--net` too, a net is measured against that engine.
+  - Engines do not mean the same by a centipawn, so a second table compares **expected points**, in percent of a game: the chance to win plus half of that to draw. The evaluation's come from our own curve (section 4.25), the judge's from `UCI_ShowWDL`. An engine without that option gives only the first table.
+  - The two kinds of chances differ too: Stockfish's are for its own much stronger play, so it is surer of the result. Compare groups with "All positions" in the same table, not with 0.
+  - Our engine as its own judge gives almost the report of our own search, not exactly: UCI shows only finished depths, and our search also uses the depth it was stopped in. Without that it is the same to the last digit.
+  - If the judge does not start or stops answering, there is no report and the exit code is 2.
+  - Only for measuring. Never train or tune on these scores (#101).
 - **Jumps** compare how far the evaluation and the search move across a capture and a recapture of equal worth. Output buckets (BC-154) must not make these worse.
 
-Use it to choose the next term. A smaller error is a hint, not a reason to accept a change: the search uses the same evaluation at its leaves, so both can be wrong together. Compare two engines only on the same file. Log the result in section 7.3.
+Use it to choose the next term. A smaller error is a hint, not a reason to accept a change: the search uses the same evaluation at its leaves, so both can be wrong together. `--judge` shows where. Compare two engines only on the same file. Log the result in section 7.3.
 
 ### 4.13 Tactical Suite
 
@@ -1403,6 +1410,41 @@ The margins of the three worst groups overlap with each other and with several o
 | Knights and bishops | 216 | 24.1 | 25.9 | 37.6 ± 5.3 | 10.1 |
 | Rooks | 72 | 22.7 | 22.5 | 36.1 ± 11.8, too few to judge | 14.0 |
 | Queens | 56 | 29.6 | 42.6 | 55.8 ± 16.5, too few to judge | 18.5 |
+
+**Judged by Stockfish 18, 2027-01-02** (BC-193): `bench` 194,091, the command in section 4.12 on commit `b524748` (SHA-256 `2ca81ca6…def0`), 50,000 nodes per position for both. 2,000 of 93,428 quiet positions and 500 of 5,210 even trades. Median depth 13 for our search and 15 for Stockfish. The points are in percent of a game; ours are from our engine as its own judge.
+
+| Group | Error, our search | Error, Stockfish | Bias, our search | Bias, Stockfish | Points error, ours | Points error, Stockfish |
+|---|---|---|---|---|---|---|
+| All positions | 72.6 ± 4.0 | 119.1 ± 4.5 | -22.5 | -23.8 | 6.7 ± 0.3 | 19.3 ± 0.7 |
+| Phase 17 to 24, middlegame | 59.1 ± 5.2 | 109.5 ± 7.0 | -4.7 | -32.0 | 8.1 ± 0.6 | 20.1 ± 1.1 |
+| Phase 8 to 16 | 77.8 ± 9.2 | 118.3 ± 9.0 | -28.3 | -53.7 | 7.8 ± 0.8 | 17.0 ± 1.3 |
+| Phase 0 to 7, endgame | 81.3 ± 7.1 | 128.3 ± 7.4 | -34.6 | 2.6 | 4.7 ± 0.4 | 20.1 ± 1.2 |
+| 25 to 32 pieces and pawns | 50.1 ± 4.3 | 102.3 ± 7.1 | -0.2 | -33.3 | 7.8 ± 0.6 | 20.4 ± 1.2 |
+| 17 to 24 pieces and pawns | 72.9 ± 8.3 | 121.8 ± 9.6 | -21.5 | -51.9 | 8.2 ± 0.8 | 18.4 ± 1.4 |
+| 9 to 16 pieces and pawns | 82.6 ± 7.9 | 111.9 ± 7.4 | -36.0 | -37.8 | 5.9 ± 0.6 | 19.6 ± 1.3 |
+| Up to 8 pieces and pawns | 88.7 ± 12.6 | 149.8 ± 12.6 | -34.5 | 45.9 | 4.4 ± 0.6 | 18.7 ± 1.7 |
+| Opposite bishops alone, too few to judge | 44.8 ± 12.9 | 141.7 ± 28.9 | 8.1 | 124.5 | 2.0 ± 0.7 | 10.7 ± 4.1 |
+| Opposite bishops and more | 63.1 ± 13.1 | 106.5 ± 16.9 | -29.6 | -19.7 | 6.0 ± 1.3 | 18.0 ± 2.8 |
+| 0 or 1 blocked pawn pairs | 74.3 ± 4.6 | 121.0 ± 5.0 | -23.7 | -20.0 | 6.6 ± 0.4 | 19.3 ± 0.8 |
+| 2 or 3 blocked pawn pairs | 67.4 ± 8.9 | 108.7 ± 9.5 | -18.9 | -45.2 | 7.1 ± 0.9 | 19.3 ± 1.6 |
+| 4 or more blocked pairs, too few to judge | 33.8 ± 10.5 | 129.7 ± 37.6 | 7.3 | -0.6 | 5.2 ± 2.1 | 23.8 ± 8.7 |
+| One king exposed | 72.3 ± 9.4 | 125.4 ± 10.5 | 15.6 | 13.1 | 8.5 ± 0.9 | 21.0 ± 1.6 |
+| Both kings exposed | 93.6 ± 19.3 | 132.7 ± 17.4 | -30.6 | -28.8 | 9.1 ± 1.5 | 19.5 ± 2.5 |
+| Extra exchange | 79.6 ± 12.9 | 136.3 ± 13.9 | -21.7 | -19.7 | 6.3 ± 1.1 | 21.6 ± 2.2 |
+
+- **Fine to our own search, but not to Stockfish: the middlegame with most pieces on the board.** With 25 to 32 pieces and pawns our search finds the smallest error of all groups large enough to judge, 50.1 against 72.6 on average, and no bias. Stockfish finds twice that error, and that the side we prefer is better by another 33 centipawns. In expected points the group is no better than the average. Phase 17 to 24 shows the same. This fits #386, where most of our bad moves against Stockfish were in the middlegame.
+- **Wrong by both:** both kings exposed, an extra exchange (undervalued by about 20) and up to 8 pieces and pawns. Our own search already pointed there.
+- **Up to 8 pieces:** here the two disagree on the direction. Our search finds the evaluation too careful by 35 centipawns, Stockfish too generous by 46. In points Stockfish finds it too careful again, so part of this is only the scale of the scores.
+- **No group is clearly the worst.** The margins of the largest errors overlap, in centipawns and in points, so no single issue gets priority from this.
+- **Limits:** one file, and 50,000 nodes for Stockfish, which is not the truth either. Every error against Stockfish is larger partly because its scores and chances are on another scale, so only the order of the groups means something.
+
+| Even trade | Error, our search | Error, Stockfish | Bias, our search | Bias, Stockfish |
+|---|---|---|---|---|
+| All even trades | 40.2 ± 3.6 | 48.1 ± 4.6 | 0.8 | 11.0 |
+| Pawns | 39.1 ± 5.9 | 50.0 ± 8.1 | -8.6 | 1.0 |
+| Knights and bishops | 38.9 ± 5.8 | 48.4 ± 7.0 | 14.0 | 25.3 |
+| Rooks, too few to judge | 40.8 ± 10.2 | 34.7 ± 8.0 | -8.6 | -5.1 |
+| Queens, too few to judge | 48.0 ± 11.5 | 59.6 ± 19.2 | -3.1 | 14.7 |
 
 ### 7.4 Tactical Log
 

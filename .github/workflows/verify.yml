@@ -126,6 +126,16 @@ jobs:
           ./bloodchess tactics ./bloodchess suites/themes.epd --nodes 1000 | tee themes.txt
           grep '^Solved [1-9][0-9]* of 1325 ' themes.txt
           test "$(grep -c '^theme ' themes.txt)" = 27
+      - name: Evaluation report with a judge
+        run: |
+          # The engine judges itself, so this needs no other engine.
+          ./bloodchess datagen judged.vf --seed 1 --games 4 --nodes 200
+          ./bloodchess eval-report judged.vf --judge ./bloodchess --nodes 500 --positions 50 --trades 10 | tee judged.txt
+          grep "^Search by: $(./bloodchess --version), from ./bloodchess$" judged.txt
+          test "$(grep -c '^All positions  *50 ' judged.txt)" = 2  # in centipawns and in expected points
+          code=0
+          ./bloodchess eval-report judged.vf --judge ./missing || code=$?
+          test $code = 2
       - name: Rating script
         run: |
           # The engine against itself, in both roles. Proves that the script works, nothing more.
