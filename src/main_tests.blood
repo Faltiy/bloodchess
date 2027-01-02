@@ -454,6 +454,7 @@ test "eval shows the net's score only while a net is loaded" {
         std.sys.Fs.write("a.net", nnue.pack(raw)?.view_of().to_vec())?
         let reply = reply_to("eval\nsetoption name EvalFile value a.net\neval\nsetoption name EvalFile value <empty>\neval\n")?
         assert reply.split("\nNet: ").len() == 2 && reply.contains("\nNet: 77\n")
+        assert reply.split("\nRaw net: ").len() == 2 && reply.contains("\nRaw net: 77\n")
     }
 }
 

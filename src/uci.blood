@@ -174,6 +174,7 @@ needs { std.sys.Stdio, std.sys.Clock, std.sys.Fs } {
         "eval" => {
             link.send(eval.trace(s.board).to_text())
             if s.searcher.net_score(s.board) is .Some(n) { link.send("Net: $n\n") }
+            if s.searcher.raw_net_score(s.board) is .Some(n) { link.send("Raw net: $n\n") }
             let style = s.searcher.get_style()
             if style != params.STANDARD { link.send("Personality adds: ${eval.style_score(s.board, style)}\n") }
         }

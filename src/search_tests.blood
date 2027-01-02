@@ -1214,7 +1214,7 @@ test "a net leaves the mating of a bare king to the classical evaluation" {
             let b = board.Board.from_fen(fen)?
             let want = if sign == 0 { net.evaluate(b) } else { eval.evaluate(b) + sign * params.DEFAULT.eval.net_mate_bonus }
             assert eval.bare_king_score(b).is_some() == (sign != 0) && !score.is_mate(want)
-            assert s.net_score(b) == .Some(want)
+            assert s.net_score(b) == .Some(want) && s.raw_net_score(b) == .Some(net.evaluate(b))
             // What the search uses, asked for the first time and again.
             s.tracker.start(b)
             for _ in 0..2 { assert net_evaluate(mut s, b, 0) == eval.adjust(want) }

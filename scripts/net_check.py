@@ -110,7 +110,8 @@ def main():
         said = subprocess.run([engine], input=commands + "quit\n", capture_output=True, text=True, check=True)
         if "position ignored" in said.stdout:
             sys.exit("FAILED: the engine refused a position, so its scores cannot be compared")
-        got = [int(x[5:]) for x in said.stdout.splitlines() if x.startswith("Net: ")]
+        # Not "Net: ", which has our own rules for bare kings and blocked positions in it.
+        got = [int(x[9:]) for x in said.stdout.splitlines() if x.startswith("Raw net: ")]
 
     if not len(want) == len(got) == len(positions):
         sys.exit(f"FAILED: {len(positions)} positions, {len(want)} scores from bullet, {len(got)} from the engine")

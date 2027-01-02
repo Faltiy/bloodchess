@@ -349,6 +349,12 @@ pub fn Searcher.net_score(s: Searcher, b: board.Board) -> Option<i32> {
     if s.tracker.is_on() { .Some(eval.bare_king_score(b) ?? eval.unless_blocked(b, s.tracker.net.evaluate(b))) } else { .None }
 }
 
+/// What the net itself says, without the rules above. `scripts/net_check.py` compares it with the
+/// trainer.
+pub fn Searcher.raw_net_score(s: Searcher, b: board.Board) -> Option<i32> {
+    if s.tracker.is_on() { .Some(s.tracker.net.evaluate(b)) } else { .None }
+}
+
 /// Searches until a limit is reached or `Control` asks to stop. Leaves the board as it was.
 ///
 /// The board needs room for `MAX_PLY` more moves of history: call `Board.compact_history`
