@@ -11,9 +11,42 @@ priv const CACHED: u64 = 32_768
 
 /// A slot holds 32 bits of the position's hash, the score without mobility and king danger, and the score of those two,
 /// 16 bits each. A net has one score, kept with 0 for the second. Empty slots are 0, which only a position with the hash bits 0 could match.
-pub struct Cache { priv slots: Vec<u64> }
+pub struct Cache {
+    priv slots: Vec<u64>
+    priv pawns: Vec<PawnSlot>
+}
 
-pub fn Cache.new() -> Cache { Cache { slots: Vec.filled(CACHED, 0) } }
+/// How many pawn structures are kept.
+priv const PAWN_SLOTS: u64 = 1_024
+
+/// A pawn structure and what `pawn_facts` says about it. An empty slot is right for a board without pawns.
+@derive(Copy)
+priv struct PawnSlot {
+    white: u64
+    black: u64
+    facts: PawnFacts
+}
+
+priv const NO_PAWNS: PawnSlot = PawnSlot { white: 0, black: 0, facts: PawnFacts { passed: 0, white_files: 0, black_files: 0, isolated: 0 } }
+
+@overflow(wrap)
+priv fn pawn_slot(white: u64, black: u64) -> u64 {
+    ((white * 0x9E3779B97F4A7C15 ^ black) * 0xD6E8FEB86659FD93 >> 40) % PAWN_SLOTS
+}
+
+/// The same as `pawns_of`.
+priv fn Cache.facts(mut c: Cache, b: board.Board) -> PawnFacts {
+    let white = b.pieces_of(Color.White, PieceType.Pawn)
+    let black = b.pieces_of(Color.Black, PieceType.Pawn)
+    let i = pawn_slot(white, black)
+    let e = c.pawns[i]
+    if e.white == white && e.black == black { return e.facts }
+    let facts = pawn_facts(white, black)
+    c.pawns[i] = PawnSlot { white, black, facts }
+    facts
+}
+
+pub fn Cache.new() -> Cache { Cache { slots: Vec.filled(CACHED, 0), pawns: Vec.filled(PAWN_SLOTS, NO_PAWNS) } }
 
 /// In place of an activity score that has not been needed yet.
 priv const UNKNOWN: i32 = -32_768
@@ -35,7 +68,7 @@ pub fn Cache.save_net_score(mut c: Cache, b: board.Board, raw: i32) { save(mut c
 pub fn Cache.evaluate(mut c: Cache, b: board.Board) -> i32 {
     let (pieces, known) = find(c, b.hash)
     if known != UNKNOWN { return adjust(pieces + known) }
-    let (fresh, phase) = piece_score(b)
+    let (fresh, phase) = piece_score(b, facts(mut c, b))
     let moves = activity_score(b, phase)
     save(mut c, b.hash, fresh, moves)
     adjust(fresh + moves)
@@ -51,7 +84,7 @@ pub fn Cache.evaluate_within(mut c: Cache, b: board.Board, alpha: i32, beta: i32
         if most <= alpha { return most }
         if known != UNKNOWN { return adjust(pieces + known) }
     }
-    let (fresh, phase) = piece_score(b)
+    let (fresh, phase) = piece_score(b, facts(mut c, b))
     let least = adjust(fresh - most_activity(b, b.side.flip()))
     let most = adjust(fresh + most_activity(b, b.side))
     if least >= beta || most <= alpha {
