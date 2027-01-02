@@ -79,6 +79,8 @@ pub fn push_terms(b: board.Board, mut out: Vec<Term>) -> f64 {
     if is_drawish(b) { return (if b.side == Color.White { evaluate(b) } else { -evaluate(b) }).to_f64() }
     let phase = std.num.min(b.phase, MAX_PHASE)
     let fixed: f64 = ((if b.side == Color.White { TEMPO } else { -TEMPO }) + mating_drive(b) + king_danger(b, phase)).to_f64()
+    // Taken as it is now, although other weights could change which side leads.
+    let share = lead_share(b, piece_lead(b), mating_drive(b)).to_f64() / FULL_SHARE.to_f64()
     let counts: [f64; 23] = [0.0; 23]
     let material: [f64; 6] = [0.0; 6]
     for color in [Color.White, Color.Black] {
@@ -89,7 +91,7 @@ pub fn push_terms(b: board.Board, mut out: Vec<Term>) -> f64 {
             material[k] += sign * left.popcount().to_f64()
             while left != 0 {
                 let s = bitboard.pop_lsb(mut left).index() ^ flip
-                push_term(mut out, SQUARES_AT + k * 64 + s, sign, phase)
+                push_term(mut out, SQUARES_AT + k * 64 + s, sign * share, phase)
             }
         }
         let left = passed_pawns(b, color)
@@ -107,7 +109,7 @@ pub fn push_terms(b: board.Board, mut out: Vec<Term>) -> f64 {
         counts[OPEN_AT - PASSED_AT] += sign * open.to_f64()
         counts[HALF_OPEN_AT - PASSED_AT] += sign * half.to_f64()
     }
-    for k in 0..5 { push_term(mut out, k, material[k], phase) }
+    for k in 0..5 { push_term(mut out, k, material[k] * share, phase) }
 
     let (white_mg, white_eg) = mobility(b, Color.White)
     let (black_mg, black_eg) = mobility(b, Color.Black)
@@ -117,7 +119,10 @@ pub fn push_terms(b: board.Board, mut out: Vec<Term>) -> f64 {
     } else {
         for k in 1..5 { counts[MOBILITY_AT - PASSED_AT + k - 1] = (extra_moves(b, Color.White, k) - extra_moves(b, Color.Black, k)).to_f64() }
     }
-    for i in 0..(TERMS - PASSED_AT) { push_term(mut out, PASSED_AT + i, counts[i], phase) }
+    for i in 0..(TERMS - PASSED_AT) {
+        let is_mobility = i >= MOBILITY_AT - PASSED_AT && i < RACE_AT - PASSED_AT
+        push_term(mut out, PASSED_AT + i, if is_mobility { counts[i] } else { counts[i] * share }, phase)
+    }
     fixed
 }
 

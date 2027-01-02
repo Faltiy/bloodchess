@@ -365,8 +365,21 @@ priv fn drive_by(b: board.Board, strong: Color) -> Option<i32> {
     .Some(driven + MATE_CLOSE * (7 - std.num.max(files, ranks)))
 }
 
-/// The score without mobility and king danger, from the side to move's point of view, and the phase.
-priv fn piece_score(b: board.Board) -> (i32, i32) {
+/// What a lead counts for by the pawns of the side that has it, in 64ths: a side with few pawns left
+/// has little to win with, so the one ahead should trade pieces and keep its pawns.
+priv const PAWN_SHARE: [i32; 9] = params.DEFAULT.eval.pawn_share
+priv const FULL_SHARE: i32 = 64
+
+/// `PAWN_SHARE` for the side that `white`, the score of the pieces and pawns for White, prefers. All of
+/// it against a bare king that can be mated: there the lead wins without pawns.
+priv fn lead_share(b: board.Board, white: i32, drive: i32) -> i32 {
+    if drive != 0 { return FULL_SHARE }
+    let ahead = if white >= 0 { Color.White } else { Color.Black }
+    PAWN_SHARE[std.num.min(b.pieces_of(ahead, PieceType.Pawn).popcount(), 8)]
+}
+
+/// The lead of White in pieces and pawns, mixed by phase.
+priv fn piece_lead(b: board.Board) -> i32 {
     let mg = b.mg
     let eg = b.eg
     let white_passed = passed_pawns(b, Color.White)
@@ -383,7 +396,15 @@ priv fn piece_score(b: board.Board) -> (i32, i32) {
     mg += MG_ISOLATED * isolated + MG_OPEN * open + MG_HALF_OPEN * half_open
     eg += EG_ISOLATED * isolated + EG_OPEN * open + EG_HALF_OPEN * half_open
     eg += king_race(b, Color.White, white_passed) - king_race(b, Color.Black, black_passed)
-    let white = taper(mg, eg, b.phase) + mating_drive(b)
+    taper(mg, eg, b.phase)
+}
+
+/// The score without mobility and king danger, from the side to move's point of view, and the phase.
+priv fn piece_score(b: board.Board) -> (i32, i32) {
+    let lead = piece_lead(b)
+    let drive = mating_drive(b)
+    // Division rounds toward zero, so this is the same for both colors.
+    let white = lead * lead_share(b, lead, drive) / FULL_SHARE + drive
     (unless_drawish(b, TEMPO + (if b.side == Color.White { white } else { -white })), b.phase)
 }
 
