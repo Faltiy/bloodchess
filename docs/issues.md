@@ -63,6 +63,7 @@ flowchart LR
 | **Top-Engine Study, December 2026** | `BC-172` – `BC-181` | 10 | Longer test matches, matches that can be continued, training games with a net, hash table near the 50-move limit, mate distance, four search ideas, larger nets, Chess960, documents, overview |
 | **Measured Weaknesses, January 2027** | `BC-182` – `BC-185` | 4 | Winning simple endgames in fast games, tactics lost since BC-144, caution in endgames, puzzles sorted by theme |
 | **Full Review, January 2027** | `BC-186` – `BC-191` | 6 | Correction keys in Chess960, fuzzing Chess960, slow tests and Windows in CI, interrupting `perft`, refused FENs, endgame tables with 5 men |
+| **More Nodes per Second** | `BC-192` | 1 | Less avoidable work in the search, with the same node count |
 
 ---
 
@@ -2374,6 +2375,22 @@ Found by reading the engine at `3f69073` and running its tests, the fuzz test an
   - Section 4.30 has the 5-men results and no longer lists them as not checked, or a follow-up issue has the differences.
   - Both matches are in section 7.1, whatever the result.
   - The README no longer says that they are not tested.
+
+---
+
+## More Nodes per Second (`BC-192`)
+
+### BC-192 — Search more nodes per second without changing the moves (`src/types.blood` + `src/search.blood`) (#373)
+- **Priority:** `P3` | **Labels:** `perf`, `search` | **Depends on:** nothing. Follows BC-094 (#94)
+- **Scope:**
+  - Profile the engine again and look for work that can go without changing what it plays: repeated work per node, branches the processor guesses wrong, and work done before a cutoff that could come after it.
+  - Look at the search, the move picker, the evaluation, the exchange evaluation, the move generator, the transposition table and the history tables.
+  - Leave out checkers, blockers and pinners stored in the position: that is #69.
+  - Try one idea at a time.
+- **Acceptance Criteria:**
+  - `bench.txt` does not change.
+  - Each idea that stays has a CPU-cost range of `scripts/speed.py` wholly above 1, in a second run too, and a commit of its own.
+  - `docs/writeup.md` has the measured gain of each idea that stays, and the ideas that failed.
 
 ---
 

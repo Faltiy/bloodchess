@@ -155,3 +155,16 @@ priv fn fill_move_list() -> u64 {
 }
 
 test "a full move list uses no heap" { assert fill_move_list() == 256 + 255 + 12 }
+
+test "the highest score is found, and the first of several" {
+    let s = MoveScores.new()
+    for i in 0..MAX_MOVES { s.set(i, -5) }
+    std.test.assert_eq("all equal", s.highest(7, MAX_MOVES), 7)
+    s.set(255, -4)
+    std.test.assert_eq("last place", s.highest(0, MAX_MOVES), 255)
+    s.set(3, 1 << 30)
+    s.set(200, 1 << 30)
+    std.test.assert_eq("first of two", s.highest(0, MAX_MOVES), 3)
+    std.test.assert_eq("after the first", s.highest(4, MAX_MOVES), 200)
+    std.test.assert_eq("before the end", s.highest(4, 200), 4)
+}
