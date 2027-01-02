@@ -3,6 +3,9 @@
 
 namespace eval
 
+/// Scores that do not fit in 16 bits, and the one that means "not known".
+priv const TOO_LARGE: [i32; 6] = [32_768, 40_000, std.i32.MAX, UNKNOWN, -40_000, std.i32.MIN]
+
 test "packed scores come back" {
     let c = Cache.new()
     let hash: u64 = 0x1234_5678_9ABC_DEF0
@@ -11,9 +14,10 @@ test "packed scores come back" {
         assert find(c, hash) == (pieces, moves)
         assert find(c, hash ^ 1 << 40) == (UNKNOWN, UNKNOWN)
     }
-    save(mut c, hash, 40_000, 0)
-    save(mut c, hash, -40_000, 0)
-    assert find(c, hash) == (-5, UNKNOWN)
+    for pieces in TOO_LARGE {
+        save(mut c, hash, pieces, 0)
+        assert find(c, hash) == (-5, UNKNOWN)
+    }
     assert find(Cache.new(), 0) == (UNKNOWN, UNKNOWN)
 }
 
@@ -45,13 +49,17 @@ test "what a net said is kept until the cache is cleared" {
     let c = Cache.new()
     let b = board.Board.startpos()
     assert c.net_score(b).is_none()
-    for raw in [0i32, 57, -57, 32_767, -32_767] {
+    for raw in [0i32, 57, -57, score.MATE, -score.MATE, 32_767, -32_767] {
         c.save_net_score(b, raw)
         assert c.net_score(b) == .Some(raw)
     }
     // Too large to keep: better nothing new than something wrong.
-    c.save_net_score(b, 40_000)
-    assert c.net_score(b) == .Some(-32_767)
+    for raw in TOO_LARGE {
+        c.save_net_score(b, raw)
+        assert c.net_score(b) == .Some(-32_767)
+        // The search limits what it uses, so it never passes for a mate.
+        assert !score.is_proven(adjust(raw))
+    }
     c.clear()
     assert c.net_score(b).is_none() && c.evaluate(b) == evaluate(b)
 }

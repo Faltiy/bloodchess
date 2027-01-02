@@ -46,7 +46,7 @@ Club-level UCI chess engine written from scratch in **Blood** (`v0.0.28`).
 - `blood run scripts/build_web.blood -- target/board.html` tests the browser version and builds its page (section 4.20 of `docs/writeup.md`). CI only builds it: after changing `web/`, play a game in a browser.
 - `blood run --release scripts/depth.blood -- NEW.exe OLD.exe` shows how deep two builds get with 5,000 nodes. It must stay at a median of 7 for training data (`docs/training.md`), but deeper is not always stronger.
 - `blood run --release scripts/rating.blood -- ENGINE.exe --stockfish STOCKFISH.exe` estimates our rating and the nodes Stockfish needs to score 50% against us. Run it after a large change, on an idle machine, and log it in section 7.2 of `docs/writeup.md` (section 4.11).
-- `bloodchess.exe tactics ENGINE.exe suites/lichess.epd` counts solved tactical positions (section 4.13 of `docs/writeup.md`). With `suites/themes.epd` it also prints the score of each tactical theme. Do not commit WAC or STS files: they have no clear license.
+- `bloodchess.exe tactics ENGINE.exe suites/lichess.epd` counts solved tactical positions (section 4.13 of `docs/writeup.md`). With `suites/themes.epd` it also prints the score of each tactical theme. `suites/misjudged.epd` has positions that more nodes do not cure: run it with `--nodes 5000000` around a change to the evaluation. Do not commit WAC or STS files: they have no clear license.
 - Section 4.18 of `docs/writeup.md` has the low-node, small-hash profile (`tactics --hash`, `match.py --hash`). Log it in section 7.5.
 - Every engine change is either non-functional (same `bench` number, show the speed) or functional (show a match; a large one needs a second, longer match). Section 4.10 of `docs/writeup.md` has the rules and commands to copy. Fill in `.github/pull_request_template.md` for the pull request, also when `gh pr create --body` skips it.
 - Build both engines of a comparison with the same flags, `--opt 3 --lto full`. `scripts/build_fast.blood` makes a faster engine to play with, not one to compare.
@@ -62,7 +62,7 @@ Club-level UCI chess engine written from scratch in **Blood** (`v0.0.28`).
 Stay on `v0.0.28`, even if `blood update --check` offers a newer one. Upgrade only when asked, in a pull request of its own, and follow section 5.2 of `docs/writeup.md`. On Windows, installing another version changes it for every worktree and session. `bench.txt` must not change.
 
 ## Style
-- `blood-lint.json` turns off `unwired_export`, because a few tested functions wait for later issues, such as the pawn hash. Turn it on now and then to look for dead code.
+- `blood-lint.json` turns off `unwired_export`, because a few functions are only used by tests, such as `Board.broken_invariant`. Turn it on now and then to look for dead code.
 - Prefer plain magic bitboards over `pdep`/`pext`.
 - Make lookup tables computed constants (`priv const T: [u64; 64] = build()`), not startup state. Past 50 million steps, put `@budget(max_steps: ..)` on the builder.
 

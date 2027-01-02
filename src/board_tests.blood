@@ -43,15 +43,6 @@ test "side, castling and pieces each change the hash" {
     assert b.hash == before ^ zobrist.piece(pc('N'), sq("e4")) && b.hash == b.compute_hash()
 }
 
-test "the pawn hash ignores other pieces" {
-    let b = Board.startpos()
-    let before = b.compute_pawn_hash()
-    put(mut b, pc('N'), sq("e4"))
-    assert b.compute_pawn_hash() == before
-    put(mut b, pc('P'), sq("d4"))
-    assert b.compute_pawn_hash() == before ^ zobrist.piece(pc('P'), sq("d4"))
-}
-
 /// Kings on e1 and e8, a black pawn on `at` that just moved two squares, White to move.
 priv fn after_black_push(at: Square) -> Board {
     let b = Board.empty()

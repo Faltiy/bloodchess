@@ -346,7 +346,7 @@ pub fn Searcher.use_net(mut s: Searcher, move net: Option<nnue.Net>) {
 /// What the net says about a position in centipawns, or `eval.bare_king_score` where that
 /// takes its place, or `None` without one. Blocked positions count less, as without a net.
 pub fn Searcher.net_score(s: Searcher, b: board.Board) -> Option<i32> {
-    if s.tracker.is_on() { .Some(eval.bare_king_score(b) ?? eval.unless_blocked(b, s.tracker.net.evaluate(b))) } else { .None }
+    if s.tracker.is_on() { .Some(eval.bare_king_score(b) ?? eval.unless_drawish(b, s.tracker.net.evaluate(b))) } else { .None }
 }
 
 /// What the net itself says, without the rules above. `scripts/net_check.py` compares it with the
@@ -597,7 +597,7 @@ priv fn make(mut s: Searcher, mut b: board.Board, ply: u64, m: Move) {
 priv fn net_evaluate(mut s: Searcher, b: board.Board, ply: u64) -> i32 {
     // A test compares the two ways.
     if !s.tracker.rebuild && s.evals.net_score(b) is .Some(raw) { return eval.adjust(raw) }
-    let raw = eval.bare_king_score(b) ?? eval.unless_blocked(b, s.tracker.evaluate(b, ply))
+    let raw = eval.bare_king_score(b) ?? eval.unless_drawish(b, s.tracker.evaluate(b, ply))
     s.evals.save_net_score(b, raw)
     eval.adjust(raw)
 }

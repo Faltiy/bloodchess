@@ -32,8 +32,8 @@ pub struct Trace {
     pub tempo: i32
     /// What `mating_drive` adds, which is not mixed by phase.
     pub drive: i32
-    /// Whether `is_blocked` leaves only a small part of the score, and nothing of the mobility and king danger.
-    pub blocked: bool
+    /// Whether `is_drawish` leaves only a small part of the score, and nothing of the mobility and king danger.
+    pub drawish: bool
     /// What `evaluate` returns: from the side to move's point of view.
     pub result: i32
 }
@@ -110,8 +110,8 @@ pub fn trace(b: board.Board) -> Trace {
     let danger_mixed = king_danger(b, phase)
     let tempo = if b.side == Color.White { TEMPO } else { -TEMPO }
     let drive = mating_drive(b)
-    let blocked = is_blocked(b)
-    let white = if blocked {
+    let drawish = is_drawish(b)
+    let white = if drawish {
         (pieces_mixed + tempo + drive) / BLOCKED_SHARE
     } else {
         pieces_mixed + mobility_limited + danger_mixed + tempo + drive
@@ -127,7 +127,7 @@ pub fn trace(b: board.Board) -> Trace {
         danger_mixed
         tempo
         drive
-        blocked
+        drawish
         result: adjust(if b.side == Color.White { white } else { -white })
     }
 }
@@ -181,8 +181,8 @@ pub fn Trace.to_text(t: Trace) -> str {
     push_step(mut out, "King danger", "${t.danger_mixed}")
     push_step(mut out, "Side to move", "${t.tempo}")
     push_step(mut out, "Mating drive", "${t.drive}")
-    let share = if t.blocked { "yes, so the score is 1/$BLOCKED_SHARE of the sum without mobility and king danger" } else { "no" }
-    push_step(mut out, "Blocked", share)
+    let share = if t.drawish { "yes, so the score is 1/$BLOCKED_SHARE of the sum without mobility and king danger" } else { "no" }
+    push_step(mut out, "Drawish", share)
     out.push("\nScore for the side to move:\n${score.to_uci(t.result)}\n")
     out
 }
