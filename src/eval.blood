@@ -5,7 +5,8 @@
 // each with one value for the middlegame and one for the endgame, and how far the kings are from
 // passed pawns in the endgame. Against a bare king, also how near it is to being mated. Next to
 // nothing is left of the score in a blocked position, see `blocked.blood`. Material
-// and bonuses are Ronald Friederich's PeSTO tables, https://www.chessprogramming.org/PeSTO%27s_Evaluation_Function.
+// and bonuses began as Ronald Friederich's PeSTO tables, https://www.chessprogramming.org/PeSTO%27s_Evaluation_Function,
+// and were then fitted to our own games with `tune`, like most other weights (docs/training.md).
 //
 // Every term here must pass the rules in section 4.5 of docs/writeup.md.
 
@@ -172,7 +173,7 @@ pub const EG_SCORES: [[i32; 64]; 12] = score_table(EG_VALUES, EG_BONUS)
 
 // Mobility: centipawns for each square a piece can safely go to, above or below a usual number.
 // The piece tables already price a normal position, so a normal number must add nothing. The
-// weights are those of Fabien Letouzey's Fruit 2.1. Indexed by `PieceType.index`.
+// weights began as those of Fabien Letouzey's Fruit 2.1. Indexed by `PieceType.index`.
 priv const USUAL_MOVES: [i32; 6] = params.DEFAULT.eval.usual_moves
 priv const MG_MOBILITY: [i32; 6] = params.DEFAULT.eval.mg_mobility
 priv const EG_MOBILITY: [i32; 6] = params.DEFAULT.eval.eg_mobility
