@@ -110,6 +110,7 @@ Commit `7dac46b` of `main`. The project is still changing, and this is not a rel
 | `src/eval.blood` | Material, piece-square bonuses, mobility, passed and isolated pawns, rook files and king distance to passed pawns, tapered from middlegame to endgame, and the drive against a bare king | Pure `Copy` arithmetic |
 | `src/king_safety.blood` | What each side attacks, for mobility and for the danger to the kings (section 4.5) | Both are counted in one pass over the pieces |
 | `src/blocked.blood` | Whether a position is blocked for good, so that extra pieces do not help (section 4.31) | Tested against a solver that tries every move |
+| `src/endings.blood` | Whether the weaker side holds a known ending although it is a rook, a queen or two knights down (section 4.34) | Tested with known studies; compared with exact results |
 | `src/evals.blood` | A small table of evaluations of recent positions, classical or by a net | Tested to match `evaluate`, and a net search without it, exactly |
 | `src/personality.blood` | What a `Personality` adds to the evaluation (section 4.32) | The normal engine skips it, so its weights stay constants |
 | `src/eval_trace.blood` | The `eval` command: every evaluation term as a table, for both sides | Never called by the search; tested to match `evaluate` exactly |
@@ -238,6 +239,7 @@ Add terms in this order, each measured before the next: tapered piece-square tab
 | Driving a bare king: 30 centipawns per step from the center, or 60 per step towards a corner of the bishop's color with bishop and knight, and 20 per step the kings are closer | Without it the score hardly moves while the engine shuffles, and won endings end as draws. Closest term: the king's piece-square bonuses, which do not know where the other king is or which corner is right. Counts only when one side has a bare king and the other can force mate. Not for strength, but to win such endings: see section 7.7. | Nothing lost: +7 ± 9, see section 7.1 |
 | Danger to the enemy king, 0 to 150 centipawns in the middlegame, from the square of what is counted: pieces that attack squares near the king, squares beside it that only the king guards, and safe checks, less the pawns right in front. Only with a queen | Several attackers together win games, one alone does not. Closest terms: mobility, which counts squares wherever they are, and the king's piece-square bonuses, which do not know what attacks it. `evaluate_within` allows for it only while there is a queen, and less as pieces go. How it was fitted is in `docs/training.md`. | +18 ± 13, see section 7.1 |
 | Blocked positions: 1/16 of the whole score, without mobility and king danger | Extra pieces are worth nothing if no pawn can ever move and nobody can get at one. Closest term: mobility, which counts a piece's squares but not whether they lead anywhere. Not for strength, but to know such draws: see section 4.31. | Nothing lost, because it never mattered in 1,000 games, see section 7.1 |
+| Endings that are held: 1/16 of the whole score, without mobility and king danger | Two knights never mate, and a rook rarely beats a minor piece whose king is well placed. Closest terms: the piece values, which say the opposite, and blocked positions, which need pawns. Not for strength, but to know such draws: see section 4.34. | Nothing lost, and +6 ± 5 from endings that lead there, see section 7.1 |
 
 ### 4.6 Measuring Strength
 
@@ -1066,6 +1068,37 @@ The tree is worse in every cell, and each difference is larger than its 95% inte
 
 **Not tried:** keeping the tree from one move to the next, several threads, a net, and a value between the average and the best move.
 
+### 4.34 Endings That Are Held
+
+Without pawns, a rook against a bishop or a knight is usually a draw, and two knights cannot force mate at all. The sum of the pieces says 1.5 to 6 pawns, so the engine may trade a winning position for one of these (BC-115). `src/endings.blood` recognizes places where the weaker side is safe. The evaluation then keeps 1/16 of the score and nothing for mobility or king danger, as in a blocked position (section 4.31), with or without a net.
+
+| Stronger side | Against | Held if |
+|---|---|---|
+| Two knights | bare king | always |
+| Two knights | pawn | the pawn is at most two steps from promoting. Further back the knights often have time to mate, because the pawn saves the lone king from stalemate |
+| Rook | bishop | the king is not in or right beside a corner of the bishop's color, where the bishop cannot shield it |
+| Rook | knight | the king is at most two steps from its knight |
+| Rook | pawn | the pawn is at most two steps from promoting with its king beside it, and the king with the rook needs at least two steps more than that to reach the promotion square, or three if it has the move |
+| Queen | pawn | the pawn is on the a, c, f or h-file, one step from promoting, its king is beside the promotion square, and the king with the queen is at least five steps away. Stalemate saves the draw |
+
+Each rule depends on where the kings are, not only on the pieces, so the stronger side still gains by driving the king from its knight or into the wrong corner.
+
+**Compared with exact results:** 30,000 random positions of each ending, without check, capture or promotion for the side to move, with the colors swapped in half of them. The engine's own `eval` command gave the scores. Four men come from Syzygy tables. Two knights against a pawn has five men and comes from a solver written for this check, with the 50-move rule; python-chess agreed with it on 157,148 of 157,159 positions, and the differences we looked at come from the 50-move limit and from mates that capture the pawn.
+
+| Stronger side | Against | Held | Of these, not won | Of all that are not won, held | Not won, but above 1.5 pawns before | Now |
+|---|---|---:|---:|---:|---:|---:|
+| Two knights | bare king | 30,000 | 100.0% | 100% | 29,998 | 0 |
+| Two knights | pawn | 8,403 | 99.2% | 40% | 20,023 | 12,354 |
+| Rook | bishop | 26,122 | 95.0% | 88% | 27,352 | 3,367 |
+| Rook | knight | 8,578 | 97.9% | 34% | 24,182 | 15,883 |
+| Rook | pawn | 763 | 99.2% | 19% | 3,826 | 3,191 |
+| Queen | pawn | 37 | 100.0% | 13% | 290 | 253 |
+
+- **Not won** means a draw, or a win for the weaker side: 7 of the 763 held positions with rook against pawn.
+- **Much is left out on purpose:** a rook against a knight further than two steps from its king is often a draw too, but 41% of such positions with the rook to move are won, and the search has to find out which.
+- **What it gains:** nothing that shows in normal games, which seldom get there. From random endings one trade away, such as rook and pawn against knight and pawn, it scored +5.5 Elo (+0.6 to +10.4) over 1,270 games. Most of that came from two knights and a pawn against knight and pawn: 17 pairs of games better, 2 worse. Rook and bishop against bishop and pawn looked worse in two such matches, 24 pairs better and 40 worse, so that one was played alone: 35 better, 32 worse, which is level.
+- **The neighbors are not covered:** a bishop or knight against pawns, and rook and minor piece against rook. An earlier change with broad factors for such endings lost its match (BC-088, section 7.1).
+- **Endgame tables** (section 4.30) know all of this exactly. The rules are for playing without them.
 
 ---
 
@@ -1330,6 +1363,9 @@ One row per tested change, rejected ones included. All matches use `scripts/matc
 | 2027-01-02 | Danger to the kings: near attackers, weak squares, safe checks and the pawns in front, summed and squared, at most 150 centipawns, fitted to our own games (BC-107) | The same build without it (`b524748`) | 10,000 nodes, 10,800 for the old build | 2,098 | 808 / 581 / 709 | +16 ± 12 | Accepted | Seed 1070. First version, which skipped the term only where 250 centipawns could not matter. It took about 1.095 times the CPU time per node, so the old build got slightly too few nodes. Cloud machine with 4 cores. |
 | 2027-01-02 | The same, skipped more often: without a queen the limit stays at 100, and it falls with the phase (BC-107) | The same build without it (`b524748`) | 10,000 nodes, 10,900 for the old build | 1,968 | 765 / 539 / 664 | +18 ± 13 | Accepted | Seed 1071, the match that decides. 1.07 and 1.09 times the CPU time per node at depth 13 (two runs on one core each, medians of 21 alternating runs). `bench` goes from 194,091 to 195,873, and all 18 hidden mates are still found. The match ended early, which overstates a gain. Not tried on the clock or with the numbers tuned by games. Cloud machine with 4 cores. |
 | 2027-01-02 | The same, with longer searches (BC-107) | The same build without it (`b524748`) | 40,000 nodes, 43,600 for the old build | 814 | 303 / 259 / 252 | +22 ± 19 | Accepted | Seed 2071, with `--elo0 -10 --elo1 0`, a test that nothing is lost. It ended early too. |
+| 2027-01-02 | Endings that are held keep 1/16 of their score: two knights, a rook against a minor piece or a far advanced pawn, and a queen against a pawn about to promote (BC-115) | The same build without it (`1a3b664`) | 10,000 nodes each | 186 | 68 / 49 / 69 | -2 ± 6 | Accepted | Seed 1150, with `--elo0 -10 --elo1 0`, a test that nothing is lost: it is there to know draws, as the blocked positions are. An earlier run without king danger (`14bca18`, seed 115) was accepted too, after 126 games. `bench` stays at 195,873, because none of its positions gets there. 1.002 times as fast by CPU cost (95% 0.989 to 1.010, 40 runs, idle cloud machine). |
+| 2027-01-02 | The same, to see how often it matters (BC-115) | The same build without it (`1a3b664`) | 10,000 nodes each | 2,000 | 696 / 615 / 689 | +1 ± 2 | Fixed length | Seed 1151, with `--elo0 0 --elo1 0.0001`, which never stops early. Nearly every pair ended level. Nothing is lost, and a gain is too small to see in normal games. |
+| 2027-01-02 | The same, from random endings one trade away (BC-115) | The same build without it (`1a3b664`) | 10,000 nodes each | 1,270 | 52 pairs better, 551 level, 32 worse | +5.5 ± 4.9 | Fixed time | Seed 116, 60 seconds, each start played twice with the colors swapped. Eight kinds of ending, from a script outside this repository. The first run, without king danger (`14bca18`, seed 115), gave +6.3 ± 4.8 over 1,662 games. |
 
 #### Gains of the accepted changes
 

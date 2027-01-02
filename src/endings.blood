@@ -1,0 +1,93 @@
+// Copyright (C) 2026 Faltiy
+// SPDX-License-Identifier: GPL-3.0-only
+
+// Recognizes endings without pawns on the stronger side that are drawn although it is a rook, a
+// queen or two knights up. The evaluation leaves only a small part of the score there, as in a
+// blocked position. Each rule describes a place where the weaker side is safe, so the stronger one
+// still gains by driving it out.
+//
+// The rules are short rather than complete: what they leave out keeps its full score. Section 4.34
+// of docs/writeup.md compares them with exact results.
+
+namespace eval
+
+/// How many moves a king needs from one square to the other on an empty board.
+priv fn apart(a: Square, b: Square) -> i32 {
+    let files = (a.file().to_i32() - b.file().to_i32()).abs()
+    let ranks = (a.rank().to_i32() - b.rank().to_i32()).abs()
+    std.num.max(files, ranks)
+}
+
+/// Whether the weaker side holds one of the endings with at most five men that are known here.
+pub fn is_held(b: board.Board) -> bool {
+    // Nearly every position ends here.
+    if b.occupied.popcount() > 5 { return false }
+    held_against(b, Color.White) || held_against(b, Color.Black)
+}
+
+/// `is_held` with `strong` as the side with the rook, the queen or the knights.
+priv fn held_against(b: board.Board, strong: Color) -> bool {
+    let weak = strong.flip()
+    let ours = b.color_mask(strong) & ~b.pieces_of(strong, PieceType.King)
+    let theirs = b.color_mask(weak) & ~b.pieces_of(weak, PieceType.King)
+    if theirs.clear_lowest() != 0 { return false }
+    if ours == b.pieces_of(strong, PieceType.Knight) && ours.popcount() == 2 {
+        // They mate only if a pawn saves the lone king from stalemate, and has time to wait.
+        return theirs == 0 || theirs == b.pieces_of(weak, PieceType.Pawn) && steps_to_go(b, weak) <= 2
+    }
+    if ours == 0 || theirs == 0 || ours.clear_lowest() != 0 { return false }
+    let king = b.king_square(weak)
+    if ours == b.pieces_of(strong, PieceType.Queen) {
+        return theirs == b.pieces_of(weak, PieceType.Pawn) && queen_is_late(b, strong)
+    }
+    if ours != b.pieces_of(strong, PieceType.Rook) { return false }
+    if theirs == b.pieces_of(weak, PieceType.Knight) { return apart(king, bitboard.lsb(theirs)) <= 2 }
+    if theirs == b.pieces_of(weak, PieceType.Bishop) { return !in_bishops_corner(king, theirs) }
+    theirs == b.pieces_of(weak, PieceType.Pawn) && rook_is_late(b, strong)
+}
+
+/// How many steps the only pawn of a color is from promoting.
+priv fn steps_to_go(b: board.Board, color: Color) -> i32 {
+    let rank = bitboard.lsb(b.pieces_of(color, PieceType.Pawn)).rank().to_i32()
+    if color == Color.White { 7 - rank } else { rank }
+}
+
+/// Where the only pawn of a color promotes.
+priv fn promotion_square(b: board.Board, color: Color) -> Square {
+    Square.new(bitboard.lsb(b.pieces_of(color, PieceType.Pawn)).file(), if color == Color.White { 7 } else { 0 })
+}
+
+/// Against a pawn that is at most two steps from promoting, with its king beside it: whether the king
+/// with the rook is too far away to help.
+priv fn rook_is_late(b: board.Board, strong: Color) -> bool {
+    let weak = strong.flip()
+    let steps = steps_to_go(b, weak)
+    if steps > 2 || apart(b.king_square(weak), bitboard.lsb(b.pieces_of(weak, PieceType.Pawn))) > 1 { return false }
+    let first: i32 = if b.side == strong { 1 } else { 0 }
+    apart(b.king_square(strong), promotion_square(b, weak)) - first >= steps + 2
+}
+
+/// Against a pawn one step from promoting on the a, c, f or h-file, with its king beside the square
+/// where it promotes: whether the king with the queen is too far away. Elsewhere the queen wins
+/// the time to bring it closer, but on those files the lone king goes to the corner, where it or
+/// taking the pawn is stalemate.
+priv fn queen_is_late(b: board.Board, strong: Color) -> bool {
+    let weak = strong.flip()
+    let goal = promotion_square(b, weak)
+    let from_edge = std.num.min(goal.file(), 7 - goal.file())
+    steps_to_go(b, weak) == 1 && (from_edge == 0 || from_edge == 2)
+        && apart(b.king_square(weak), goal) == 1 && apart(b.king_square(strong), goal) >= 5
+}
+
+/// Whether a king is in or right beside a corner of the color of `bishop`, which cannot shield it
+/// there. The other two corners are the safest place against a rook.
+priv fn in_bishops_corner(king: Square, bishop: u64) -> bool {
+    let corners: [Square; 2] = if bishop & bitboard.DARK_SQUARES != 0 { [Square.new(0, 0), Square.new(7, 7)] } else { [Square.new(7, 0), Square.new(0, 7)] }
+    apart(king, corners[0]) <= 1 || apart(king, corners[1]) <= 1
+}
+
+/// Whether the score means little: the position is blocked for good, or an ending that is held.
+pub fn is_drawish(b: board.Board) -> bool { is_held(b) || is_blocked(b) }
+
+/// The score that counts in a position: `raw`, or a small part of it if `is_drawish`.
+pub fn unless_drawish(b: board.Board, raw: i32) -> i32 { if is_drawish(b) { raw / BLOCKED_SHARE } else { raw } }
