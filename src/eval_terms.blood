@@ -11,14 +11,12 @@ priv const PASSED_AT: u64 = 389
 priv const ISOLATED_AT: u64 = 397
 priv const OPEN_AT: u64 = 398
 priv const HALF_OPEN_AT: u64 = 399
-priv const TRADE_AT: u64 = 400
-priv const MOBILITY_AT: u64 = 402
-priv const RACE_AT: u64 = 406
+priv const MOBILITY_AT: u64 = 400
+priv const RACE_AT: u64 = 404
 /// How many weights there are, each with a middlegame and an endgame value.
-pub const TERMS: u64 = 414
+pub const TERMS: u64 = 412
 
 priv const PIECE_NAMES: [str; 6] = ["pawn", "knight", "bishop", "rook", "queen", "king"]
-priv const TRADE_NAMES: [str; 2] = ["rook for a minor piece", "rook for two minor pieces"]
 
 /// What a weight is called in the tuner's output. Squares are as White sees them.
 pub fn term_name(i: u64) -> str requires i < TERMS {
@@ -28,8 +26,7 @@ pub fn term_name(i: u64) -> str requires i < TERMS {
         return "${PIECE_NAMES[n / 64]} on ${Square.from_index(n % 64 ^ 56).to_str()}"
     }
     if i < ISOLATED_AT { return "passed pawn, ${i - PASSED_AT} ranks on" }
-    if i < TRADE_AT { return ["isolated pawn", "rook on open file", "rook on half-open file"][i - ISOLATED_AT].clone() }
-    if i < MOBILITY_AT { return TRADE_NAMES[i - TRADE_AT].clone() }
+    if i < MOBILITY_AT { return ["isolated pawn", "rook on open file", "rook on half-open file"][i - ISOLATED_AT].clone() }
     if i < RACE_AT { return "mobility of a ${PIECE_NAMES[i - MOBILITY_AT + 1]}" }
     "king distance, pawn ${i - RACE_AT} ranks on"
 }
@@ -43,14 +40,13 @@ pub fn term_weights() -> Vec<(f64, f64)> {
     out.push((MG_ISOLATED.to_f64(), EG_ISOLATED.to_f64()))
     out.push((MG_OPEN.to_f64(), EG_OPEN.to_f64()))
     out.push((MG_HALF_OPEN.to_f64(), EG_HALF_OPEN.to_f64()))
-    for i in 0..2 { out.push((MG_TRADE[i].to_f64(), EG_TRADE[i].to_f64())) }
     for k in 1..5 { out.push((MG_MOBILITY[k].to_f64(), EG_MOBILITY[k].to_f64())) }
     for r in 0..8 { out.push((0.0, KING_RACE[r].to_f64())) }
     out
 }
 
 /// How far the tuner may move a weight, in centipawns. Terms that are a bonus or a penalty by
-/// design, all but the squares and the unequal trades, also never go below 0. `evaluate` has no middlegame value for the
+/// design, all but the squares, also never go below 0. `evaluate` has no middlegame value for the
 /// king distance, so that one stays.
 pub fn term_range(i: u64, start: f64, is_mg: bool) -> (f64, f64) requires i < TERMS {
     if is_mg && i >= RACE_AT { return (start, start) }
@@ -58,16 +54,13 @@ pub fn term_range(i: u64, start: f64, is_mg: bool) -> (f64, f64) requires i < TE
         60.0
     } else if i < ISOLATED_AT {
         30.0
-    } else if i < TRADE_AT {
-        15.0
     } else if i < MOBILITY_AT {
-        60.0
+        15.0
     } else {
         3.0
     }
     let least = start - most
-    let signed = i >= SQUARES_AT && i < PASSED_AT || i >= TRADE_AT && i < MOBILITY_AT
-    (if signed { least } else { std.f64.max(least, 0.0) }, start + most)
+    (if i >= SQUARES_AT && i < PASSED_AT { least } else { std.f64.max(least, 0.0) }, start + most)
 }
 
 /// One weight in one position: how often White has it more than Black, already mixed by phase, so
@@ -86,7 +79,7 @@ pub fn push_terms(b: board.Board, mut out: Vec<Term>) -> f64 {
     if is_drawish(b) { return (if b.side == Color.White { evaluate(b) } else { -evaluate(b) }).to_f64() }
     let phase = std.num.min(b.phase, MAX_PHASE)
     let fixed: f64 = ((if b.side == Color.White { TEMPO } else { -TEMPO }) + mating_drive(b) + king_danger(b, phase)).to_f64()
-    let counts: [f64; 25] = [0.0; 25]
+    let counts: [f64; 23] = [0.0; 23]
     let material: [f64; 6] = [0.0; 6]
     for color in [Color.White, Color.Black] {
         let sign: f64 = if color == Color.White { 1.0 } else { -1.0 }
@@ -115,8 +108,6 @@ pub fn push_terms(b: board.Board, mut out: Vec<Term>) -> f64 {
         counts[HALF_OPEN_AT - PASSED_AT] += sign * half.to_f64()
     }
     for k in 0..5 { push_term(mut out, k, material[k], phase) }
-    let (trade, heavier) = unequal_trade(b)
-    counts[TRADE_AT - PASSED_AT + trade] += heavier.to_f64()
 
     let (white_mg, white_eg) = mobility(b, Color.White)
     let (black_mg, black_eg) = mobility(b, Color.Black)

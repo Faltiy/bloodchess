@@ -1,8 +1,8 @@
 // Copyright (C) 2026 Faltiy
 // SPDX-License-Identifier: GPL-3.0-only
 
-// Static evaluation: material, a bonus for where each piece stands, mobility, pawns, rook files and
-// unequal trades, each with one value for the middlegame and one for the endgame, and how far the kings are from
+// Static evaluation: material, a bonus for where each piece stands, mobility, pawns and rook files,
+// each with one value for the middlegame and one for the endgame, and how far the kings are from
 // passed pawns in the endgame. The danger to the kings is in `king_safety.blood`. Against a bare
 // king, also how near it is to being mated. Next to nothing is left of the score in a blocked
 // position, see `blocked.blood`, and in endings that are drawn in spite of the material, see
@@ -288,26 +288,6 @@ priv fn rook_files(b: board.Board, color: Color) -> (i32, i32) {
     ((free & ~theirs).popcount().to_i32(), (free & theirs).popcount().to_i32())
 }
 
-/// Centipawns for the side with the rook when it has one more rook and the other side one more minor
-/// piece, and when the other side has two more. Above or below what the piece values say.
-priv const MG_TRADE: [i32; 2] = params.DEFAULT.eval.mg_trade
-priv const EG_TRADE: [i32; 2] = params.DEFAULT.eval.eg_trade
-
-/// How many more pieces of a kind White has than Black.
-priv fn surplus(b: board.Board, kind: PieceType) -> i32 {
-    b.pieces_of(Color.White, kind).popcount().to_i32() - b.pieces_of(Color.Black, kind).popcount().to_i32()
-}
-
-/// Whether a rook was traded for one minor piece (0) or two (1), and 1 if White has the rook or -1 if
-/// Black has. The second number is 0 if the pieces are level or differ in any other way. Pawns do
-/// not matter. A queen for other pieces is not counted: fitted to our games, it was worth nothing extra.
-priv fn unequal_trade(b: board.Board) -> (u64, i32) {
-    let rooks = surplus(b, PieceType.Rook)
-    if rooks.abs() != 1 || surplus(b, PieceType.Queen) != 0 { return (0, 0) }
-    let minors = -rooks * (surplus(b, PieceType.Knight) + surplus(b, PieceType.Bishop))
-    if minors == 1 { (0, rooks) } else if minors == 2 { (1, rooks) } else { (0, 0) }
-}
-
 /// How much the distance of the kings to a passed pawn counts, by how many ranks the pawn is from
 /// its own back rank. Far from promoting, it is no concern of the kings yet.
 priv const KING_RACE: [i32; 8] = params.DEFAULT.eval.king_race
@@ -403,9 +383,6 @@ priv fn piece_score(b: board.Board) -> (i32, i32) {
     mg += MG_ISOLATED * isolated + MG_OPEN * open + MG_HALF_OPEN * half_open
     eg += EG_ISOLATED * isolated + EG_OPEN * open + EG_HALF_OPEN * half_open
     eg += king_race(b, Color.White, white_passed) - king_race(b, Color.Black, black_passed)
-    let (trade, heavier) = unequal_trade(b)
-    mg += MG_TRADE[trade] * heavier
-    eg += EG_TRADE[trade] * heavier
     let white = taper(mg, eg, b.phase) + mating_drive(b)
     (unless_drawish(b, TEMPO + (if b.side == Color.White { white } else { -white })), b.phase)
 }

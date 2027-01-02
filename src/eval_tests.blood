@@ -48,9 +48,6 @@ test "a mirrored position scores exactly the same" {
         "8/3B4/8/3N4/8/8/3K1k2/8 w - - 0 1",
         // Kings in danger.
         "r1b2r1k/ppp2p1p/2n2p1Q/3p4/3P4/2PBP1R1/PP3PPP/1q4K1 w - - 0 1",
-        // A rook for one minor piece, and for two.
-        "3r2k1/pp3ppp/8/8/8/3B4/PP3PPP/6K1 w - - 0 1",
-        "2b1n1k1/pp3ppp/8/8/8/8/PP3PPP/3R2K1 w - - 0 1",
         // Blocked for good.
         "4k3/8/1p1p1p1p/pPpPpPpP/P1P1P1P1/8/8/R3K3 w - - 0 1",
     ] {
@@ -333,28 +330,6 @@ test "rooks count by the pawns on their file" {
     let behind = board.Board.from_fen("4k3/8/8/r7/R7/8/P6p/4K3 w - - 0 1")?
     assert both_rook_files(behind) == (0, 0, 0, 1)
     assert both_rook_files(board.Board.startpos()) == (0, 0, 0, 0)
-}
-
-test "unequal trades are told apart, for the side with the rook" {
-    let cases: [(str, (u64, i32))] = [
-        ("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1", (0, 0)),
-        ("4kb2/8/8/8/8/8/8/R3K3 w - - 0 1", (0, 1)),
-        ("4kbn1/8/8/8/8/8/8/R3K3 w - - 0 1", (1, 1)),
-        // A queen for two rooks, or for a rook and a minor piece, is not counted.
-        ("r3k2r/8/8/8/8/8/8/3QK3 w - - 0 1", (0, 0)),
-        ("r3kb2/8/8/8/8/8/8/3QK3 w - - 0 1", (0, 0)),
-        // More pieces of both sides change nothing, and neither do pawns.
-        ("q2rkb2/ppp5/8/8/8/8/8/Q2RK2R w K - 0 1", (0, 1)),
-        // Neither is a rook for three minor pieces, for nothing, or a queen for a rook.
-        ("1nb1kb2/8/8/8/8/8/8/R3K3 w - - 0 1", (0, 0)),
-        ("4k3/8/8/8/8/8/8/R3K3 w - - 0 1", (0, 0)),
-        ("r3k3/8/8/8/8/8/8/3QK3 w - - 0 1", (0, 0)),
-    ]
-    for (fen, want) in cases {
-        let (kind, sign) = want
-        std.test.assert_eq(fen, unequal_trade(board.Board.from_fen(fen)?), (kind, sign))
-        std.test.assert_eq(mirror(fen), unequal_trade(board.Board.from_fen(mirror(fen))?), (kind, -sign))
-    }
 }
 
 test "mobility is limited" {
