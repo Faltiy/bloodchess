@@ -73,7 +73,7 @@ test "endings with other pieces are left alone" {
     for fen in [
         "8/8/8/3k4/8/3K4/8/8", "8/8/8/3k4/8/3K4/8/3R4", "8/8/8/3k4/8/3K4/8/3Q4", "8/8/8/3k4/8/3K4/8/3BN3",
         "8/8/8/3k4/3n4/3K4/8/3Q4", "8/8/3r4/3k4/8/3K4/8/3R4", "8/8/3n4/3k4/8/3K4/8/3NN3", "8/8/8/3k4/3n4/3K4/3P4/3R4",
-        "8/8/8/3k4/8/3K4/8/2NNN3", "8/8/8/3k4/3n4/3K4/8/2RR4", "7K/8/8/8/8/2k5/2pp4/7R", "8/8/8/3k4/8/2pK4/8/8",
+        "8/8/8/3k4/8/3K4/8/2NNN3", "8/8/8/3k4/3n4/3K4/8/2RR4", "7K/8/8/8/8/2k5/2pp4/7R", "8/8/8/3k4/2p5/2pK4/8/8",
     ] {
         for text in ["$fen w - - 0 1", mirror("$fen w - - 0 1")] {
             std.test.assert_eq(text, is_held(board.Board.from_fen(text)?), false)
@@ -91,4 +91,21 @@ priv fn held_without_heap(b: board.Board) -> bool { is_drawish(b) }
 
 test "recognizing these endings never touches the heap" {
     for (_, start) in HELD { assert held_without_heap(board.Board.from_fen("$start - - 0 1")?) }
+}
+
+test "a pawn against a bare king counts more where it wins, and next to nothing where it does not" {
+    // Two squares for the lone king, with the same pieces: too late for the pawn, and in time.
+    let won = "8/8/8/P5k1/8/8/8/K7 w - - 0 1"
+    let drawn = "8/8/8/P3k3/8/8/8/K7 b - - 0 1"
+    for fen in ["$won", mirror(won)] {
+        let b = board.Board.from_fen(fen)?
+        assert !is_held(b) && mating_drive(b).abs() == WON_PAWN && evaluate(b) > WON_PAWN
+        assert bare_king_score(b) == .Some(evaluate(b) + NET_MATE_BONUS)
+    }
+    for fen in ["$drawn", mirror(drawn)] {
+        let b = board.Board.from_fen(fen)?
+        assert is_held(b) && mating_drive(b) == 0 && evaluate(b).abs() <= 60 && bare_king_score(b).is_none()
+    }
+    // The queen is worth more than the pawn that is sure to become one, so that it does.
+    assert evaluate(board.Board.from_fen("Q7/8/8/8/8/6k1/8/K7 b - - 0 1")?) < -evaluate(board.Board.from_fen("8/P7/8/8/8/6k1/8/K7 w - - 0 1")?)
 }

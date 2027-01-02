@@ -1,8 +1,8 @@
 // Copyright (C) 2026 Faltiy
 // SPDX-License-Identifier: GPL-3.0-only
 
-// Recognizes endings without pawns on the stronger side that are drawn although it is a rook, a
-// queen or two knights up. The evaluation leaves only a small part of the score there, as in a
+// Recognizes endings that are drawn although the stronger side is a rook, a queen or two knights up
+// without pawns, or has the only pawn (from the exact table in `kpk.blood`). The evaluation leaves only a small part of the score there, as in a
 // blocked position. Each rule describes a place where the weaker side is safe, so the stronger one
 // still gains by driving it out.
 //
@@ -22,6 +22,7 @@ priv fn apart(a: Square, b: Square) -> i32 {
 pub fn is_held(b: board.Board) -> bool {
     // Nearly every position ends here.
     if b.occupied.popcount() > 5 { return false }
+    if kpk.applies(b) { return !kpk.is_won(b) }
     held_against(b, Color.White) || held_against(b, Color.Black)
 }
 

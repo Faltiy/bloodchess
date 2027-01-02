@@ -1,0 +1,131 @@
+// Copyright (C) 2026 Faltiy
+// SPDX-License-Identifier: GPL-3.0-only
+
+// In this namespace to place pieces with `put` and `take`.
+namespace board
+
+priv fn won(fen: str) -> bool fails { FenError } { kpk.is_won(Board.from_fen(fen)?) }
+
+test "known studies with king and pawn against king" {
+    for (fen, wins) in [
+        // The king two ranks ahead of its pawn always wins, one rank ahead only with the move away.
+        ("4k3/8/4K3/4P3/8/8/8/8 w - - 0 1", true),
+        ("4k3/8/4K3/4P3/8/8/8/8 b - - 0 1", true),
+        ("8/4k3/8/4K3/4P3/8/8/8 w - - 0 1", false),
+        ("8/4k3/8/4K3/4P3/8/8/8 b - - 0 1", true),
+        // The pawn on the sixth rank: Black goes straight back.
+        ("4k3/8/3KP3/8/8/8/8/8 w - - 0 1", true),
+        ("4k3/8/3KP3/8/8/8/8/8 b - - 0 1", false),
+        // Stalemate with Black to move. With White to move, the king goes round to d7.
+        ("4k3/4P3/4K3/8/8/8/8/8 b - - 0 1", false),
+        ("4k3/4P3/4K3/8/8/8/8/8 w - - 0 1", true),
+        // Rook pawns: the corner, and the king shut in on c7 or c8.
+        ("k7/8/1K6/P7/8/8/8/8 w - - 0 1", false),
+        ("8/1K1k4/8/P7/8/8/8/8 b - - 0 1", true),
+        ("8/2k5/K7/P7/8/8/8/8 w - - 0 1", false),
+        // Outside and inside the square of the pawn.
+        ("8/8/8/P5k1/8/8/8/K7 w - - 0 1", true),
+        ("8/8/8/P4k2/8/8/8/K7 b - - 0 1", true),
+        ("8/8/8/P3k3/8/8/8/K7 b - - 0 1", false),
+        // Only a rook avoids stalemate.
+        ("8/5P1k/5K2/8/8/8/8/8 w - - 0 1", true),
+    ] {
+        std.test.assert_eq(fen, won(fen)?, wins)
+        std.test.assert_eq("$fen mirrored", won(eval.mirror(fen))?, wins)
+    }
+}
+
+// A second solution that shares nothing with the table: every position of a white pawn on all
+// eight files, with the moves that `movegen` finds.
+
+priv const LOSABLE: u32 = 0xFFFF_FFFE
+priv const DRAWN: u32 = 0xFFFF_FFFF
+
+/// `side` is 0 with the pawn's side to move and 1 with the lone king's.
+priv fn number(side: u64, pawn: u64, strong: u64, weak: u64) -> u64 { ((side * 64 + pawn) * 64 + strong) * 64 + weak }
+
+/// Places kings and a pawn with the colors swapped and the board turned if `turn` is 56.
+priv fn set(mut b: Board, side: u64, pawn: u64, strong: u64, weak: u64, turn: u64) {
+    while b.occupied != 0 { take(mut b, bitboard.lsb(b.occupied)) }
+    let us = if turn == 0 { Color.White } else { Color.Black }
+    put(mut b, Piece.new(us, PieceType.Pawn), Square.from_index(pawn ^ turn))
+    put(mut b, Piece.new(us, PieceType.King), Square.from_index(strong ^ turn))
+    put(mut b, Piece.new(us.flip(), PieceType.King), Square.from_index(weak ^ turn))
+    b.side = if side == 0 { us } else { us.flip() }
+}
+
+/// Where a move leads: the number of a position, `LOSABLE` for a won queen or rook, or `DRAWN`.
+priv fn result_of(mut b: Board, m: Move) -> u32 {
+    b.make_move(m)
+    let after = DRAWN
+    if m.is_promotion() {
+        let kind = m.promotion_kind()
+        let replies = MoveList.new()
+        movegen.legal(b, mut replies)
+        let taken = false
+        for i in 0..replies.len() { if replies.at(i).is_capture() { taken = true } }
+        let stuck = replies.is_empty() && !b.in_check(b.side)
+        if (kind == PieceType.Queen || kind == PieceType.Rook) && !taken && !stuck { after = LOSABLE }
+    } else if b.occupied.popcount() == 3 {
+        let side: u64 = if b.side == Color.White { 0 } else { 1 }
+        let pawn = bitboard.lsb(b.pieces_of(Color.White, PieceType.Pawn)).index()
+        after = number(side, pawn, b.king_square(Color.White).index(), b.king_square(Color.Black).index()).to_u32()
+    }
+    b.unmake_move(m)
+    after
+}
+
+test "the table equals a solution by playing every legal move, for both colors" {
+    let size = number(2, 0, 0, 0)
+    // The moves of position `i` are `edges[from[i]..from[i + 1]]`.
+    let from: Vec<u64> = Vec.filled(size + 1, 0)
+    let edges: Vec<u32> = Vec.new()
+    let legal: Vec<bool> = Vec.filled(size, false)
+    let b = Board.empty()
+    for i in 0..size {
+        from[i] = edges.len()
+        let (side, pawn, strong, weak) = (i >> 18, i >> 12 & 63, i >> 6 & 63, i & 63)
+        if pawn < 8 || pawn > 55 || pawn == strong || pawn == weak || strong == weak { continue }
+        set(mut b, side, pawn, strong, weak, 0)
+        if b.in_check(b.side.flip()) { continue }
+        legal[i] = true
+        let moves = MoveList.new()
+        movegen.legal(b, mut moves)
+        for m in 0..moves.len() { edges.push(result_of(mut b, moves.at(m))) }
+    }
+    from[size] = edges.len()
+
+    let wins: Vec<bool> = Vec.filled(size, false)
+    let changed = true
+    while changed {
+        changed = false
+        for i in 0..size {
+            if !legal[i] || wins[i] || from[i] == from[i + 1] { continue }
+            let any = false
+            let all = true
+            for e in from[i]..from[i + 1] {
+                let to = edges[e]
+                let good = to == LOSABLE || to != DRAWN && wins[to.to_u64()]
+                if good { any = true } else { all = false }
+            }
+            if if i >> 18 == 0 { any } else { all } {
+                wins[i] = true
+                changed = true
+            }
+        }
+    }
+
+    let checked: u64 = 0
+    let won: u64 = 0
+    for i in 0..size {
+        if !legal[i] { continue }
+        for turn in [0u64, 56] {
+            set(mut b, i >> 18, i >> 12 & 63, i >> 6 & 63, i & 63, turn)
+            assert kpk.applies(b) && kpk.is_won(b) == wins[i]
+        }
+        checked += 1
+        if wins[i] { won += 1 }
+    }
+    // Both results must be common, or the comparison would show little.
+    assert checked > 300_000 && won > 100_000 && checked - won > 50_000
+}
