@@ -927,14 +927,14 @@ For the speed, send `setoption name Threads value N`, `position startpos` and `g
 
 | Check | 3 and 4 men | Up to 5 men |
 |---|---|---|
-| WDL and DTZ of random positions against python-chess (1.0.0, then 2.1.0) | 63,000 positions, 810 of them with en passant: no difference | 165,700 positions, 137,600 of them with 5 men and 11,448 with en passant: no difference |
-| Endings played out at 1,000 nodes a move, the wins with a random halfmove clock that still allows the win | 1,200 endings: all 550 wins ended in mate, none of the 650 draws was lost | 2,224 endings, all with 5 men: all 599 wins ended in mate, and none of the other 1,625 was lost |
-| Files cut off, lengthened or with changed bytes | 2,358 files: no crash or hang, the slowest run took 0.11 s | 1,197 files with 5 men, each under 4 MB: no crash or hang, the slowest run took 0.37 s |
+| WDL and DTZ of random positions against python-chess (1.0.0, then 2.1.0) | 63,000 positions, 810 of them with en passant: no difference | 165,700 positions, 137,600 of them with 5 men and 11,484 with en passant: no difference |
+| Endings played out at 1,000 nodes a move, the wins with a random halfmove clock that still allows the win | 1,200 endings: all 550 wins ended in mate, none of the 650 draws was lost | 2,870 endings, all with 5 men: all 826 wins ended in mate, and none of the other 2,044 was lost |
+| Files cut off, lengthened or with changed bytes | 2,358 files: no crash or hang, the slowest run took 0.11 s | 1,464 files with 5 men, each under 4 MB: no crash or hang, the slowest run took 0.47 s |
 | Speed without `SyzygyPath` (section 4.9), on a busy computer | 0.986x by CPU cost (0.969 to 1.005); `bench` unchanged | Not repeated: the code is the same |
 
 - **Positions:** at least 660 of every material. The five materials with 5 men and pawns on both sides got 5,000 more each, and ten others 4,000 more, among them three pawns against a king, three equal pieces, and those where the 50-move rule often spoils a win.
-- **Endings that were not wins:** 771 draws, 720 losses that the halfmove clock already saved, and 134 where the 50-move rule spoils the win for either side.
-- **Cost of all 145 WDL files:** 396 MB on disk. Setting the option took 0.21 to 0.32 s in five runs on a Ryzen 5 3500 with an NVMe SSD, with the files already in the cache of Windows; the first time after a restart was not measured. The memory of the engine grew from 23 to 431 MB, and to 448 MB with the DTZ file of KQPvKQ. All DTZ files together are 588 MB, but only one is in memory at a time.
+- **Endings that were not wins:** 984 draws, 887 losses that the halfmove clock already saved, and 173 where the 50-move rule spoils the win for either side, 164 of them from only two materials.
+- **Cost of all 145 WDL files:** 396 MB on disk. Setting the option took 0.20 s in each of five runs on a Ryzen 5 3500 with an NVMe SSD, with the files already in the cache of Windows; the first time after a restart was not measured. The memory of the engine grew from 23 to 431 MB, and to 448 MB with the DTZ file of KQPvKQ. All DTZ files together are 588 MB, but only one is in memory at a time.
 - **Strength:** +12 ± 9 Elo at 10,000 nodes a move (section 7.1). The match on the clock, which also counts the time of the lookups, is not finished.
 
 ### 4.31 Blocked Positions
