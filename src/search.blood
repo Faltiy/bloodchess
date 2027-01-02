@@ -228,7 +228,7 @@ pub fn Searcher.match_table(mut s: Searcher, b: board.Board, limits: Limits) {
 
 /// What a draw is worth to the side to move at `ply`.
 @inline
-priv fn Searcher.draw_at(s: Searcher, ply: u64) -> i32 { if ply & 1 == 0 { s.limits.draw } else { -s.limits.draw } }
+pub fn Searcher.draw_at(s: Searcher, ply: u64) -> i32 { if ply & 1 == 0 { s.limits.draw } else { -s.limits.draw } }
 
 /// Takes the tables out of `s` for a new search.
 pub fn Searcher.lend(mut s: Searcher) -> Shared {
@@ -363,9 +363,8 @@ needs { std.sys.Clock, Control } {
     found
 }
 
-/// `Searcher.run` with tables that other threads may be using too. Does not look at those in `s`.
-pub fn Searcher.search(mut s: Searcher, shared: Shared, mut b: board.Board, limits: Limits) -> Found
-needs { std.sys.Clock, Control } {
+/// Gets ready for a new search from `b`.
+pub fn Searcher.begin(mut s: Searcher, shared: Shared, b: board.Board, limits: Limits) needs { std.sys.Clock } {
     s.limits = limits
     s.start_ns = std.sys.Clock.now()
     s.pondered_ms = 0
@@ -386,7 +385,12 @@ needs { std.sys.Clock, Control } {
     s.keys[0] = corrections.Keys.of(b)
     s.stack.clear()
     if s.tracker.is_on() { s.tracker.start(b) }
+}
 
+/// `Searcher.run` with tables that other threads may be using too. Does not look at those in `s`.
+pub fn Searcher.search(mut s: Searcher, shared: Shared, mut b: board.Board, limits: Limits) -> Found
+needs { std.sys.Clock, Control } {
+    s.begin(shared, b, limits)
     let legal = MoveList.new()
     movegen.legal(b, mut legal)
     if legal.is_empty() {
@@ -446,7 +450,7 @@ priv fn answer_in(mut b: board.Board, line: [Move]) -> Move {
 
 /// Searches the root `depth` deep, without the moves in `taken`. Replaces `line`, which must begin
 /// with an allowed move, and returns its score. `expected` is the score of the depth before.
-priv fn Searcher.deepen(mut s: Searcher, shared: Shared, mut b: board.Board, depth: u64, expected: i32, checked: bool) -> i32
+pub fn Searcher.deepen(mut s: Searcher, shared: Shared, mut b: board.Board, depth: u64, expected: i32, checked: bool) -> i32
 needs { std.sys.Clock, Control } {
     let result = expected
     let window = window_around(s.params, expected, depth)
@@ -523,7 +527,7 @@ priv fn Searcher.report_all(mut s: Searcher, shared: Shared, depth: u64) -> u64 
 ///
 /// The line must come from `pv`, never from following best moves through the table: entries get
 /// overwritten, and in repeated positions they can lead round in circles.
-priv fn Searcher.report(s: Searcher, shared: Shared, depth: u64, value: i32, bound: tt.Bound, rank: u64) -> u64
+pub fn Searcher.report(s: Searcher, shared: Shared, depth: u64, value: i32, bound: tt.Bound, rank: u64) -> u64
 needs { std.sys.Clock, Control } {
     let time_ms = s.elapsed_ms()
     let hashfull = shared.table.permille_used()
@@ -567,11 +571,11 @@ priv fn widen(p: params.TuneParams, mut w: Window, value: i32) -> bool {
 }
 
 /// Whether the search at the root may play `m`.
-priv fn Searcher.allows(s: Searcher, m: Move) -> bool {
+pub fn Searcher.allows(s: Searcher, m: Move) -> bool {
     (s.only.is_empty() || s.only.contains(m)) && !s.taken.contains(m)
 }
 
-priv fn Searcher.elapsed_ms(s: Searcher) -> u64 needs { std.sys.Clock } {
+pub fn Searcher.elapsed_ms(s: Searcher) -> u64 needs { std.sys.Clock } {
     std.sys.Clock.now().saturating_sub(s.start_ns) / 1_000_000
 }
 
@@ -612,7 +616,7 @@ priv fn Searcher.evaluate_within(mut s: Searcher, shared: Shared, b: board.Board
 
 /// Counts a position and decides whether to stop. Once `stopped` is set, every score still
 /// being returned is meaningless and must be ignored.
-priv fn Searcher.enter(mut s: Searcher, ply: u64) needs { std.sys.Clock, Control } {
+pub fn Searcher.enter(mut s: Searcher, ply: u64) needs { std.sys.Clock, Control } {
     s.nodes += 1
     if ply > s.seldepth { s.seldepth = ply }
     if s.nodes >= s.limits.nodes { s.stopped = true }
@@ -633,7 +637,7 @@ priv fn Searcher.is_late(mut s: Searcher) -> bool needs { std.sys.Clock, Control
 
 /// Whether the position is a draw by rule or known to be one. Only for positions after the root, which is
 /// searched for a move even if the game could be called a draw.
-priv fn Searcher.is_draw(mut s: Searcher, mut b: board.Board, ply: u64) -> bool {
+pub fn Searcher.is_draw(mut s: Searcher, mut b: board.Board, ply: u64) -> bool {
     if rules.is_material_draw(b) || rules.is_repetition(b, ply) { return true }
     // Mate on the hundredth ply still counts, and the search below will find it.
     let expired = b.halfmove_clock >= 100 && (!b.in_check(b.side) || movegen.has_legal_move(b))

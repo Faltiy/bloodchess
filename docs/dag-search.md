@@ -1,6 +1,6 @@
 # Design note: a graph instead of a tree for MCTS
 
-**Status:** design only (#105). It is about the optional MCTS mode of #109, which does not exist yet. The normal alpha-beta search shares results through the transposition table and is not affected.
+**Status:** design only (#105). It is about the optional MCTS mode of #109, which is a plain tree so far (section 4.33 of [writeup.md](writeup.md)). The normal alpha-beta search shares results through the transposition table and is not affected.
 
 MCTS keeps its tree in memory. If two move orders reach the same position, a tree holds it twice and searches it twice. A directed acyclic graph (DAG) holds it once, with several parents. In chess, "the same position" is the hard part: the 50-move rule and repetitions depend on the way there.
 
@@ -86,3 +86,5 @@ Q(edge) = -Q(child) * (N(edge) - R(edge)) / N(edge)     with R(edge) visits that
 ## Before building it
 
 Build #109 as a tree first. Then count how many of its nodes have the same key as another one. If that is only a few percent, a graph cannot pay for its bookkeeping, and this issue ends there.
+
+**Counted on 2027-01-02:** 3.9% of the visited positions with 100,000 nodes a move (200 quiet positions), and 11.2% with 1,000,000 (40 of them). So a graph could only pay off in long searches, and the mode is far too weak for that to matter yet.

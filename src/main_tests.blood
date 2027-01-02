@@ -26,7 +26,7 @@ test "engine is silent without input" {
 
 test "handshake" {
     provide { FakeGui } {
-        let want = "id name bloodchess $ENGINE_VERSION\nid author Faltiy\noption name Hash type spin default 16 min 1 max 1024\noption name Clear Hash type button\noption name Threads type spin default 1 min 1 max 64\noption name Move Overhead type spin default 30 min 0 max 5000\noption name Ponder type check default false\noption name MultiPV type spin default 1 min 1 max 256\noption name UCI_ShowWDL type check default false\noption name ContemptElo type spin default 0 min -1000 max 1000\noption name Personality type combo default Standard var Standard var Aggressive var Positional var Solid\noption name UCI_Chess960 type check default false\noption name EvalFile type string default <empty>\noption name BookFile type string default <empty>\noption name SyzygyPath type string default <empty>\nuciok\nreadyok\n"
+        let want = "id name bloodchess $ENGINE_VERSION\nid author Faltiy\noption name Hash type spin default 16 min 1 max 1024\noption name Clear Hash type button\noption name Threads type spin default 1 min 1 max 64\noption name Move Overhead type spin default 30 min 0 max 5000\noption name Ponder type check default false\noption name MultiPV type spin default 1 min 1 max 256\noption name UCI_ShowWDL type check default false\noption name ContemptElo type spin default 0 min -1000 max 1000\noption name Personality type combo default Standard var Standard var Aggressive var Positional var Solid\noption name Use MCTS type check default false\noption name UCI_Chess960 type check default false\noption name EvalFile type string default <empty>\noption name BookFile type string default <empty>\noption name SyzygyPath type string default <empty>\nuciok\nreadyok\n"
         assert reply_to("uci\nisready\nquit\n")? == want
     }
 }
@@ -768,5 +768,38 @@ test "endgame tables guide the root and the search" {
                 assert reply.contains(wanted) && !reply.contains(unwanted)
             }
         }
+    }
+}
+
+test "Use MCTS answers every kind of go, and depth and mate use the normal search" {
+    let on = "setoption name use mcts value TRUE\nsetoption name Use MCTS value maybe\n"
+    let position = "position fen r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1\n"
+    let go = "${position}go nodes 20000\n"
+    let replies: Vec<str> = []
+    for input in [
+        go.clone(), "$on$go", "${on}setoption name Use MCTS value false\n$go",
+        // With two threads only one is used, so the result is the same.
+        "${on}setoption name Threads value 2\n$go",
+        "${position}go depth 4\n", "$on${position}go depth 4\n", "${position}go mate 1\n", "$on${position}go mate 1\n",
+    ] {
+        provide { FakeGui } { replies.push(reply_to(input)?) }
+    }
+    let tree = replies[1]
+    assert tree != replies[0] && count(tree, "bestmove ") == 1 && tree.contains(" nodes 20000 ") && !tree.contains("multipv")
+    assert replies[2] == replies[0] && replies[3] == tree
+    assert replies[5] == replies[4] && replies[7] == replies[6]
+    for ask in ["go infinite\nisready\nstop", "go ponder wtime 1000 btime 1000\nisready\nstop", "go ponder nodes 3000\nisready\nponderhit"] {
+        provide { FakeGui } {
+            let reply = reply_to("$on$position$ask\n")?
+            assert count(reply, "bestmove ") == 1 && reply.find("readyok")? < reply.find("bestmove ")?
+        }
+    }
+    provide { FakeGui } {
+        let lines = reply_to("${on}setoption name MultiPV value 3\n$go")?
+        for i in 1..4 { assert lines.contains(" multipv $i score ") }
+        assert !lines.contains(" multipv 4 ")
+    }
+    for (end, answer) in [("R5k1/5ppp/8/8/8/8/8/4K3 b - - 0 1", "0000"), ("7k/5Q2/6K1/8/8/8/8/8 b - - 0 1", "0000"), ("6k1/5ppp/8/8/8/8/8/R3K3 w - - 0 1", "a1a8")] {
+        provide { FakeGui } { assert best_of("${on}position fen $end\ngo wtime 1000 btime 1000\n")? == answer }
     }
 }

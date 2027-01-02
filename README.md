@@ -23,7 +23,7 @@ What works today:
 - **Move ordering:** captures by value and history, killers, countermoves and quiet history
 - **Evaluation:** material and piece-square tables, mobility, passed and isolated pawns, rook files and king distance to passed pawns, tapered from middlegame to endgame, and driving a bare king to where it can be mated
 - **Neural nets:** set the `EvalFile` option to a net made with the trainer in `trainer/`, see [`docs/training.md`](docs/training.md). Without one, the classical evaluation is used
-- **UCI:** time management, `stop` during a search, pondering, `searchmoves`, and the options `Hash`, `Clear Hash`, `Threads`, `Move Overhead`, `MultiPV`, `UCI_ShowWDL`, `ContemptElo`, `Personality`, `UCI_Chess960`, `EvalFile`, `BookFile` and `SyzygyPath`
+- **UCI:** time management, `stop` during a search, pondering, `searchmoves`, and the options `Hash`, `Clear Hash`, `Threads`, `Move Overhead`, `MultiPV`, `UCI_ShowWDL`, `ContemptElo`, `Personality`, `Use MCTS` (experimental, much weaker), `UCI_Chess960`, `EvalFile`, `BookFile` and `SyzygyPath`
 - **Browser:** one page with the engine and a board, which needs no server, see [Play in a browser](#play-in-a-browser)
 - **Training games:** `bloodchess datagen` plays them and `bloodchess check-data` checks them
 - **Tests:** the UCI loop runs against fake input, output and clock, and `@budget(max_heap_allocs: 0)` tests keep the hot paths free of heap allocations

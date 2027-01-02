@@ -126,6 +126,7 @@ Commit `7dac46b` of `main`. The project is still changing, and this is not a rel
 | `src/search.blood` | Iterative deepening, principal variation search with pruning and reductions, quiescence search | `needs { std.sys.Clock, Control }`, so tests can fake time and `stop` |
 | `src/timing.blood` | How much of the planned time a move gets, by the share of the work that went into it | Plain counting, so the tests need no clock |
 | `src/helpers.blood` | Threads that search along and share the tables (section 4.29) | `scope` / `fork`, `std.tasks.par_for_chunks_mut`, `std.sync.Mutex` |
+| `src/mcts.blood` | The experimental option `Use MCTS`: a tree of positions, each judged by a shallow search (section 4.33) | Never used by the normal search |
 | `src/hidden.blood` | The `hidden` command: short mates and zugzwangs that pruning can hide, and the nodes to find each | Same count on every run and machine |
 | `src/bench.blood` | The `bench` command: 24 fixed positions and the node count that `bench.txt` records | Same count on every run and machine |
 | `src/stats.blood` | Counts of what the search does, for a build made with `scripts/build_stats.blood` (section 4.8) | A `const` switch, off in normal builds |
@@ -425,7 +426,7 @@ Use it to choose the next term. A smaller error is a hint, not a reason to accep
 ./bloodchess.exe tactics ./bloodchess.exe WAC.epd --movetime 1000
 ```
 
-Counts the positions of an EPD file in which the engine plays a best move, and lists the others. The default is 100,000 nodes per move, which gives the same score on every run and machine; `--nodes`, `--depth` and `--movetime` change that. `--hash` sets the size of the table in megabytes. Each position is a new game. It runs any UCI engine, so old versions can be compared with new ones.
+Counts the positions of an EPD file in which the engine plays a best move, and lists the others. The default is 100,000 nodes per move, which gives the same score on every run and machine; `--nodes`, `--depth` and `--movetime` change that. `--hash` sets the size of the table in megabytes, and `--option NAME=VALUE`, as often as needed, any other UCI option. Each position is a new game. It runs any UCI engine, so old versions can be compared with new ones.
 
 - **`suites/lichess.epd`** has 300 hard puzzles from Lichess, which are free to use (CC0). Only the first move of the solution counts.
 - **`suites/themes.epd`** has 1,325 other Lichess puzzles, rated 2000 to 2600: 50 for each of 27 themes such as `fork`, `pin` and `quietMove`, but only 25 for `smotheredMate`, because no more pass the limits. For a file with themes, the command also prints the score of each, the worst first. Most puzzles have several themes and count only for the one they were chosen for, in the operation `theme`. With 50 puzzles, a theme's score can be off by 8 points or more, so small differences between themes mean nothing.
@@ -447,7 +448,7 @@ The same file and options always give the same suite. A newer file gives another
 Ideas worked out on paper before any code:
 
 - [learning-file.md](learning-file.md): remembering positions from one game to the next, off by default (#114)
-- [dag-search.md](dag-search.md): sharing positions in an MCTS mode, with the 50-move rule and repetitions (#105)
+- [dag-search.md](dag-search.md): sharing positions in the MCTS mode of section 4.33, with the 50-move rule and repetitions (#105)
 
 ### 4.15 Mates That Pruning Can Hide
 
@@ -488,8 +489,8 @@ Sizes and alignments in bytes, from `std.mem.size_of` and `align_of` on x86-64 L
 | `stack.SearchStack` | 3,264 | 8 | 136 frames, inside `Searcher` |
 | A slot of `tt.Table` | 16 | 8 | Two `Atomic<u64>` (section 4.29). No `TTCluster`: a position has one slot, and four slots fill a line |
 | `tt.Table` | 32 | 8 | The slots are on the heap |
-| `ordering.Ordering` | 584 | 8 | 508 of it is a copy of `TuneParams`, which only a tuning build reads. Heap tables: counters 1,536, history 131,072, captures 18,432 |
-| `search.Searcher` | 5,280 | 8 | One per search, with two copies of `TuneParams`. Correction history is on the heap: 196,608 |
+| `ordering.Ordering` | 600 | 8 | 528 of it is a copy of `TuneParams`, which only a tuning build reads. Heap tables: counters 1,536, history 131,072, captures 18,432 |
+| `search.Searcher` | 5,360 | 8 | One per search, with two copies of `TuneParams`. Correction history is on the heap: 196,608 |
 
 - **Padding:** Blood orders fields itself, so sorting them by hand saves nothing: `{ u8, u64, u8 }` takes 16 bytes, not the 24 of C.
 - **Alignment:** `@align(64)` works, also for the elements of a `Vec`. We do not use it.
@@ -993,6 +994,60 @@ Sacrifices are the games in which that side was at least a pawn behind for 5 mov
 python scripts/match.py bloodchess.exe --new-option Personality=Solid --nodes 3000 --games 1200 --seed 2108 --elo0 -500 --elo1 500 --alpha 1e-300 --beta 1e-300 --save solid.jsonl
 blood run --release scripts/style.blood -- solid.jsonl
 ```
+
+### 4.33 A Tree Instead of Alpha-Beta
+
+The option `Use MCTS` (off by default, #109) replaces the search by a tree of positions that grows where it looks most promising, as in Komodo Dragon's MCTS mode. It is an experiment, and much weaker than the normal search. Nothing in it is random.
+
+**How it works** (`src/mcts.blood`). Each playout:
+
+1. **Walks down** from the root. At every position it takes the move with the best sum of its value so far and of a bonus for moves with few visits (PUCT).
+2. **Judges** the position at the end with a normal alpha-beta search of 6 plies. It keeps the hash table, extensions, pruning, net, personality and endgame tables.
+3. **Carries the result back up.** A position's value is the average of its own search and of all playouts below it, on a scale from -1 to 1, so that a large lead does not outweigh everything.
+
+- **First guesses:** when a position gets its moves, quiescence search scores each. That decides their shares of the bonus. A quarter is split evenly, or a sacrifice would hardly ever be tried: without that and with searches of 3 plies, a mate in 2 that begins with one was not found in 200,000 nodes.
+- **Certain results** are not averaged. A move that mates wins at once, a move that loses by force no longer counts, and a position whose moves are all settled is settled too. The mate shown may not be the shortest one.
+- **The move played** is the one with the most visits. `MultiPV` shows the next ones from the same tree, at no extra cost.
+- **Limits:** nodes, time, pondering and `stop` work as usual, but the time for a move does not adapt to how hard it is. `go depth` and `go mate` use the normal search. Only one thread is used, and every move starts a new tree.
+- **Depth** in the output is the average length of a playout plus the 6 plies at its end.
+- **Memory:** up to about 160 MB on top of `Hash`. After that the tree stops growing and its ends are searched deeper.
+- **The numbers** are `mcts_*` in `src/params.blood`. They were chosen with `suites/lichess.epd` and about a dozen matches of 50 to 150 games, so only roughly. They are not options of the tuning build, because the normal search does not use them.
+
+**Strength** against `main` at `832df4c`, on 2027-01-02, with `scripts/match.py`. The match script checks every move, and none was illegal:
+
+| Limit for the tree | For the normal search | Games | + = − | Elo |
+|---|---|---:|---:|---:|
+| 20,000 nodes | 20,000 nodes | 144 | 10 / 16 / 118 | -338 ± 75 |
+| 20,000 nodes | 4,000 nodes | 100 | 59 / 17 / 24 | +127 ± 65 |
+| 20,000 nodes | 2,000 nodes | 100 | 85 / 12 / 3 | +402 ± 105 |
+| 1+0.01 | 1+0.01 | 60 | 1 / 5 / 54 | -483 ± 181 |
+
+No timed game was lost on time. At 20,000 nodes it plays about like the normal search with somewhere between 4,000 and 20,000. For a weaker opponent, fewer nodes do the same and are simpler. How it feels to play against was not tested with people.
+
+**Tactics,** 100,000 nodes each (section 4.13). `lichess.epd` was used to choose the numbers, `themes.epd` was not:
+
+| | `lichess.epd` | `themes.epd` |
+|---|---:|---:|
+| Normal search | 267 of 300 | 1,238 of 1,325 |
+| Tree | 222 of 300 | 1,075 of 1,325 |
+
+Its worst themes are `sacrifice` (25 of 50), `attraction` (27) and `clearance` (32): an average takes long to follow one good line among many bad ones.
+
+**`MultiPV`,** on 200 quiet positions (every fifth of `src/scale_positions.blood`), 100,000 nodes for all lines together. "Found", "lost" and "off" are those of section 4.26, with every move searched alone to depth 12 as the truth. "Kept" is the share of lines whose move was also shown with half the nodes. Each cell has the normal search first, then the tree:
+
+| `MultiPV` | Found | Lost | Off | Kept |
+|---|---|---|---|---|
+| 3 | 63.5%, 53.3% | 11.5, 25.5 | 22.2, 47.0 | 85.8%, 76.3% |
+| 5 | 70.9%, 61.6% | 10.8, 22.7 | 24.4, 45.5 | 89.4%, 82.5% |
+| 10 | 81.2%, 76.2% | 8.3, 20.2 | 28.0, 52.6 | 94.1%, 91.0% |
+
+The tree is worse in every cell, and each difference is larger than its 95% interval. So the hope for steadier lines did not come true here. With 1,000,000 nodes on 40 of the positions it kept 77.5%, 88.5% and 89.5%, against 90.0%, 90.0% and 93.2%. Only the first of these differences is larger than its interval. The truth comes from the normal search, which favors it in "found", "lost" and "off", but not in "kept".
+
+**Would a graph help?** [dag-search.md](dag-search.md) asks how many positions of the tree are the same as another one, with the same 50-move clock: 3.9% of those visited with 100,000 nodes, and 11.2% with 1,000,000.
+
+**Cost for the normal search:** none in nodes, as `bench` is the same. By CPU cost it is 0.985x as fast (0.964 to 1.013) at depth 12 and 0.991x (0.987 to 0.996) at depth 9, too little to tell from chance differences between builds (section 4.9).
+
+**Not tried:** keeping the tree from one move to the next, several threads, a net, and a value between the average and the best move.
 
 
 ---
