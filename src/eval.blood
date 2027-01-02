@@ -325,10 +325,12 @@ priv fn king_race(b: board.Board, color: Color, passed: u64) -> i32 {
 priv const MATE_EDGE: i32 = params.DEFAULT.eval.mate_edge
 priv const MATE_CORNER: i32 = params.DEFAULT.eval.mate_corner
 priv const MATE_CLOSE: i32 = params.DEFAULT.eval.mate_close
+priv const WON_PAWN: i32 = params.DEFAULT.eval.won_pawn
 priv const NET_MATE_BONUS: i32 = params.DEFAULT.eval.net_mate_bonus
 
 /// For White, and negative if Black is winning: how far a bare king has been driven towards a place
-/// where it can be mated. 0 if neither king is bare or the pieces cannot force mate. Otherwise the
+/// where it can be mated, or `WON_PAWN` if a single pawn is sure to promote. 0 if neither king is bare
+/// or the pieces cannot force mate. Otherwise the
 /// winning side never gets less than 0, so that taking the last piece always pays.
 priv fn mating_drive(b: board.Board) -> i32 {
     if b.color_mask(Color.Black).clear_lowest() == 0 { return drive_by(b, Color.White) ?? 0 }
@@ -339,6 +341,7 @@ priv fn mating_drive(b: board.Board) -> i32 {
 /// `mating_drive` for `strong`, when the other side has only its king, or `None` if it cannot
 /// force mate.
 priv fn drive_by(b: board.Board, strong: Color) -> Option<i32> {
+    if kpk.applies(b) { return if kpk.is_won(b) { .Some(WON_PAWN) } else { .None } }
     let bishops = b.pieces_of(strong, PieceType.Bishop)
     let dark = bishops & bitboard.DARK_SQUARES != 0
     let light = bishops & bitboard.LIGHT_SQUARES != 0
