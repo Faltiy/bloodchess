@@ -65,3 +65,16 @@ test "every position of the theme suite has one legal best move and a theme" {
         assert ids.len() > 1000
     }
 }
+
+test "every misjudged position has moves to avoid and no best one" {
+    provide { std.sys.Host } {
+        // `parse_all` fails on a move that is not legal.
+        let records = epd.parse_all(std.sys.Fs.read_text("suites/misjudged.epd")?)?
+        let ids = std.Set.new<str>()
+        for r in records {
+            assert r.best.is_empty() && !r.avoid.is_empty()
+            assert ids.insert(r.id.clone())
+        }
+        assert ids.len() >= 100
+    }
+}

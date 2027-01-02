@@ -341,6 +341,19 @@ With a tenth of the penalty the best validation error was 0.0925602, so the pena
 - The weight for having the move, the prices in `VALUES` and what drives a bare king are not fitted.
 - The three matches are in section 7.1 of `docs/writeup.md`.
 
+**The danger to the kings** (BC-107) is a square, not a sum of weights times counts, so `tune` leaves its numbers alone. They were fitted once, on 2027-01-02, with a throwaway script that is not in the repository: 10,000 games at 5,000 nodes per move, played by `b524748` with seeds 1071 to 1074 (SHA-256 of the four files joined in that order: `9bf6580b…338b`). The other weights stayed as they were, and the same fifth of the games was held back: 174,146 of 886,099 positions.
+
+| Counted near the enemy king, squared, `K` 2.5 | Validation error |
+|---|---|
+| Nothing, the engine before | 0.0810429 |
+| Attacking pieces | 0.0808638 |
+| Attacking pieces, weak squares and the pawns in front | 0.0807745 |
+| Attacking pieces, weak squares and safe checks | 0.0807228 |
+| All of these, as in the engine, before rounding | 0.0806814 |
+| The same in whole quarters, at most 150 for each side | 0.0806688 |
+
+Pawns two ranks ahead of the king, files without pawns, and safe checks by a bishop added next to nothing and were left out.
+
 ## Why not something else
 
 - **More tuning of the classical evaluation (Texel, #63):** done once, for about 9 Elo, see [above](#tuning-the-classical-evaluation). More of it is useful only if the net fails. The new terms in #55, #106, #107, #115 and #136 would mostly be replaced by net 1.
