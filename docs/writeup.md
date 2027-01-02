@@ -441,6 +441,7 @@ Counts the positions of an EPD file in which the engine plays a best move, and l
 
 - **`suites/lichess.epd`** has 300 hard puzzles from Lichess, which are free to use (CC0). Only the first move of the solution counts.
 - **`suites/themes.epd`** has 1,325 other Lichess puzzles, rated 2000 to 2600: 50 for each of 27 themes such as `fork`, `pin` and `quietMove`, but only 25 for `smotheredMate`, because no more pass the limits. For a file with themes, the command also prints the score of each, the worst first. Most puzzles have several themes and count only for the one they were chosen for, in the operation `theme`. With 50 puzzles, a theme's score can be off by 8 points or more, so small differences between themes mean nothing.
+- **`suites/misjudged.epd`** has positions from our own lost games in which more nodes do not help: after 5,000,000 nodes the engine still chose a move that costs at least 10% of expected score, by Stockfish at 10,000,000 nodes (BC-194). The other suites test what the search can find; this one tests what the evaluation misunderstands. The file names moves to avoid, and any other move counts as solved, even if it is bad too. The engine that made the suite fails every position at 5,000,000 nodes by construction, so a score only means something for a later engine, next to that baseline. Run it with `--nodes 5000000` before and after a change to the evaluation.
 - **"Win at Chess" (WAC) is not in the repository.** The positions come from a book by Fred Reinfeld, and we found no license for the usual file. For the Strategic Test Suite we found no terms from its authors, only an MIT license on someone else's copy. Anyone who has such a file can run it.
 - **A better score does not prove a stronger engine.** Use the suite to notice lost tactics, and a match (section 4.6) to accept a change.
 
@@ -452,7 +453,14 @@ To make the theme suite again, or another one with other limits (`--each`, `--mi
 zstd -dc lichess_db_puzzle.csv.zst | blood run --release scripts/puzzles.blood -- --skip suites/lichess.epd > suites/themes.epd
 ```
 
-The same file and options always give the same suite. A newer file gives another one, because ratings change, so scores before and after that cannot be compared.
+To make the suite of misjudged positions again from other games, play some against Stockfish and go through those we lost. It takes about an hour on four cores:
+
+```bash
+blood run --release scripts/rating.blood -- ./bloodchess --rated 3600:stockfish --games 200 --tc 2+0.02 --seed 387 --lost lost.txt
+blood run --release scripts/misjudged.blood -- ./bloodchess stockfish lost.txt > suites/misjudged.epd
+```
+
+For the puzzles, the same file and options always give the same suite. A newer file gives another one, because ratings change, so scores before and after that cannot be compared.
 
 ### 4.14 Design Notes
 
