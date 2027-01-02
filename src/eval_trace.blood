@@ -87,6 +87,9 @@ pub fn trace(b: board.Board) -> Trace {
         ),
         row("Isolated pawns", isolated_score(b, Color.White), isolated_score(b, Color.Black)),
         row("Rook files", rook_score(b, Color.White), rook_score(b, Color.Black)),
+        row("Outposts", outpost_score(b, Color.White), outpost_score(b, Color.Black)),
+        row("Bad bishops", bishop_score(b, Color.White), bishop_score(b, Color.Black)),
+        row("Trapped pieces", trapped_score(b, Color.White), trapped_score(b, Color.Black)),
         row(
             "King distance",
             (0, king_race(b, Color.White, white_passed)),

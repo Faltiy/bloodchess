@@ -305,6 +305,108 @@ priv fn rook_files(b: board.Board, color: Color) -> (i32, i32) {
     ((free & ~theirs).popcount().to_i32(), (free & theirs).popcount().to_i32())
 }
 
+priv const OUTPOSTS_ON: bool = true
+priv const BISHOPS_ON: bool = true
+priv const TRAPPED_ON: bool = true
+
+/// Centipawns for each knight on an outpost.
+priv const MG_OUTPOST: i32 = params.DEFAULT.eval.mg_outpost
+priv const EG_OUTPOST: i32 = params.DEFAULT.eval.eg_outpost
+
+/// The knights of a color on an outpost: on its ranks 4 to 6, defended by a pawn, where no enemy
+/// pawn attacks them or can advance to do so.
+priv fn outposts(b: board.Board, color: Color) -> u64 {
+    let zone: u64 = if color == Color.White { 0x0000_FFFF_FF00_0000 } else { 0x0000_00FF_FFFF_0000 }
+    let knights = b.pieces_of(color, PieceType.Knight) & zone
+    if knights == 0 { return 0 }
+    let attacked = pawn_attacks(b, color.flip())
+    let reach = if color == Color.White { fill_south(attacked) } else { fill_north(attacked) }
+    knights & pawn_attacks(b, color) & ~reach
+}
+
+/// Centipawns lost for each own pawn on the squares of a bishop's color, above or below the usual
+/// number.
+priv const USUAL_BISHOP_PAWNS: i32 = params.DEFAULT.eval.usual_bishop_pawns
+priv const MG_BAD_BISHOP: i32 = params.DEFAULT.eval.mg_bad_bishop
+priv const EG_BAD_BISHOP: i32 = params.DEFAULT.eval.eg_bad_bishop
+priv const CENTER: u64 = 0x3C3C_3C3C_3C3C_3C3C
+priv const BLOCKED_TWICE: bool = false
+
+/// How many own pawns more than usual stand on the squares that a color's bishops need, added up
+/// over the bishops.
+priv fn bishop_pawns(b: board.Board, color: Color) -> i32 {
+    let bishops = b.pieces_of(color, PieceType.Bishop)
+    if bishops == 0 { return 0 }
+    let pawns = b.pieces_of(color, PieceType.Pawn)
+    let sum: i32 = 0
+    for squares in [bitboard.LIGHT_SQUARES, bitboard.DARK_SQUARES] {
+        let n = (bishops & squares).popcount().to_i32()
+        let on = (pawns & squares).popcount().to_i32()
+        if BLOCKED_TWICE {
+            let ahead = if color == Color.White { bitboard.south(b.occupied) } else { bitboard.north(b.occupied) }
+            on += (pawns & squares & ahead & CENTER).popcount().to_i32()
+        }
+        sum += n * (on - USUAL_BISHOP_PAWNS)
+    }
+    sum
+}
+
+/// Centipawns lost for each trapped bishop and rook.
+priv const MG_TRAPPED_BISHOP: i32 = params.DEFAULT.eval.mg_trapped_bishop
+priv const EG_TRAPPED_BISHOP: i32 = params.DEFAULT.eval.eg_trapped_bishop
+priv const MG_TRAPPED_ROOK: i32 = params.DEFAULT.eval.mg_trapped_rook
+priv const EG_TRAPPED_ROOK: i32 = params.DEFAULT.eval.eg_trapped_rook
+
+/// How many of a color's bishops are shut in on a7 or h7 by an enemy pawn on b6 or g6. For Black
+/// on a2 or h2, by b3 or g3.
+priv fn trapped_bishops(b: board.Board, color: Color) -> i32 {
+    let bishops = b.pieces_of(color, PieceType.Bishop) & (if color == Color.White { 0x0081_0000_0000_0000 } else { 0x8100 })
+    if bishops == 0 { return 0 }
+    let pawns = b.pieces_of(color.flip(), PieceType.Pawn)
+    // Where a pawn shuts in a bishop, seen from the pawn: up and out to the edge.
+    let edge = if color == Color.White {
+        bitboard.north_west(pawns & 0x0000_0200_0000_0000) | bitboard.north_east(pawns & 0x0000_4000_0000_0000)
+    } else {
+        bitboard.south_west(pawns & 0x0002_0000) | bitboard.south_east(pawns & 0x0040_0000)
+    }
+    (bishops & edge).popcount().to_i32()
+}
+
+/// How many of a color's rooks are shut in beside their own king, which can no longer castle: on
+/// g1 or h1 with the king between them and the center, or the same on the other side, and behind a pawn
+/// of their own.
+priv fn trapped_rooks(b: board.Board, color: Color) -> i32 {
+    let king = b.king_square(color).index()
+    let base: u64 = if color == Color.White { 0 } else { 56 }
+    if king < base || king > base + 6 { return 0 }
+    let corner: u64 = match king - base {
+        1 => 0x01
+        2 => 0x03
+        5 => 0xC0
+        6 => 0x80
+        _ => return 0
+    }
+    let pawns = b.pieces_of(color, PieceType.Pawn)
+    let rooks = b.pieces_of(color, PieceType.Rook) & corner << base
+    if rooks == 0 { return 0 }
+    (rooks & fill_north(fill_south(pawns))).popcount().to_i32()
+}
+
+/// What the three terms above count for one color.
+priv fn outpost_score(b: board.Board, color: Color) -> (i32, i32) {
+    let n = outposts(b, color).popcount().to_i32()
+    (MG_OUTPOST * n, EG_OUTPOST * n)
+}
+priv fn bishop_score(b: board.Board, color: Color) -> (i32, i32) {
+    let n = bishop_pawns(b, color)
+    (-MG_BAD_BISHOP * n, -EG_BAD_BISHOP * n)
+}
+priv fn trapped_score(b: board.Board, color: Color) -> (i32, i32) {
+    let n = trapped_bishops(b, color)
+    let m = trapped_rooks(b, color)
+    (-MG_TRAPPED_BISHOP * n - MG_TRAPPED_ROOK * m, -EG_TRAPPED_BISHOP * n - EG_TRAPPED_ROOK * m)
+}
+
 /// How much the distance of the kings to a passed pawn counts, by how many ranks the pawn is from
 /// its own back rank. Far from promoting, it is no concern of the kings yet.
 priv const KING_RACE: [i32; 8] = params.DEFAULT.eval.king_race
@@ -396,6 +498,24 @@ priv fn piece_score(b: board.Board) -> (i32, i32) {
     let half_open = white_half - black_half
     mg += MG_ISOLATED * isolated + MG_OPEN * open + MG_HALF_OPEN * half_open
     eg += EG_ISOLATED * isolated + EG_OPEN * open + EG_HALF_OPEN * half_open
+    if OUTPOSTS_ON {
+        let (white_more, white_late) = outpost_score(b, Color.White)
+        let (black_more, black_late) = outpost_score(b, Color.Black)
+        mg += white_more - black_more
+        eg += white_late - black_late
+    }
+    if BISHOPS_ON {
+        let (white_more, white_late) = bishop_score(b, Color.White)
+        let (black_more, black_late) = bishop_score(b, Color.Black)
+        mg += white_more - black_more
+        eg += white_late - black_late
+    }
+    if TRAPPED_ON {
+        let (white_more, white_late) = trapped_score(b, Color.White)
+        let (black_more, black_late) = trapped_score(b, Color.Black)
+        mg += white_more - black_more
+        eg += white_late - black_late
+    }
     eg += king_race(b, Color.White, white_passed) - king_race(b, Color.Black, black_passed)
     let white = taper(mg, eg, b.phase) + mating_drive(b)
     (unless_blocked(b, TEMPO + (if b.side == Color.White { white } else { -white })), b.phase)
