@@ -291,36 +291,6 @@ priv fn isolated_balance(b: board.Board) -> i32 {
     isolated_pawns(b, Color.Black).popcount().to_i32() - isolated_pawns(b, Color.White).popcount().to_i32()
 }
 
-/// Centipawns for each connected pawn, by how many ranks it is from its own back rank.
-priv const MG_CONNECTED: [i32; 8] = params.DEFAULT.eval.mg_connected
-priv const EG_CONNECTED: [i32; 8] = params.DEFAULT.eval.eg_connected
-
-/// The pawns of a color that another one defends or stands right beside.
-priv fn connected_pawns(b: board.Board, color: Color) -> u64 {
-    let ours = b.pieces_of(color, PieceType.Pawn)
-    ours & (pawn_attacks(b, color) | bitboard.east(ours) | bitboard.west(ours))
-}
-
-/// How many more connected pawns White has than Black on a rank, counted from each side's own back
-/// rank. `white` are White's, and `black` Black's with the board turned over by `swap_bytes`.
-priv fn more_on_rank(white: u64, black: u64, rank: u64) -> i32 {
-    (white >> 8 * rank & 255).popcount().to_i32() - (black >> 8 * rank & 255).popcount().to_i32()
-}
-
-/// The middlegame and endgame bonus for White's connected pawns, less that for Black's.
-priv fn connected_balance(b: board.Board) -> (i32, i32) {
-    let white = connected_pawns(b, Color.White)
-    let black = connected_pawns(b, Color.Black).swap_bytes()
-    let mg: i32 = 0
-    let eg: i32 = 0
-    for rank in 1..7u64 {
-        let n = more_on_rank(white, black, rank)
-        mg += MG_CONNECTED[rank] * n
-        eg += EG_CONNECTED[rank] * n
-    }
-    (mg, eg)
-}
-
 /// Centipawns for each rook on a file with no pawns, and on one with enemy pawns only.
 priv const MG_OPEN: i32 = params.DEFAULT.eval.mg_open
 priv const EG_OPEN: i32 = params.DEFAULT.eval.eg_open
@@ -424,9 +394,8 @@ priv fn piece_score(b: board.Board) -> (i32, i32) {
     let (black_open, black_half) = rook_files(b, Color.Black)
     let open = white_open - black_open
     let half_open = white_half - black_half
-    let (connected_mg, connected_eg) = connected_balance(b)
-    mg += connected_mg + MG_ISOLATED * isolated + MG_OPEN * open + MG_HALF_OPEN * half_open
-    eg += connected_eg + EG_ISOLATED * isolated + EG_OPEN * open + EG_HALF_OPEN * half_open
+    mg += MG_ISOLATED * isolated + MG_OPEN * open + MG_HALF_OPEN * half_open
+    eg += EG_ISOLATED * isolated + EG_OPEN * open + EG_HALF_OPEN * half_open
     eg += king_race(b, Color.White, white_passed) - king_race(b, Color.Black, black_passed)
     let white = taper(mg, eg, b.phase) + mating_drive(b)
     (unless_blocked(b, TEMPO + (if b.side == Color.White { white } else { -white })), b.phase)
