@@ -1,0 +1,55 @@
+// Copyright (C) 2026 Faltiy
+// SPDX-License-Identifier: GPL-3.0-only
+
+namespace eval
+
+priv fn dangers_of(fen: str) -> (i32, i32) fails { board.FenError } { dangers(board.Board.from_fen(fen)?) }
+
+test "the danger adds up as described" {
+    // The queen is near the king. It attacks f8, g7, h7 and h8, which only the king guards, and can check
+    // from g5: 5 + 11 + 4 * 3 + 8 quarters, less 6 for the pawn on f7. 30 * 30 / 16 is 56.
+    assert dangers_of("5rk1/5p2/7Q/8/8/8/8/K7 w - - 0 1")? == (56, 0)
+    // The knight adds 9 and stands on g5, but now it guards h7, so the queen can check there.
+    assert dangers_of("5rk1/5p2/7Q/6N1/8/8/8/K7 w - - 0 1")? == (95, 0)
+    // The same for Black.
+    assert dangers_of("k7/8/8/8/6n1/7q/5P2/5RK1 b - - 0 1")? == (0, 95)
+}
+
+test "each further attacker adds to the danger" {
+    let queen = dangers_of("5rk1/5ppp/8/7Q/8/8/8/K7 w - - 0 1")?.0
+    let two = dangers_of("5rk1/5ppp/8/6NQ/8/8/8/K7 w - - 0 1")?.0
+    let three = dangers_of("5rk1/5ppp/8/6NQ/8/3B4/8/K7 w - - 0 1")?.0
+    assert queen == 0 && two > queen && three > two
+}
+
+test "pawns in front of the king keep it safe" {
+    let none = dangers_of("5rk1/8/8/6NQ/8/8/8/K7 w - - 0 1")?.0
+    let all = dangers_of("5rk1/5ppp/8/6NQ/8/8/8/K7 w - - 0 1")?.0
+    // Two ranks ahead they do not count.
+    let far = dangers_of("5rk1/8/5p2/6NQ/8/8/8/K7 w - - 0 1")?.0
+    assert none > all && far > all
+}
+
+test "no danger without a queen, in the endgame or at the start" {
+    assert dangers_of("6k1/8/5N2/6NR/8/3B4/8/K5R1 b - - 0 1")? == (0, 0)
+    assert dangers_of("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1")? == (0, 0)
+    let b = board.Board.from_fen("5rk1/8/8/6NQ/8/8/8/K7 w - - 0 1")?
+    assert king_danger(b, MAX_PHASE) > 0 && king_danger(b, 0) == 0
+}
+
+test "the danger is never negative or above its limit, and the same for both colors" (seed: u64, mut t: std.Tape) {
+    let b = board.Board.startpos()
+    for _ in 0..t.pick(120) {
+        let moves = MoveList.new()
+        movegen.legal(b, mut moves)
+        if moves.is_empty() { break }
+        b.make_move(moves.at(t.pick(moves.len())))
+        let (white, black) = dangers(b)
+        assert white >= 0 && white <= MAX_DANGER && black >= 0 && black <= MAX_DANGER
+        let activity = activity_score(b, b.phase)
+        assert activity <= most_activity(b, b.side) && -activity <= most_activity(b, b.side.flip())
+        assert dangers(board.Board.from_fen(mirror(b.to_fen()))?) == (black, white)
+    }
+    // Many queens around one king.
+    assert dangers_of("6k1/8/5QQQ/4QQQQ/8/8/8/K7 b - - 0 1")? == (MAX_DANGER, 0)
+}

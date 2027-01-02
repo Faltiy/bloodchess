@@ -1,0 +1,123 @@
+// Copyright (C) 2026 Faltiy
+// SPDX-License-Identifier: GPL-3.0-only
+
+// How dangerous a side's pieces are to the enemy king (BC-107). One piece near a king is harmless and
+// several together win games, so what they threaten is added up first and then squared. The idea is
+// common to many engines. The weights were fitted to our own games, see section 4.5 of docs/writeup.md.
+
+namespace eval
+
+// In quarters of a unit. `danger` is the square of the units, in centipawns.
+// For each piece that attacks a square near the enemy king, indexed by `PieceType.index`.
+priv const NEAR_KING: [i32; 6] = params.DEFAULT.eval.near_king
+/// For each weak square beside the king.
+priv const WEAK_SQUARE: i32 = params.DEFAULT.eval.weak_square
+/// For each square from which a piece could safely give check, indexed like `NEAR_KING`.
+priv const SAFE_CHECK: [i32; 6] = params.DEFAULT.eval.safe_check
+/// Taken off for each pawn right in front of the king, or diagonally.
+priv const SHIELD_PAWN: i32 = params.DEFAULT.eval.shield_pawn
+priv const DANGER_BASE: i32 = params.DEFAULT.eval.danger_base
+
+/// The most that the danger to one king may count for. `evaluate_within` relies on this limit.
+priv const MAX_DANGER: i32 = params.DEFAULT.eval.max_danger
+
+/// What one color attacks, found while counting its mobility.
+@derive(Copy)
+priv struct Reach {
+    /// The middlegame and endgame mobility.
+    mg: i32
+    eg: i32
+    /// The squares it attacks with anything, and those it attacks at least twice.
+    all: u64
+    twice: u64
+    knights: u64
+    rooks: u64
+    queens: u64
+    /// The sum of `NEAR_KING` for its pieces.
+    near: i32
+}
+
+/// The squares on and beside a king, and those one rank further ahead of it.
+priv fn king_zone(b: board.Board, color: Color) -> u64 {
+    let king = b.king_square(color)
+    let beside = attacks.king(king) | bitboard.of(king)
+    beside | (if color == Color.White { bitboard.north(beside) } else { bitboard.south(beside) })
+}
+
+/// Goes through the pieces of a color once, for its mobility and for `danger`. For mobility a square
+/// is safe if no enemy pawn attacks it. Squares with a piece of the same color do not count. Pins are
+/// ignored.
+priv fn reach(b: board.Board, color: Color) -> Reach {
+    let area = ~(b.color_mask(color) | pawn_attacks(b, color.flip()))
+    let zone = king_zone(b, color.flip())
+    let pawns = pawn_attacks(b, color)
+    let king = attacks.king(b.king_square(color))
+    let r = Reach { mg: 0, eg: 0, all: pawns | king, twice: pawns & king, knights: 0, rooks: 0, queens: 0, near: 0 }
+    for kind in [PieceType.Knight, PieceType.Bishop, PieceType.Rook, PieceType.Queen] {
+        let left = b.pieces_of(color, kind)
+        let k = kind.index()
+        while left != 0 {
+            let s = bitboard.pop_lsb(mut left)
+            let squares = match kind {
+                .Knight => attacks.knight(s)
+                .Bishop => attacks.bishop(s, b.occupied)
+                .Rook => attacks.rook(s, b.occupied)
+                _ => attacks.queen(s, b.occupied)
+            }
+            match kind {
+                .Knight => { r.knights |= squares }
+                .Bishop => {}
+                .Rook => { r.rooks |= squares }
+                _ => { r.queens |= squares }
+            }
+            let extra = (squares & area).popcount().to_i32() - USUAL_MOVES[k]
+            r.mg += extra * MG_MOBILITY[k]
+            r.eg += extra * EG_MOBILITY[k]
+            r.twice |= r.all & squares
+            r.all |= squares
+            if squares & zone != 0 { r.near += NEAR_KING[k] }
+        }
+    }
+    r
+}
+
+/// The middlegame centipawns that `color` gets for threatening the enemy king, from 0 to
+/// `MAX_DANGER`. `ours` is what that color attacks and `theirs` what the king's side does. Nothing
+/// without a queen, because such attacks seldom mate.
+priv fn danger(b: board.Board, color: Color, ours: Reach, theirs: Reach) -> i32 {
+    if b.pieces_of(color, PieceType.Queen) == 0 { return 0 }
+    let enemy = color.flip()
+    let king = b.king_square(enemy)
+    let beside = attacks.king(king)
+    // Attacked, and defended by nothing or only by the king.
+    let weak = ours.all & (~theirs.all | beside & ~theirs.twice)
+    // Where a piece can go without being taken: the king alone cannot take what is defended.
+    let safe = ~b.color_mask(color) & (~theirs.all | weak & ours.twice)
+    let straight = attacks.rook(king, b.occupied)
+    let lines = straight | attacks.bishop(king, b.occupied)
+    let here = bitboard.of(king)
+    let row = here | bitboard.east(here) | bitboard.west(here)
+    let front = if enemy == Color.White { bitboard.north(row) } else { bitboard.south(row) }
+    let quarters = DANGER_BASE + ours.near
+        + WEAK_SQUARE * (weak & beside).popcount().to_i32()
+        + SAFE_CHECK[1] * (attacks.knight(king) & ours.knights & safe).popcount().to_i32()
+        + SAFE_CHECK[3] * (straight & ours.rooks & safe).popcount().to_i32()
+        + SAFE_CHECK[4] * (lines & ours.queens & safe).popcount().to_i32()
+        - SHIELD_PAWN * (b.pieces_of(enemy, PieceType.Pawn) & front).popcount().to_i32()
+    if quarters <= 0 { return 0 }
+    std.num.min(quarters * quarters / 16, MAX_DANGER)
+}
+
+/// What `danger` gives White and Black.
+priv fn dangers(b: board.Board) -> (i32, i32) {
+    let white = reach(b, Color.White)
+    let black = reach(b, Color.Black)
+    (danger(b, Color.White, white, black), danger(b, Color.Black, black, white))
+}
+
+/// The danger to both kings mixed by phase, for White. Only for showing and tuning: `activity_score`
+/// does the same together with mobility.
+priv fn king_danger(b: board.Board, phase: i32) -> i32 {
+    let (white, black) = dangers(b)
+    taper(white - black, 0, phase)
+}

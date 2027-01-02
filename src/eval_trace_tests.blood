@@ -14,6 +14,8 @@ test "the trace adds up to exactly what evaluate returns" {
         "rnbq1k1r/pp1Pbppp/2p5/8/2B5/8/PPP1NnPP/RNBQK2R w KQ - 1 8",
         // Mobility is limited here, and the phase is past its maximum in the last one.
         "7k/8/2N2N2/8/2NNNN2/2NNNN2/8/7K b - - 0 1",
+        // A king in danger, and one that is not quite as badly off.
+        "r1b2r1k/ppp2p1p/2n2p1Q/3p4/3P4/2PBP1R1/PP3PPP/1q4K1 w - - 0 1",
         "QQQQQQ1k/QQQ5/8/8/8/8/8/7K b - - 0 1",
         "4k3/8/8/8/8/8/8/4K3 b - - 0 1",
         // A bare king, driven to the edge and to a corner.
@@ -67,10 +69,12 @@ test "the printed table" {
         "Rook files     |     0     0 |     0     0 |     0     0",
         "King distance  |     0     0 |     0     0 |     0     0",
         "Mobility       |   112   112 |     0     0 |   112   112",
+        "King danger    |     0     0 |     0     0 |     0     0",
         "",
         "Phase          | 10 of 24 (24 is all MG, 0 all EG)",
         "Pieces, pawns  | 3290",
         "Mobility       | 100 (limited from 112)",
+        "King danger    | 0",
         "Side to move   | -10",
         "Mating drive   | 0",
         "Blocked        | no",
