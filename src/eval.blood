@@ -288,27 +288,6 @@ priv fn rook_files(b: board.Board, color: Color) -> (i32, i32) {
     ((free & ~theirs).popcount().to_i32(), (free & theirs).popcount().to_i32())
 }
 
-/// Centipawns for each knight and each rook with each pawn on the board above `USUAL_PAWNS`, and
-/// against them with each one below. Knights need the closed lines and the fixed targets that
-/// pawns make. At the usual number the piece values stay as they are.
-priv const USUAL_PAWNS: i32 = 10
-priv const MG_KNIGHT_PAWN: i32 = params.DEFAULT.eval.mg_knight_pawn
-priv const EG_KNIGHT_PAWN: i32 = params.DEFAULT.eval.eg_knight_pawn
-priv const MG_ROOK_PAWN: i32 = params.DEFAULT.eval.mg_rook_pawn
-priv const EG_ROOK_PAWN: i32 = params.DEFAULT.eval.eg_rook_pawn
-
-/// How many pawns of both colors are on the board above the usual number.
-priv fn extra_pawns(b: board.Board) -> i32 {
-    (b.pieces_of(Color.White, PieceType.Pawn) | b.pieces_of(Color.Black, PieceType.Pawn)).popcount().to_i32() - USUAL_PAWNS
-}
-
-/// A color's knights, and its rooks, each times `extra_pawns`.
-priv fn pieces_by_pawns(b: board.Board, color: Color, extra: i32) -> (i32, i32) {
-    let knights = b.pieces_of(color, PieceType.Knight).popcount().to_i32()
-    let rooks = b.pieces_of(color, PieceType.Rook).popcount().to_i32()
-    (knights * extra, rooks * extra)
-}
-
 /// How much the distance of the kings to a passed pawn counts, by how many ranks the pawn is from
 /// its own back rank. Far from promoting, it is no concern of the kings yet.
 priv const KING_RACE: [i32; 8] = params.DEFAULT.eval.king_race
@@ -400,11 +379,6 @@ priv fn piece_score(b: board.Board) -> (i32, i32) {
     let half_open = white_half - black_half
     mg += MG_ISOLATED * isolated + MG_OPEN * open + MG_HALF_OPEN * half_open
     eg += EG_ISOLATED * isolated + EG_OPEN * open + EG_HALF_OPEN * half_open
-    let extra = extra_pawns(b)
-    let (white_knights, white_rooks) = pieces_by_pawns(b, Color.White, extra)
-    let (black_knights, black_rooks) = pieces_by_pawns(b, Color.Black, extra)
-    mg += MG_KNIGHT_PAWN * (white_knights - black_knights) + MG_ROOK_PAWN * (white_rooks - black_rooks)
-    eg += EG_KNIGHT_PAWN * (white_knights - black_knights) + EG_ROOK_PAWN * (white_rooks - black_rooks)
     eg += king_race(b, Color.White, white_passed) - king_race(b, Color.Black, black_passed)
     let white = taper(mg, eg, b.phase) + mating_drive(b)
     (unless_drawish(b, TEMPO + (if b.side == Color.White { white } else { -white })), b.phase)

@@ -74,11 +74,6 @@ priv fn rook_score(b: board.Board, color: Color) -> (i32, i32) {
     (MG_OPEN * open + MG_HALF_OPEN * half, EG_OPEN * open + EG_HALF_OPEN * half)
 }
 
-priv fn by_pawns_score(b: board.Board, color: Color) -> (i32, i32) {
-    let (knights, rooks) = pieces_by_pawns(b, color, extra_pawns(b))
-    (MG_KNIGHT_PAWN * knights + MG_ROOK_PAWN * rooks, EG_KNIGHT_PAWN * knights + EG_ROOK_PAWN * rooks)
-}
-
 /// Evaluates `b` again, slowly, keeping every step.
 pub fn trace(b: board.Board) -> Trace {
     let (white_material, white_squares) = material_and_squares(b, Color.White)
@@ -95,7 +90,6 @@ pub fn trace(b: board.Board) -> Trace {
         ),
         row("Isolated pawns", isolated_score(b, Color.White), isolated_score(b, Color.Black)),
         row("Rook files", rook_score(b, Color.White), rook_score(b, Color.Black)),
-        row("Pawns left", by_pawns_score(b, Color.White), by_pawns_score(b, Color.Black)),
         row(
             "King distance",
             (0, king_race(b, Color.White, white_passed)),

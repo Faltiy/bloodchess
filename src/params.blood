@@ -139,8 +139,8 @@ pub struct TuneParams {
 pub struct EvalParams {
     // Indexed by `PieceType.index`.
     pub prices: [i32; 6] = [100, 320, 330, 500, 900, 0]
-    pub mg_values: [i32; 6] = [89, 353, 394, 489, 1028, 0]
-    pub eg_values: [i32; 6] = [88, 291, 296, 533, 928, 0]
+    pub mg_values: [i32; 6] = [89, 356, 394, 490, 1028, 0]
+    pub eg_values: [i32; 6] = [88, 280, 296, 508, 928, 0]
     pub tempo: i32 = 10
     pub usual_moves: [i32; 6] = [0, 4, 6, 7, 13, 0]
     pub mg_mobility: [i32; 6] = [0, 4, 5, 3, 2, 0]
@@ -169,11 +169,6 @@ pub struct EvalParams {
     pub eg_open: i32 = 8
     pub mg_half_open: i32 = 12
     pub eg_half_open: i32 = 11
-    // For each knight, and each rook, with each pawn on the board above ten.
-    pub mg_knight_pawn: i32 = 0
-    pub eg_knight_pawn: i32 = 9
-    pub mg_rook_pawn: i32 = 3
-    pub eg_rook_pawn: i32 = 4
     // Against a bare king: for each step it is from the center, or nearer to a corner where bishop
     // and knight can mate, and for each step the kings are closer.
     pub mate_edge: i32 = 30

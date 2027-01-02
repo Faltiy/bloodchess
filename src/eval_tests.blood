@@ -40,8 +40,6 @@ test "a mirrored position scores exactly the same" {
         "r3k2r/Pppp1ppp/1b3nbN/nP6/BBP1P3/q4N2/Pp1P2PP/R2Q1RK1 w kq - 0 1",
         "rnbq1k1r/pp1Pbppp/2p5/8/2B5/8/PPP1NnPP/RNBQK2R w KQ - 1 8",
         "4k3/8/8/3pP3/8/8/8/4K3 w - d6 0 1",
-        // Knights with many pawns against rooks with few.
-        "2r1k2r/p4ppp/8/8/8/8/PPPPPPPP/1N2K1N1 w - - 0 1",
         // Passed pawns far enough for the kings to matter, one for each side.
         "8/1k6/3P4/8/2p5/8/8/6K1 w - - 0 1",
         // A bare king against a rook, two bishops, and bishop and knight.
@@ -331,16 +329,6 @@ test "rooks count by the pawns on their file" {
     let behind = board.Board.from_fen("4k3/8/8/r7/R7/8/P6p/4K3 w - - 0 1")?
     assert both_rook_files(behind) == (0, 0, 0, 1)
     assert both_rook_files(board.Board.startpos()) == (0, 0, 0, 0)
-}
-
-test "knights and rooks count by the pawns on the board" {
-    // Thirteen pawns, of both colors together. White has two knights and a rook, Black the other way around.
-    let b = board.Board.from_fen("r3k1nr/1ppppp2/8/8/8/8/PPPPPPPP/RN2K1N1 w - - 0 1")?
-    assert extra_pawns(b) == 3
-    assert pieces_by_pawns(b, Color.White, 3) == (6, 3) && pieces_by_pawns(b, Color.Black, 3) == (3, 6)
-    // Without pawns they lose.
-    let bare = board.Board.from_fen("4k3/8/8/8/8/8/8/RN2K3 w - - 0 1")?
-    assert extra_pawns(bare) == -10 && pieces_by_pawns(bare, Color.White, -10) == (-10, -10)
 }
 
 test "mobility is limited" {
