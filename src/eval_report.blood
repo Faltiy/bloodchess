@@ -3,7 +3,7 @@
 
 // Shows where the static evaluation is most wrong: it compares the evaluation of quiet positions
 // from training games with our own, much deeper search, in groups. Searches have a node limit and
-// start with an empty table, so the same engine, file and options always give the same report.
+// start with an empty table, so the same engine, file, net and options always give the same report.
 //
 // What the numbers mean and how to use them is in section 4.12 of docs/writeup.md.
 
@@ -265,20 +265,24 @@ priv struct Settings {
     nodes: u64
     positions: u64
     trades: u64
+    /// The file of the net to judge, or `None` for the classical evaluation.
+    net: Option<str>
 }
 
-/// The whole report, without the lines that name the file.
-priv fn report(data: [u8], o: Settings) -> str
+/// What `s` judges positions with: its net, or else the classical evaluation.
+priv fn static_score(s: search.Searcher, b: board.Board) -> i32 { limited(s.net_score(b) ?? eval.evaluate(b)) }
+
+/// The whole report, without the lines that name the files. `s` has the net, if there is one.
+priv fn report(mut s: search.Searcher, data: [u8], o: Settings) -> str
 needs { std.sys.Clock } fails { viriformat.ReadError, board.FenError } {
     let all = collect(data)?
-    let s = search.Searcher.new(HASH_MB)
     let groups: Vec<Stats> = []
     for _ in 0..GROUPS.len { groups.push(Stats.new()) }
     let depths: Vec<u64> = []
     for i in spread(all.positions.len(), o.positions) {
         let p = all.positions[i]
         let b = board.Board.from_fen(p.fen)?
-        let guess = limited(eval.evaluate(b))
+        let guess = static_score(s, b)
         let (value, depth) = deep(mut s, b, o.nodes)
         depths.push(depth)
         let leader = if guess >= 0 { b.side } else { b.side.flip() }
@@ -292,7 +296,7 @@ needs { std.sys.Clock } fails { viriformat.ReadError, board.FenError } {
         let t = all.trades[i]
         let before = board.Board.from_fen(t.before)?
         let after = board.Board.from_fen(t.after)?
-        let static_change = limited(eval.evaluate(after)) - limited(eval.evaluate(before))
+        let static_change = static_score(s, after) - static_score(s, before)
         let (new, _) = deep(mut s, after, o.nodes)
         let (old, _) = deep(mut s, before, o.nodes)
         for g in [ALL, t.group] {
@@ -366,12 +370,13 @@ priv fn push_trades(mut out: str, trades: [Stats]) {
     for i in 0..trades.len { push_row(mut out, TRADES[i], trades[i], true) }
 }
 
-/// Reads `FILE [--nodes N] [--positions N] [--trades N]`, in any order.
+/// Reads `FILE [--nodes N] [--positions N] [--trades N] [--net FILE]`, in any order.
 priv fn parse(args: [str]) -> Option<Settings> {
     let path: Option<str> = .None
     let nodes = DEFAULT_NODES
     let positions = DEFAULT_POSITIONS
     let trades = DEFAULT_TRADES
+    let net: Option<str> = .None
     let i: u64 = 0
     while i < args.len {
         let key = args[i].clone()
@@ -382,6 +387,11 @@ priv fn parse(args: [str]) -> Option<Settings> {
             continue
         }
         if i >= args.len { return .None }
+        if key == "--net" {
+            net = .Some(args[i].clone())
+            i += 1
+            continue
+        }
         let value: Option<u64> = try std.num.parse_u64(args[i])
         let .Some(n) = value else { return .None }
         i += 1
@@ -394,13 +404,13 @@ priv fn parse(args: [str]) -> Option<Settings> {
     }
     let .Some(p) = path else { return .None }
     if nodes == 0 || positions == 0 { return .None }
-    .Some(Settings { path: p, nodes, positions, trades })
+    .Some(Settings { path: p, nodes, positions, trades, net })
 }
 
 /// The `eval-report` command. Returns 0 if the report was printed and 2 if not.
 pub fn command(args: [str]) -> u8 needs { std.sys.Stdio, std.sys.Clock, std.sys.Fs } {
     let .Some(o) = parse(args) else {
-        std.sys.Stdio.eprintln("usage: bloodchess eval-report FILE [--nodes N] [--positions N] [--trades N]")
+        std.sys.Stdio.eprintln("usage: bloodchess eval-report FILE [--nodes N] [--positions N] [--trades N] [--net FILE]")
         std.sys.Stdio.eprintln("FILE is from datagen. $DEFAULT_NODES nodes, $DEFAULT_POSITIONS positions and $DEFAULT_TRADES trades if not given")
         return 2
     }
@@ -409,14 +419,28 @@ pub fn command(args: [str]) -> u8 needs { std.sys.Stdio, std.sys.Clock, std.sys.
         std.sys.Stdio.eprintln("bloodchess: cannot read ${o.path}")
         return 2
     } }
-    let text = report(data, o) catch {
+    let s = search.Searcher.new(HASH_MB)
+    let judge = "classical evaluation"
+    if o.net is .Some(path) {
+        match nnue.load_with_digest(path) {
+            .Ok((net, digest)) => {
+                s.use_net(.Some(net))
+                judge = "$path, SHA-256 $digest"
+            }
+            .Err(why) => {
+                std.sys.Stdio.eprintln("bloodchess: the net $path cannot be used: $why")
+                return 2
+            }
+        }
+    }
+    let text = report(mut s, data, o) catch {
         _ => {
             std.sys.Stdio.eprintln("bloodchess: ${o.path} is damaged, see check-data")
             return 2
         }
     }
     let digest = std.enc.hex_str(std.crypto.sha256(data))
-    let whole = "File:      ${o.path}\nSHA-256:   $digest\n$text"
+    let whole = "File:      ${o.path}\nSHA-256:   $digest\nJudged by: $judge\n$text"
     if (try std.sys.Stdio.write_out(whole)).is_err() { return 2 }
     0
 }

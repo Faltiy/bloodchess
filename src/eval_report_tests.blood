@@ -105,3 +105,33 @@ test "the same file gives the same report, and a damaged one none" {
         assert command(["a.vf", "--nodes", "0"]) == 2 && command(["a.vf", "--what", "1"]) == 2
     }
 }
+
+test "a net is judged in place of the classical evaluation, and a bad one gives no report" {
+    let data = std.bytes.Bytes.new()
+    game(mut data, "4k2r/2p2ppp/3n4/8/5B2/8/5PPP/4K2R w - - 40 30", "f4d6 c7d6 e1e2 e8e7")?
+    let b = at("4k2r/2p2ppp/3n4/8/5B2/8/5PPP/4K2R w - - 0 1")?
+    let s = search.Searcher.new(1)
+    assert static_score(s, b) == limited(eval.evaluate(b))
+    s.use_net(.Some(nnue.test_net()))
+    assert static_score(s, b) == limited(s.net_score(b) ?? 0) && static_score(s, b) != limited(eval.evaluate(b))
+    provide { std.sys.Stdio.Capture, std.sys.Clock.Test, std.sys.MemFs } {
+        std.sys.Fs.write("a.vf", data.view_of().to_vec())?
+        let file = nnue.file_of(nnue.test_net())?.view_of().to_vec()
+        std.sys.Fs.write("a.net", file.clone())?
+        std.sys.Fs.write("cut.net", file[0..1_000].to_vec())?
+        assert command(["a.vf", "--nodes", "2000"]) == 0
+        let classical = std.sys.Stdio.Capture.stdout_text()?
+        assert classical.contains("Judged by: classical evaluation\n")
+        assert command(["a.vf", "--net", "a.net", "--nodes", "2000"]) == 0
+        let both = std.sys.Stdio.Capture.stdout_text()?
+        let with_net = both[classical.len()..both.len()].clone()
+        assert with_net.contains("Judged by: a.net, SHA-256 ${std.enc.hex_str(std.crypto.sha256(file))}\n")
+        // The numbers differ too, not only the line that names the net.
+        let bias = "All positions"
+        assert with_net.split(bias)[1] != classical.split(bias)[1]
+
+        assert command(["a.vf", "--net", "none.net"]) == 2 && command(["a.vf", "--net", "cut.net"]) == 2
+        assert command(["a.vf", "--net"]) == 2
+        assert std.sys.Stdio.Capture.stdout_text()? == both
+    }
+}

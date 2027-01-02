@@ -380,6 +380,12 @@ What a result means:
 | Not better | Not better | Look at the exactness check, the dataset report, the amount of data, then the settings |
 | Not better | Better | Accept, but first check the speeds: the gain comes from there |
 
+Then look at what the net still misjudges, on the same file as the baseline in section 7.3 of `docs/writeup.md`, and log the table there. For net 1 the question is whether it is less careful in endgames than the classical evaluation (#323):
+
+```powershell
+.\bloodchess.exe eval-report report.vf --net net1-scaled.net
+```
+
 After accepting a net or new evaluation weights, fit the win, draw and loss chances again (section 4.25 of `docs/writeup.md`).
 
 ## After width 512
