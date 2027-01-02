@@ -1465,7 +1465,7 @@ test "adapted time stays within the hard limit" {
 
 test "an obvious move is played sooner, and only if the time may be adapted" {
     // Taking the queen is best at every depth.
-    let fen = "4k3/8/8/3q4/4P3/8/8/4K3 w - - 0 1"
+    let fen = "4k3/p7/8/3q4/4P3/8/P7/4K3 w - - 0 1"
     let usual = time_taken(fen, Limits { soft_ms: 60, hard_ms: 180 })?
     assert time_taken(fen, Limits { soft_ms: 60, hard_ms: 180, adapt: true })? < usual
     let several = time_taken(fen, Limits { soft_ms: 60, hard_ms: 180, lines: 2 })?

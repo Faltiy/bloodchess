@@ -69,6 +69,11 @@ priv fn isolated_score(b: board.Board, color: Color) -> (i32, i32) {
     (-MG_ISOLATED * n, -EG_ISOLATED * n)
 }
 
+priv fn seventh_score(b: board.Board, color: Color) -> (i32, i32) {
+    let n = seventh_rank_rooks(b, color)
+    (MG_SEVENTH * n, EG_SEVENTH * n)
+}
+
 priv fn rook_score(b: board.Board, color: Color) -> (i32, i32) {
     let (open, half) = rook_files(b, color)
     (MG_OPEN * open + MG_HALF_OPEN * half, EG_OPEN * open + EG_HALF_OPEN * half)
@@ -90,6 +95,7 @@ pub fn trace(b: board.Board) -> Trace {
         ),
         row("Isolated pawns", isolated_score(b, Color.White), isolated_score(b, Color.Black)),
         row("Rook files", rook_score(b, Color.White), rook_score(b, Color.Black)),
+        row("Rooks on 7th", seventh_score(b, Color.White), seventh_score(b, Color.Black)),
         row(
             "King distance",
             (0, king_race(b, Color.White, white_passed)),
