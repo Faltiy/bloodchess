@@ -116,6 +116,8 @@ pub struct TuneParams {
     /// of it if none, and `time_share_scale` less if all.
     pub time_share_base: i32 = 180
     pub time_share_scale: i32 = 120
+    /// With only one legal move, stop after this depth. Deep enough to have an answer to ponder on.
+    pub time_only_depth: i32 = 4
 
     /// Only for the option `Use MCTS`, see `mcts.blood`: how deep the search at the end of a playout is.
     /// Not in `knobs`, because the normal search does not use them.
@@ -266,6 +268,7 @@ pub fn knobs() -> Vec<Knob> {
         Knob { name: "TimeHard", min: 100, max: 800, step: 30, get: { p => p.time_hard }, with: { p, v => TuneParams { time_hard: v, ..p } } }
         Knob { name: "TimeShareBase", min: 100, max: 300, step: 15, get: { p => p.time_share_base }, with: { p, v => TuneParams { time_share_base: v, ..p } } }
         Knob { name: "TimeShareScale", min: 0, max: 250, step: 15, get: { p => p.time_share_scale }, with: { p, v => TuneParams { time_share_scale: v, ..p } } }
+        Knob { name: "TimeOnlyDepth", min: 1, max: 30, step: 1, get: { p => p.time_only_depth }, with: { p, v => TuneParams { time_only_depth: v, ..p } } }
     ]
 }
 
