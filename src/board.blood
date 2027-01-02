@@ -213,18 +213,6 @@ pub fn Board.compute_sums(b: Board) -> (i32, i32, i32) {
     (mg, eg, phase)
 }
 
-/// The hash of the pawns alone, for a pawn hash table.
-pub fn Board.compute_pawn_hash(b: Board) -> u64 {
-    let h: u64 = 0
-    for color in [Color.White, Color.Black] {
-        let pawns = b.pieces_of(color, PieceType.Pawn)
-        while pawns != 0 {
-            h ^= zobrist.piece(Piece.new(color, PieceType.Pawn), bitboard.pop_lsb(mut pawns))
-        }
-    }
-    h
-}
-
 /// Whether the side to move has a legal en passant capture. Only then does the en passant
 /// square count in the hash. FIDE's repetition rule compares the moves available, so a square
 /// nobody can use, or only a pinned pawn could, must not make two positions differ.
