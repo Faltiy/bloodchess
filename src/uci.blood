@@ -52,6 +52,9 @@ pub fn banner() -> str {
     out.push("option name MultiPV type spin default 1 min 1 max $MAX_LINES\n")
     out.push("option name UCI_ShowWDL type check default false\n")
     out.push("option name ContemptElo type spin default 0 min ${-wdl.MAX_ELO} max ${wdl.MAX_ELO}\n")
+    out.push("option name Personality type combo default ${params.PERSONALITIES[0].name}")
+    for p in params.PERSONALITIES { out.push(" var ${p.name}") }
+    out.push("\n")
     out.push("option name UCI_Chess960 type check default false\n")
     out.push("option name EvalFile type string default $NO_FILE\n")
     out.push("option name BookFile type string default $NO_FILE\n")
@@ -166,6 +169,8 @@ needs { std.sys.Stdio, std.sys.Clock, std.sys.Fs } {
         "eval" => {
             link.send(eval.trace(s.board).to_text())
             if s.searcher.net_score(s.board) is .Some(n) { link.send("Net: $n\n") }
+            let style = s.searcher.get_style()
+            if style != params.STANDARD { link.send("Personality adds: ${eval.style_score(s.board, style)}\n") }
         }
         _ => {}
     }
@@ -258,6 +263,13 @@ priv fn set_option(mut s: Session, words: Vec<str>) {
                 s.lead_elo = elo
                 // Its scores hold the old value of a draw.
                 s.searcher.table.clear()
+            }
+        }
+        "personality" => {
+            for p in params.PERSONALITIES {
+                if std.text.ascii_lower_str(p.name) != std.text.ascii_lower_str(value) || p.style == s.searcher.get_style() { continue }
+                s.searcher.set_style(p.style)
+                s.helpers = s.searcher.make_helpers(s.helpers.len())
             }
         }
         "uci_showwdl" => { if truth(value) is .Some(on) { s.show_odds = on } }
@@ -544,7 +556,7 @@ priv fn Session.prepare(mut s: Session, words: Vec<str>, link: Link) -> Option<G
     }
     go.limits.lines = s.lines
     // Only for playing: an analysis wants the plain truth.
-    if !go.infinite && go.limits.mate == 0 { go.limits.draw = wdl.draw_value(s.lead_elo, wdl.material(s.board)) }
+    if !go.infinite && go.limits.mate == 0 { go.limits.draw = wdl.draw_value(s.lead_elo + s.searcher.get_style().lead_elo, wdl.material(s.board)) }
     s.searcher.only.clear()
     for text in go.searchmoves {
         match try movegen.parse_uci(s.board, text) {

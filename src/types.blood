@@ -309,16 +309,19 @@ pub fn MoveScores.set(mut s: MoveScores, i: u64, score: i32) { s.scores[i] = sco
 
 /// The position of the highest score from `from` to before `to`, or the first of several.
 pub fn MoveScores.highest(s: MoveScores, from: u64, to: u64) -> u64 requires from < to && to <= MAX_MOVES {
-    let top = from
-    let high = s.scores[from]
+    // The score and the place in one number, so that the comparison needs no hard-to-guess branch.
+    // The earlier of two equal scores has the larger number.
+    let top = ranked(s.scores[from], from)
     for i in from + 1..to {
-        let score = s.scores[i]
-        if score > high {
-            high = score
-            top = i
-        }
+        let next = ranked(s.scores[i], i)
+        top = if next > top { next } else { top }
     }
-    top
+    (top & 255 ^ 255).to_u64()
+}
+
+@inline
+priv fn ranked(score: i32, i: u64) -> i64 {
+    score.to_i64() << 8 | (i ^ 255).to_i64()
 }
 
 /// Call together with `MoveList.swap`.

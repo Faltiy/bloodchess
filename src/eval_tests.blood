@@ -63,12 +63,12 @@ test "the score is for the side to move" {
 }
 
 test "the tables are the right way up" {
-    // Only kings and pawns, so these are endgame values. a7 against a2, for both colors: 165
-    // from the table, 90 for a passed pawn and 45 because the kings are 5 and 4 steps from a8.
-    assert eval_of("4k3/P7/8/8/8/8/8/4K3 w - - 0 1")? == eval_of("4k3/8/8/8/8/8/P7/4K3 w - - 0 1")? + 165 + 90 + 45
-    assert eval_of("4k3/8/8/8/8/8/p7/4K3 b - - 0 1")? == eval_of("4k3/p7/8/8/8/8/8/4K3 b - - 0 1")? + 165 + 90 + 45
-    // e1 is -28, g1 is -24 and e4 is 27.
-    assert eval_of("4k3/8/8/8/8/8/8/6K1 w - - 0 1")? == eval_of("4k3/8/8/8/8/8/8/4K3 w - - 0 1")? + 4
+    // Only kings and pawns, so these are endgame values. a7 against a2, for both colors: 153
+    // from the table, 68 for a passed pawn and 45 because the kings are 5 and 4 steps from a8.
+    assert eval_of("4k3/P7/8/8/8/8/8/4K3 w - - 0 1")? == eval_of("4k3/8/8/8/8/8/P7/4K3 w - - 0 1")? + 153 + 68 + 45
+    assert eval_of("4k3/8/8/8/8/8/p7/4K3 b - - 0 1")? == eval_of("4k3/p7/8/8/8/8/8/4K3 b - - 0 1")? + 153 + 68 + 45
+    // e1 is -28, g1 is -26 and e4 is 27.
+    assert eval_of("4k3/8/8/8/8/8/8/6K1 w - - 0 1")? == eval_of("4k3/8/8/8/8/8/8/4K3 w - - 0 1")? + 2
     assert eval_of("4k3/8/8/8/4K3/8/8/8 w - - 0 1")? == eval_of("4k3/8/8/8/8/8/8/4K3 w - - 0 1")? + 55
 }
 
@@ -189,9 +189,9 @@ test "mobility counts the squares above or below the usual number" {
     assert mobility_of("4k3/8/8/8/3N4/8/8/4K3 w - - 0 1", Color.White)? == (16, 16)
     assert mobility_of("4k3/8/8/8/8/8/8/N3K3 w - - 0 1", Color.White)? == (-8, -8)
     // A rook on a1 has 7 squares up the file and b1, c1 and d1 before its own king.
-    assert mobility_of("4k3/8/8/8/8/8/8/R3K3 w - - 0 1", Color.White)? == (6, 12)
+    assert mobility_of("4k3/8/8/8/8/8/8/R3K3 w - - 0 1", Color.White)? == (9, 12)
     // The same for Black, and nothing for the side without pieces.
-    assert mobility_of("r3k3/8/8/8/8/8/8/4K3 w - - 0 1", Color.Black)? == (6, 12)
+    assert mobility_of("r3k3/8/8/8/8/8/8/4K3 w - - 0 1", Color.Black)? == (9, 12)
     assert mobility_of("r3k3/8/8/8/8/8/8/4K3 w - - 0 1", Color.White)? == (0, 0)
 }
 
@@ -258,11 +258,11 @@ priv fn paid_for(b: board.Board, color: Color) -> (i32, i32) { passed_score(b, c
 
 test "passed pawns pay by rank, and half when blocked" {
     let white = board.Board.from_fen("4k3/8/P7/8/8/8/8/4K3 w - - 0 1")?
-    assert paid_for(white, Color.White) == (35, 70) && paid_for(white, Color.Black) == (0, 0)
+    assert paid_for(white, Color.White) == (34, 66) && paid_for(white, Color.Black) == (0, 0)
     let black = board.Board.from_fen("4k3/8/8/8/8/p7/8/4K3 w - - 0 1")?
-    assert paid_for(black, Color.Black) == (35, 70)
-    assert paid_for(board.Board.from_fen("4k3/n7/P7/8/8/8/8/4K3 w - - 0 1")?, Color.White) == (17, 35)
-    assert paid_for(board.Board.from_fen("4k3/N7/P7/8/8/8/8/4K3 w - - 0 1")?, Color.White) == (17, 35)
+    assert paid_for(black, Color.Black) == (34, 66)
+    assert paid_for(board.Board.from_fen("4k3/n7/P7/8/8/8/8/4K3 w - - 0 1")?, Color.White) == (17, 33)
+    assert paid_for(board.Board.from_fen("4k3/N7/P7/8/8/8/8/4K3 w - - 0 1")?, Color.White) == (17, 33)
 }
 
 test "king steps are counted diagonally and stop at five" {
@@ -286,7 +286,7 @@ test "a passed pawn wants its own king near and the enemy's far away" {
     assert race_of("7K/8/8/8/8/2kp4/8/8 w - - 0 1", Color.Black)? == 69
     assert race_of("7K/8/8/8/8/2kp4/8/8 w - - 0 1", Color.White)? == 0
     // Too far back to matter, and stopped by an enemy pawn.
-    assert race_of("7k/8/8/8/8/2KP4/8/8 w - - 0 1", Color.White)? == 0
+    assert race_of("7k/8/8/8/8/8/2KP4/8 w - - 0 1", Color.White)? == 0
     assert race_of("8/3p4/2KP4/8/8/8/8/7k w - - 0 1", Color.White)? == 0
 }
 

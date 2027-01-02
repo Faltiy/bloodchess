@@ -26,7 +26,7 @@ test "engine is silent without input" {
 
 test "handshake" {
     provide { FakeGui } {
-        let want = "id name bloodchess $ENGINE_VERSION\nid author Faltiy\noption name Hash type spin default 16 min 1 max 1024\noption name Clear Hash type button\noption name Threads type spin default 1 min 1 max 64\noption name Move Overhead type spin default 30 min 0 max 5000\noption name Ponder type check default false\noption name MultiPV type spin default 1 min 1 max 256\noption name UCI_ShowWDL type check default false\noption name ContemptElo type spin default 0 min -1000 max 1000\noption name UCI_Chess960 type check default false\noption name EvalFile type string default <empty>\noption name BookFile type string default <empty>\noption name SyzygyPath type string default <empty>\nuciok\nreadyok\n"
+        let want = "id name bloodchess $ENGINE_VERSION\nid author Faltiy\noption name Hash type spin default 16 min 1 max 1024\noption name Clear Hash type button\noption name Threads type spin default 1 min 1 max 64\noption name Move Overhead type spin default 30 min 0 max 5000\noption name Ponder type check default false\noption name MultiPV type spin default 1 min 1 max 256\noption name UCI_ShowWDL type check default false\noption name ContemptElo type spin default 0 min -1000 max 1000\noption name Personality type combo default Standard var Standard var Aggressive var Positional var Solid\noption name UCI_Chess960 type check default false\noption name EvalFile type string default <empty>\noption name BookFile type string default <empty>\noption name SyzygyPath type string default <empty>\nuciok\nreadyok\n"
         assert reply_to("uci\nisready\nquit\n")? == want
     }
 }
@@ -700,6 +700,42 @@ test "ContemptElo 0 plays as if the option did not exist, also after another val
     provide { FakeGui } { plain = reply_to("go depth 6\n")? }
     for setup in ["setoption name ContemptElo value 0\n", "setoption name ContemptElo value 200\nsetoption name ContemptElo value 0\n"] {
         provide { FakeGui } { assert reply_to("${setup}go depth 6\n")? == plain }
+    }
+}
+
+test "a personality changes the play and what a draw is worth" {
+    let ask = "position fen r1bq1rk1/pp3ppp/2n1pn2/3p4/1b1P4/2NBPN2/PP3PPP/R1BQ1RK1 w - - 0 9\neval\ngo depth 6\n"
+    let plain = ""
+    provide { FakeGui } { plain = reply_to(ask)? }
+    assert !plain.contains("Personality adds: ")
+    for name in ["aggressive", "POSITIONAL", "Solid"] {
+        provide { FakeGui } {
+            let reply = reply_to("setoption name Personality value $name\n$ask")?
+            assert reply.contains("Personality adds: ") && reply != plain
+        }
+        // A helper must not stop it from finding a legal move.
+        provide { FakeGui } {
+            assert best_of("setoption name Threads value 2\nsetoption name Personality value $name\n$ask")? != "0000"
+        }
+    }
+    // The 50-move rule ends the game after every move. `ContemptElo` adds to the personality.
+    let drawn = "position fen 7k/8/8/8/8/8/8/RR5K w - - 99 100\ngo depth 2\n"
+    for (setup, want) in [
+        ("setoption name Personality value Aggressive\n", "cp -100"), ("setoption name Personality value Solid\n", "cp 100"),
+        ("setoption name Personality value Positional\n", "cp 0"),
+        ("setoption name ContemptElo value 150\nsetoption name Personality value Solid\n", "cp 0"),
+        ("setoption name Personality value Solid\nsetoption name ContemptElo value 1000\n", "cp -100"),
+    ] {
+        provide { FakeGui } { assert reply_to("$setup$drawn")?.contains(" score $want nodes ") }
+    }
+}
+
+test "Standard plays as if the option did not exist, also after another personality" {
+    let plain = ""
+    provide { FakeGui } { plain = reply_to("go depth 6\n")? }
+    let set = "setoption name Personality value"
+    for setup in ["$set Standard\n", "$set Nobody\n", "$set\n", "$set Aggressive\ngo depth 5\n$set Standard\n"] {
+        provide { FakeGui } { assert reply_to("${setup}go depth 6\n")?.ends_with(plain) }
     }
 }
 

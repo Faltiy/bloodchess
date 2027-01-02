@@ -136,6 +136,9 @@ pub struct Searcher {
     priv corrections: corrections.Corrections
     /// Change them only through `set_params`.
     priv params: params.TuneParams
+    /// The personality, and whether it is any other than the normal engine. See `set_style`.
+    priv style: params.Style
+    priv styled: bool
     priv limits: Limits
     priv start_ns: u64
     /// How long the opponent was still thinking. The time limits count from then.
@@ -268,6 +271,8 @@ pub fn Searcher.with_table(move table: tt.Table) -> Searcher {
         ordering: ordering.Ordering.new()
         corrections: corrections.Corrections.new()
         params: params.DEFAULT
+        style: params.STANDARD
+        styled: false
         limits: Limits {}
         start_ns: 0
         pondered_ms: 0
@@ -316,6 +321,16 @@ pub fn Searcher.set_params(mut s: Searcher, p: params.TuneParams) {
 /// The numbers that this search uses. See `params.live`.
 @inline
 pub fn Searcher.tune(s: Searcher) -> params.TuneParams { params.live(s.params) }
+
+/// Plays with this personality from now on. Forgets what earlier searches found, since it would have
+/// been judged differently. `evals` may stay: it holds scores without the personality.
+pub fn Searcher.set_style(mut s: Searcher, style: params.Style) {
+    s.clear()
+    s.style = style
+    s.styled = style != params.STANDARD
+}
+
+pub fn Searcher.get_style(s: Searcher) -> params.Style { s.style }
 
 /// Judges positions with `net` from now on, or with the classical evaluation if it is `None`.
 /// Forgets what earlier searches found, since those scores are on another scale.
@@ -584,6 +599,7 @@ priv fn net_evaluate(mut s: Searcher, b: board.Board, ply: u64) -> i32 {
 /// The static value of the position at `ply`, corrected by what searches found. Never a mate score.
 priv fn Searcher.evaluate(mut s: Searcher, shared: Shared, b: board.Board, ply: u64) -> i32 {
     let value = if s.tracker.is_on() { net_evaluate(mut s, b, ply) } else { s.evals.evaluate(b) }
+    if s.styled { value += eval.style_score(b, s.style) }
     eval.adjust(value + s.correction(shared, b, ply))
 }
 
@@ -593,7 +609,7 @@ priv fn Searcher.correction(s: Searcher, shared: Shared, b: board.Board, ply: u6
 
 /// The same, but only exact between `alpha` and `beta`. See `eval.evaluate_within`.
 priv fn Searcher.evaluate_within(mut s: Searcher, shared: Shared, b: board.Board, ply: u64, alpha: i32, beta: i32) -> i32 {
-    if s.tracker.is_on() { return s.evaluate(shared, b, ply) }
+    if s.tracker.is_on() || s.styled { return s.evaluate(shared, b, ply) }
     let more = s.correction(shared, b, ply)
     eval.adjust(s.evals.evaluate_within(b, alpha - more, beta - more) + more)
 }

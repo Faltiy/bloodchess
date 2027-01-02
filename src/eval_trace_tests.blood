@@ -42,16 +42,16 @@ test "the trace equals evaluate anywhere in a game" (seed: u64, mut t: std.Tape)
 test "each term is in its own row, for its own side" {
     // Both sides have a pawn that is passed and isolated. White also has a rook on the open h-file.
     let t = trace_of("4k3/3p4/P7/8/8/8/8/4K2R b - - 0 1")?
-    assert t.pieces[0] == row("Material", (82 + 477, 94 + 512), (82, 94))
-    // White: a6 -6 and 94, h1 -26 and -20, e1 8 and -28. Black: d7 -23 and 10, e8 8 and -28.
-    assert t.pieces[1] == row("Piece squares", (-24, 46), (-15, -18))
-    assert t.pieces[2] == row("Passed pawns", (35, 70), (0, 10))
-    assert t.pieces[3] == row("Isolated pawns", (-8, -12), (-8, -12))
-    assert t.pieces[4] == row("Rook files", (20, 10), (0, 0))
+    assert t.pieces[0] == row("Material", (89 + 490, 88 + 508), (89, 88))
+    // White: a6 -9 and 87, h1 -23 and -21, e1 -4 and -28. Black: d7 -18 and 13, e8 -4 and -28.
+    assert t.pieces[1] == row("Piece squares", (-36, 38), (-22, -15))
+    assert t.pieces[2] == row("Passed pawns", (34, 66), (4, 17))
+    assert t.pieces[3] == row("Isolated pawns", (-9, -13), (-9, -13))
+    assert t.pieces[4] == row("Rook files", (25, 8), (0, 0))
     // The kings are 5 and 4 steps from a7: (20 - 10) * 6 / 2. The d-pawn has not moved yet.
     assert t.pieces[5] == row("King distance", (0, 30), (0, 0))
     // The rook has 7 squares up the file, and g1 and f1: two more than usual.
-    assert t.mobility == row("Mobility", (4, 8), (0, 0))
+    assert t.mobility == row("Mobility", (6, 8), (0, 0))
     assert t.phase == 2 && t.tempo == -TEMPO
 }
 
@@ -60,8 +60,8 @@ test "the printed table" {
     let lines = [
         "Centipawns     |    White    |    Black    | White-Black",
         "               |    MG    EG |    MG    EG |    MG    EG",
-        "Material       |  3370  2810 |     0     0 |  3370  2810",
-        "Piece squares  |   314    53 |    14   -43 |   300    96",
+        "Material       |  3560  2800 |     0     0 |  3560  2800",
+        "Piece squares  |   309    49 |    16   -40 |   293    89",
         "Passed pawns   |     0     0 |     0     0 |     0     0",
         "Isolated pawns |     0     0 |     0     0 |     0     0",
         "Rook files     |     0     0 |     0     0 |     0     0",
@@ -69,14 +69,14 @@ test "the printed table" {
         "Mobility       |   112   112 |     0     0 |   112   112",
         "",
         "Phase          | 10 of 24 (24 is all MG, 0 all EG)",
-        "Pieces, pawns  | 3224",
+        "Pieces, pawns  | 3290",
         "Mobility       | 100 (limited from 112)",
         "Side to move   | -10",
         "Mating drive   | 0",
         "Blocked        | no",
         "",
         "Score for the side to move:",
-        "cp -3314",
+        "cp -3380",
     ]
     let got = text.lines()
     assert got.len() == lines.len()

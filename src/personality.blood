@@ -1,0 +1,51 @@
+// Copyright (C) 2026 Faltiy
+// SPDX-License-Identifier: GPL-3.0-only
+
+// What a personality adds to the evaluation (BC-108). The normal engine never comes here. Its
+// numbers are `params.PERSONALITIES`, explained in section 4.32 of docs/writeup.md.
+
+namespace eval
+
+/// What `style` adds to the score of the position, from the side to move's point of view. Never more
+/// than `style.most` either way. Nothing where the evaluation knows better: in a blocked position and
+/// against a bare king.
+pub fn style_score(b: board.Board, style: params.Style) -> i32 {
+    if b.color_mask(Color.White).clear_lowest() == 0 || b.color_mask(Color.Black).clear_lowest() == 0 || is_blocked(b) { return 0 }
+    let mg = king_pressure(b, Color.White, style) - king_pressure(b, Color.Black, style)
+    let eg: i32 = 0
+    if style.pawns != 0 {
+        let (white_mg, white_eg) = passed_score(b, Color.White, passed_pawns(b, Color.White))
+        let (black_mg, black_eg) = passed_score(b, Color.Black, passed_pawns(b, Color.Black))
+        let isolated = isolated_balance(b)
+        mg += (white_mg - black_mg + MG_ISOLATED * isolated) * style.pawns / 100
+        eg += (white_eg - black_eg + EG_ISOLATED * isolated) * style.pawns / 100
+    }
+    let white = taper(mg, eg, b.phase)
+    let ours = if b.side == Color.White { white } else { -white }
+    if style.mobility != 0 { ours += mobility_score(b, b.phase) * style.mobility / 100 }
+    std.num.clamp(ours, -style.most, style.most)
+}
+
+/// What the attacks of a color's pieces on the squares on and beside the enemy king count. A square
+/// counts once for each piece.
+priv fn king_pressure(b: board.Board, color: Color, style: params.Style) -> i32 {
+    let king = b.king_square(color.flip())
+    let zone = attacks.king(king) | bitboard.of(king)
+    let sum: i32 = 0
+    for kind in [PieceType.Knight, PieceType.Bishop, PieceType.Rook, PieceType.Queen] {
+        let weight = style.king_attack[kind.index()]
+        if weight == 0 { continue }
+        let left = b.pieces_of(color, kind)
+        while left != 0 {
+            let s = bitboard.pop_lsb(mut left)
+            let reach = match kind {
+                .Knight => attacks.knight(s)
+                .Bishop => attacks.bishop(s, b.occupied)
+                .Rook => attacks.rook(s, b.occupied)
+                _ => attacks.queen(s, b.occupied)
+            }
+            sum += (reach & zone).popcount().to_i32() * weight
+        }
+    }
+    sum
+}
