@@ -741,6 +741,18 @@ The gain in perft is clear. In the search it is about 3%: the instruction counts
 
 The wait for the table looks unavoidable until Blood has a prefetch for atomic memory. The overflow checks stay, as said above.
 
+**A pawn hash table (BC-055), not kept.** The evaluation needs four things that depend on the pawns alone: which are passed, how many are isolated, and the files with pawns of each color. A table can remember them, because most moves leave the pawns alone. Measured on 2027-01-02 against `3a5aa1d` with `scripts/speed.py --depth 13 --runs 31`, twice each, on different cores of a cloud machine with 4 cores, four runs at a time. All builds search the same nodes:
+
+| Build | CPU cost |
+|---|---|
+| A copy of the old build, to see the noise | 0.999x (0.992 to 1.002), 0.994x (0.980 to 1.001) |
+| Spread each pawn set over its files once and share the result, no table | 1.003x (0.996 to 1.008), 1.000x (0.995 to 1.006) |
+| The same with a table of 1,024 pawn structures, found by the two pawn bitboards themselves | 0.995x (0.986 to 1.006), 0.992x (0.989 to 0.997) |
+| The same with 8,192 | 0.997x (0.990 to 1.000), 0.992x (0.982 to 0.996) |
+| No table, and the four things worked out once more for nothing, against the second row | 0.996x (0.990 to 1.006), 0.995x (0.992 to 1.005) |
+
+The last row is the answer: all that such a table could save is about 0.5% of the time, before paying for the lookup. `evals.blood` already remembers whole evaluations, and a few shifts are as cheap as a lookup. Try again only if the pawn terms become much more expensive. The code is in commit `16da228`.
+
 ### 4.25 Win, draw and loss chances
 
 With `UCI_ShowWDL` on (default off) every score is followed by three chances in thousandths, seen from the side to move: `score cp 10 wdl 312 417 271`. The option changes only this text, never the search.
