@@ -92,21 +92,3 @@ pub fn is_drawish(b: board.Board) -> bool { is_held(b) || is_blocked(b) }
 
 /// The score that counts in a position: `raw`, or a small part of it if `is_drawish`.
 pub fn unless_drawish(b: board.Board, raw: i32) -> i32 { if is_drawish(b) { raw / BLOCKED_SHARE } else { raw } }
-
-priv const OPPOSITE_SHARE: i32 = params.DEFAULT.eval.opposite_share
-
-/// Whether each side has one bishop and no other piece but the king and pawns, and the bishops never
-/// meet. Neither can challenge what the other guards, so a lead wins less often.
-priv fn only_opposite_bishops(b: board.Board) -> bool {
-    // Nearly every position ends here: a bishop counts 1 in the phase.
-    if b.phase != 2 { return false }
-    let white = b.pieces_of(Color.White, PieceType.Bishop)
-    let black = b.pieces_of(Color.Black, PieceType.Bishop)
-    white != 0 && black != 0 && ((white | black) & bitboard.DARK_SQUARES).popcount() == 1
-}
-
-/// What is left of a part of the classical score in such a position. Never more than `x`, and the
-/// same for both signs. A net does not need this: it can learn it.
-priv fn opposite_scaled(b: board.Board, x: i32) -> i32 {
-    if only_opposite_bishops(b) { x * OPPOSITE_SHARE / 100 } else { x }
-}

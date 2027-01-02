@@ -34,8 +34,6 @@ pub struct Trace {
     pub drive: i32
     /// Whether `is_drawish` leaves only a small part of the score, and nothing of the mobility and king danger.
     pub drawish: bool
-    /// Whether `opposite_scaled` leaves only a part of the score.
-    pub opposite: bool
     /// What `evaluate` returns: from the side to move's point of view.
     pub result: i32
 }
@@ -116,7 +114,7 @@ pub fn trace(b: board.Board) -> Trace {
     let white = if drawish {
         (pieces_mixed + tempo + drive) / BLOCKED_SHARE
     } else {
-        opposite_scaled(b, pieces_mixed + tempo + drive) + opposite_scaled(b, mobility_limited + danger_mixed)
+        pieces_mixed + mobility_limited + danger_mixed + tempo + drive
     }
     Trace {
         pieces
@@ -130,7 +128,6 @@ pub fn trace(b: board.Board) -> Trace {
         tempo
         drive
         drawish
-        opposite: only_opposite_bishops(b)
         result: adjust(if b.side == Color.White { white } else { -white })
     }
 }
@@ -186,7 +183,6 @@ pub fn Trace.to_text(t: Trace) -> str {
     push_step(mut out, "Mating drive", "${t.drive}")
     let share = if t.drawish { "yes, so the score is 1/$BLOCKED_SHARE of the sum without mobility and king danger" } else { "no" }
     push_step(mut out, "Drawish", share)
-    if t.opposite { push_step(mut out, "Bishops", "on opposite colors, so the score is $OPPOSITE_SHARE% of the sum") }
     out.push("\nScore for the side to move:\n${score.to_uci(t.result)}\n")
     out
 }

@@ -109,32 +109,3 @@ test "a pawn against a bare king counts more where it wins, and next to nothing 
     // The queen is worth more than the pawn that is sure to become one, so that it does.
     assert evaluate(board.Board.from_fen("Q7/8/8/8/8/6k1/8/K7 b - - 0 1")?) < -evaluate(board.Board.from_fen("8/P7/8/8/8/6k1/8/K7 w - - 0 1")?)
 }
-
-test "a lead counts less with only bishops on opposite colors" {
-    // White's bishop on e2 is light. Black's is dark on c7, and light on c6.
-    let opposite = "8/2b2k2/6p1/8/3P4/4K3/4BP2/8 w - - 0 1"
-    let b = board.Board.from_fen(opposite)?
-    assert only_opposite_bishops(b) && !is_drawish(b)
-    let t = trace(b)
-    assert t.opposite && t.pieces_mixed > 50
-    let part = (t.pieces_mixed + t.tempo) * OPPOSITE_SHARE / 100 + (t.mobility_limited + t.danger_mixed) * OPPOSITE_SHARE / 100
-    assert evaluate(b) == part && t.result == part
-    for text in ["$opposite", mirror(opposite)] {
-        let p = board.Board.from_fen(text)?
-        assert evaluate(p) == part && opposite_without_heap(p) == part
-        // The small table and narrow windows agree.
-        let c = Cache.new()
-        for _ in 0..2 { assert c.evaluate(p) == part && c.evaluate_within(p, -1_000, 1_000) == part }
-        for bound in -200..200i32 {
-            let x = evaluate_within(p, bound, bound + 1)
-            assert if part <= bound { part <= x && x <= bound } else { bound < x && x <= part }
-        }
-    }
-    for fen in [
-        "8/5k2/2b3p1/8/3P4/4K3/4BP2/8 w - - 0 1", "8/2b2k2/6p1/8/3P4/4K3/5P2/8 w - - 0 1", "8/2b2k2/6p1/8/3P4/4K3/4NP2/8 w - - 0 1",
-        "8/2b2k2/6p1/3r4/3P4/4K3/3RBP2/8 w - - 0 1", "8/5k2/6p1/8/3P4/4K3/3BBP2/8 w - - 0 1", "8/2b2k2/6p1/3n4/3P4/4K3/4BP2/8 w - - 0 1",
-    ] { assert !only_opposite_bishops(board.Board.from_fen(fen)?) }
-}
-
-@budget(max_heap_allocs: 0, max_buffer_copies: 0)
-priv fn opposite_without_heap(b: board.Board) -> i32 { evaluate(b) }

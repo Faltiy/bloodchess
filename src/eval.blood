@@ -384,7 +384,7 @@ priv fn piece_score(b: board.Board) -> (i32, i32) {
     eg += EG_ISOLATED * isolated + EG_OPEN * open + EG_HALF_OPEN * half_open
     eg += king_race(b, Color.White, white_passed) - king_race(b, Color.Black, black_passed)
     let white = taper(mg, eg, b.phase) + mating_drive(b)
-    (opposite_scaled(b, unless_drawish(b, TEMPO + (if b.side == Color.White { white } else { -white }))), b.phase)
+    (unless_drawish(b, TEMPO + (if b.side == Color.White { white } else { -white })), b.phase)
 }
 
 /// How much better the side to move's mobility is, never more than `MAX_MOBILITY` either way. Where
@@ -410,7 +410,7 @@ priv fn activity_score(b: board.Board, phase: i32) -> i32 {
     let ours = reach(b, b.side)
     let theirs = reach(b, b.side.flip())
     let moves = std.num.clamp(taper(ours.mg - theirs.mg, ours.eg - theirs.eg, phase), -MAX_MOBILITY, MAX_MOBILITY)
-    opposite_scaled(b, moves + taper(danger(b, b.side, ours, theirs) - danger(b, b.side.flip(), theirs, ours), 0, phase))
+    moves + taper(danger(b, b.side, ours, theirs) - danger(b, b.side.flip(), theirs, ours), 0, phase)
 }
 
 /// The raw score to use in place of a net's when a bare king can be mated, or `None` in any other
